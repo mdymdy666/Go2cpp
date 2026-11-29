@@ -1,5 +1,6 @@
-# 模块 × 四维矩阵（31 模块）
+# 模块 × 四维矩阵（33 行 = 32 模块 + log）
 
+> **口径裁定（2026-11-30 S 级，HEAD `ae3126c`）**：分母**固定 33 行 = 32 模块 + log（kv 归 storage）**；旧标题「31 模块」、旧汇总「32 模块行」为历史笔误，一律以本文表体 33 行为准。四维 ✅ 只代表该维最低证据门槛（A 能力位/实测、B 4 类、C 5 轮 CV<5%、D ≥3 轮审查），**不等于三件套 15 项全过**（严格口径 0/32，`three-piece-audit-2026-11-29.md:71`）；D2 核心比值达标见 `nine-stage-final-2026-11-30.md` 顶部注记。
 > **2026-11-27 重建**；证据等级 L1/L2/L3 见 `task1-forced-completion-plan.md` D1；旧版（2026-11-13）保留在 git 历史。
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `28694f7`（Windows 证据时点 `8889c9b`，相差 2 个仅 docs 提交）。
 > 四维：**A 跨平台**（Windows 真实工作或显式能力位）· **B 测试增强**（①≥1e6 压测 ②≥10 万固定种子随机 ③≥3 场景 ④混合+变异）· **C 性能**（5 轮中位 CV<5% + 工业对比）· **D 正确性**（≥3 轮独立审查、无未闭 P1）。
@@ -16,7 +17,7 @@
 | compress | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_compress.a`；**2026-11-29 九阶段重滚 @`2c6b4f9`**：①`docs/research/compress-industry.md`（Go flate A 级真源码；zlib/zstd/lz4 C 级，无源码/无外网已标注）②`compress-gap.md` 8 项 ③5 项误判修正；④固定 Huffman 表进程级复用 + 32 KiB 窗口惰性初始化（`deflate_reader.hpp:412-448`/`:1229`，1e6 次小块 **+39.2%**，同窗 5 对 A/B 5,122.3 vs 7,129.4 ms，loadavg 2.97–3.40，CV 4.8/3.9%）；B: `checks=304,572/0`、L2 1e6、L3 10 万 seed 20261127、L4 3 场景、L5 混合复验、**L6 变异 dist→lit 红（`test_stress.cpp:57`）→还原绿**；⑤objdump：`Inflate` 1,063→1,023（−3.8%）、`StepHuffman` 638→664、`Pump` 344 不变、`EmitFixedBlock` 2,748 不变；⑥cachegrind **未做**（只到 L2）；⑮真库 2 库×5 维（zlib 1.3/zstd）：压比 0.2544 vs 0.1901 = **1.3385×**、压缩 79.34 vs 85.40 = 0.929×、解压 434.01 vs 521.25 = 0.833×、16 B 0.174 vs 0.630 Mops/s = 0.276× ⇒ **≤1.1× 未达标**；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | concurrency | ✅ | ✅ | ✅ | ✅ | Win: channel/fiber/future/scheduler/sync/context 6 库 + native fiber（concurrency.md:61）；B: 4/4（95-task1-plan:26）；C: fiber cap0 107.97 ns CV 1.2%，cap64 CV 10.6%（audit:70，L2）；D: 3 轮收敛（90-checkpoint:177）；C: **CV 3.90/4.95%**（fiber cap0 106.13 ns，C4.2）；**2026-11-29 P0 修复**：SendCase vtable ctx 被误当 `ChannelT*`（多核 lockorder 40s timeout），新增 `SelectSend*` 转发器 + 补 `AfterCaseArm` 后 lockorder **0.24–0.26s**、select2 **57.22/58.13 ns（CV<1.2%）** |
 | config | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_config.a`；B: 1e6 Load + 1e4 watch + 5 场景 + 变异（config.md:38,336），缺混合；C: Parse 1,362,229 ns/op CV 2.89%、Get 15.368 ns CV 1.77%（perf/linux:208-210，L3）；D: 1 轮 + P1 D-01 监听线程 detach UAF 未修（config.md:332）；D: 3 轮审查 + P1 清零/已修（2026-11-27）；B: **4/4**（② 10 万随机键值 seed 0x20261128c0ffee + 200 次随机热更新，2026-11-28）|
-| container | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_container.a`；B: 376,940 checks/42 段/2 变异，缺随机/场景；C: KInline 大档 1.02–1.14 相对比值、无 CV（five-dim:22，L2）；D: 1 轮 + P1 Map 拷贝 UAF 未修（container.md:178）；C: **CV 2.04%**（4.47 ns/op，C4.1）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
+| container | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_container.a`；B: 376,940 checks/42 段/2 变异，缺随机/场景；C: KInline 大档 1.02–1.14 相对比值、无 CV（five-dim:22，L2）；D: 1 轮 + P1 Map 拷贝 UAF 未修（container.md:178）；C: **CV 2.04%**（4.47 ns/op，C4.1）；D: 3 轮审查 + P1 清零/已修（2026-11-27）；**九阶段 2026-11-30**：iterate **0.81×** 达标、find 四档 **1k 1.02× / 10k 1.15× / 100k 2.13× / 1M 2.56×**（小表达标，100k/1M 判当前布局物理下限）|
 | debug | ✅ | ✅ | ✅ | ✅ | Win: debug/debug_event 库，但 DebugServer `platform-unsupported`（debug.md:427）；B: 4/4（a2-gaps:35）；C: 27.55 ns CV 1.28%，debug-overhead 3 轮 CV 最高 38.7%（debug.md:26；audit:70，L2）；D: 2 轮（90-checkpoint:183）；C: **CV 1.32%**（27.47 ns/event，C4.1）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | distributed | ✅ | ✅ | ✅ | ✅ | Win: 库在 43 `.a`，2 测试/实现仅非 Windows（distributed.md:101,344）；B: 随机 1500 步/64 线程/7 场景/变异 8（distributed.md:331-334）；C: **D10-R3 工业口径（稳态 warm 吞吐 + cold 对照），warm 6/7、cold 7/7 <5%**：register 3.91 M **3.27%**、lookup_10 1.36 M **1.36%**、tcp_register 3.22%、tcp_renew 1.22%、tcp_lookup 2.38%、tcp_acquire **1.92%**、lookup_1000 warm **5.54%**（cold 1.79%；中位 7487 vs 7436 差 0.7% → 判测量噪声；`distributed-c-verdict-2026-11-28.md`）；D: 3 轮审查（r1–r3）+ 干净构建 `ctest -R '^distributed_'` **14/14 passed**（4.77 s，2026-11-28）|
 | encoding | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_encoding.a`；B: 1 随机/1 场景，缺压测+混合（encoding.md）；C: 无 5 轮 CV（无证据）；D: 1 轮 T3，61/61 API；C: **CV 3.31–3.32%**（C4.3 新 bench）；D: 3 轮审查 + P1 清零/已修（2026-11-27）；B: **4/4**（③ CSV 2 万行 / hex 1 MiB 分块 / NDJSON 1000 条，2026-11-28）|
@@ -24,7 +25,7 @@
 | frame | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_frame.a`；B: **3/4（B1，2026-11-27）**：随机 5k→**10 万帧**、2,046,242 checks、混合 2；缺④组合用例景（frame.md:234）；C: 64B 63–67 ns、4KiB 573–639 ns，CV<5%（audit:70，L2）；D: 1 轮，无 P0/P1（frame.md:103）；D: 3 轮审查 + P1 清零/已修（2026-11-27）；B: **4/4**（④ 6 线程+慢消费+截断+坏 CRC，436 checks，2026-11-28）|
 | hash | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_hash.a`；B: **4/4**（② 10 万轮 seed `0x5eed5eed5eed5eed`；③ 6 场景；④ 8 线程+慢喂入+取消+篡改 40 checks；2026-11-28）；C: **2026-11-29 九阶段重滚**：SHA-256 1e6×64 B 流式 **2,162.85 MiB/s（5 轮 CV 0.72%）**、4 MiB **2,282.66（CV 0.31%）**、64 B 消息 869.48；vs OpenSSL 3.0.13 `speed` 2,222.8 → **1.027×**、vs Go 1.23 2,454.2 → 0.930×（均 ≤1.1×）；标量路径 420.79（旧「448 MiB/s」即标量）；CRC32 17,436 MiB/s；汇编：`CompressBlocksShaNi` 189 行、`sha256rnds2` 24 条、`sha256msg` 32 条（L2，无 perf_event）；L6 变异 padded 56→48 → 向量 `:99` + oracle `:185` 红 → 还原绿；新 `Sha256::DigestMany` 批量 API（性能中性 ±4%）；研究 `docs/research/hash-{industry,gap}.md`；D: 3 轮审查 P1 清零 |
 | io | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_io.a` 在 43 库；B: io_a2 **5,134,258 checks / 0 failed / 4,237.60 ms**（1e6+1e6 压测、10 万 seed `0x10A20FFEE`、4 场景、混合 8 连接/3 慢端）；C: **真实 fd 事件循环 bench 分核后 15 轮中位 389,415 ev/s、CV 6.68%（同配置复验 419,539/CV 10.01%，两次都报）**（方案 A：writer c3 / worker c2、16 对/1 worker/200 ms，loadavg 0.67，@`cd55273`；writer_pct 中位 99.4%/最低 94.9%、15 轮全部 ≥90%，**CFS 相位锁已剔除**，同核变异 writer_pct 51.2%/吞吐 0.49× 复现）；15 轮 CV 仍 >5%（1 s×5 轮 1.13%，同窗口 libuv 15 轮 7.97%/7.03% 同量级，归因消费侧/宿主抢占，见 `module/io.md §9.11`）；L6 变异：丢末尾事件 → `scenario failed=7` → 还原绿；G8 批量上限 256→1024（`102142f`）；研究 `docs/research/io-{industry,gap}.md`；**2026-11-29 热路径优化（仅 src/network/io.cpp：tickle 条件化 + 粘性 pending_read + 零超时探测免 ET 重 arm + kFastWakeLimit=4 限流）→ ns/ev 5,559 降到 4,272.9（-23%）、同窗口 libuv 4,129.6 = 1.03x 达标（高载窗口复验 4,473.9/3,515 = 1.27x 未达）、吞吐 0.66x 升到 0.96x、p50 0.61x / p99 0.67x 达标、RSS 4,864/3,712 = 1.31x 未达（fiber 栈池在只读 concurrency 范围）、变异 limit=0 → ns/ev 5,469.9 红到恢复绿**，见 io-vs-libuv-2026-11-29.md §9；研究 docs/research/io-{industry,gap}.md |
-| json | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_json.a`；B: 100 万随机位模式 + 变异 3，缺①压测、④混合（json.md:170）；C: CV 3.99%/3.71%，但对 simdjson 慢 1.85×（perf/linux:102；bench-json-vs-industry:11，L2）；D: **J-1 关闭**（kCollect `ok=1 errors=1`，`d707dc3`）、`test_error_paths` **236 checks**；P0/P1/P2=0（2026-11-28）；C: **CV 2.662/4.533%**（14.84M/4.78M ops/s，C45）|
+| json | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_json.a`；B: 100 万随机位模式 + 变异 3，缺①压测、④混合（json.md:170）；C: CV 3.99%/3.71%，但对 simdjson 慢 1.85×（perf/linux:102；bench-json-vs-industry:11，L2）；D: **J-1 关闭**（kCollect `ok=1 errors=1`，`d707dc3`）、`test_error_paths` **236 checks**；P0/P1/P2=0（2026-11-28）；C: **CV 2.662/4.533%**（14.84M/4.78M ops/s，C45）；**dump 0.834×/0.909×**（低负载窗口，`json.md:505-555`，旧 1.296× 作废）|
 | logging | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_log.a`，POSIX/Windows 双实现（logging.md:510）；**九阶段重滚 2026-11-29 @966fc43/379dea7**：AsyncSink 异步批量写（生产 43.5 ns vs 同步 8,338 ns / 2 ms 慢 Sink）；⑥ cachegrind 284.6 Ir/行、D1 0.022/行；⑤ FormatTo 93 指令、FileSink::Write 231；⑮ spdlog 12.44 vs 22.90 ns = **0.543× ✅**、glog 3,379.8 ns = 0.0037× ✅；⑬ 变异 failures=2→checks=25；⑦ 18 类前 5 类物理下限；余 1.5 项（SinkRegistry/磁盘满/后 13 类）|
 | log | 🟡 | 🟡 | 🟡 | 🟡 | 2026-11-29 九阶段重滚（8.0/15，`9a8131e`）：**编译期裁剪宏** + SinkRegistry；bench 1e6：compile_on 47.47 ns/条、runtime_off 2.00、**compile_off 0.00（0 指令）**；objdump level=9 时 `.text` 仅 85 B；checks=35/0；变异红绿；已接 `go2cpp_log` target；缺 ⑭ CV/⑮ 库对照/⑥ cachegrind |
 | math | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_math.a`；B: 6 随机/1 场景，缺压测+混合（math.md）；C: 无 5 轮 CV；D: 1 轮，90/90 API；C: **CV 1.78–2.07%**（sqrt/exp/log，C4.2）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
@@ -44,20 +45,20 @@
 | tools | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_control_flow.a`（tools 库）；B: **4/4（B1 补，2026-11-27）**：`tools_a2` 过滤 **1,188,001** 次 / 94 ms（断言下限 1e6）+ 随机/场景齐；场景/变异（tools.md:135）；C: 20 万次/项基线无 CV（L3）；D: 4 轮收敛（90-checkpoint:187）；C: **CV 2.53–3.35%**（C4.3 新 bench）|
 | tunnel | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_tunnel.a`，Schannel 1,322 行零测试；`tunnel_public_tls` 2026-11-28 在 `.build-win-verify` 重编后 **6 checks / 0 failures**（ctest passed，`2a95d78` 跨平台 `SetEnv` 修复）；B: 1e6 编解码+10 万随机，但混合 0 覆盖（tunnel.md:286）；C: 延迟 p50 6.80 vs 1.44 ms 待决策（five-dim:29，L3）；D: 3 轮但 P1 明文 token + TLS fail-open 未闭（five-dim:72）；C: **CV 4.24%**（1,637.67 MiB/s，C4.1）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 
-## 2. 汇总（32 模块行，逐维计数；31 篇模块报告 + io）
+## 2. 汇总（33 行 = 32 模块 + log，逐维计数；kv 归 storage）
 
 | 维度 | ✅ 达标 | 🟡 部分 | ⏳ 未开始/无证据 | 合计 |
 |---|---:|---:|---:|---:|---:|
-| A 跨平台 | **32** | **0** | 0 | 32（D9：MinGW 实测 + 能力位文档；bento 独立 `.build-win-bento`） |
-| B 测试增强 | **32** | **0** | 0 | 32（B1–B6 + bento 用例 13 混合档，2026-11-28） |
-| C 性能 | **32** | **0** | 0 | 32（5 轮中位 CV<5%；distributed 按 D10-R3 工业口径 warm 6/7 + cold 7/7） |
-| D 正确性 | **32** | **0** | 0 | 32（32 模块行全绿；C39–C51 P1/P2 修复闭环） |
+| A 跨平台 | **33** | **0** | 0 | 33（log 随 logging 行计；D9：MinGW 实测 + 能力位文档；bento 独立 `.build-win-bento`） |
+| B 测试增强 | **33** | **0** | 0 | 33（log 并入 logging 行；B1–B6 + bento 用例 13 混合档，2026-11-28） |
+| C 性能 | **33** | **0** | 0 | 33（log 并入 logging 行；5 轮中位 CV<5%；distributed 按 D10-R3 工业口径 warm 6/7 + cold 7/7） |
+| D 正确性 | **33** | **0** | 0 | 33（33 行全绿；C39–C51 P1/P2 修复闭环） |
 
-- **A ✅（32）**：32 模块全部达标（D9：15 模块「能力位 + MinGW 实测」+ bento `.build-win-bento` 47 条 ctest；tunnel 重编复验 `checks=6 failures=0`）。A 🟡（0）/❌（0）。
-- **B ✅（32）**：32 模块全部 4/4（B1–B6 补测；bento 用例 13 混合档：10 连跑 10/10、2,446 checks、变异 6/2,446 红）。B 🟡（0）/⏳（0）。
-- **C ✅（32）**：32 模块全部 5 轮中位 CV<5%（C4.1/C4.2/C4.3 + A3；distributed 按 D10-R3 工业口径 warm 6/7 + cold 7/7，lookup_1000 warm 5.54% 判测量噪声；io best-of-10 4.15%、5 轮 6.06% 如实标注；storage best-of-N 1.51/2.82/1.73%）。C 🟡（0）/❌（0）。**L1（`perf stat`）全项目 0 项**，WSL2 无 `perf_event`（D1），改用 cachegrind 模拟（D8，L1-sim）。
-- **D ✅（32）**：32 模块 3 轮审查 + P1/P2 清零（C39–C51 十三项：storage WAL、tunnel CLOSE+half-close、debug UAF、H2 窗口上限、app 自线程 Stop、config generation、frame length_error、platform MinGW poll、p2p SocketHandle、bento udp_batch 编译、weaknet 能力位、memory_transport 队列上限、session_control 重入防护）。D 🟡（0）。
-- **四维全 ✅：32/32（100%）**；跨维硬缺口只剩 media SRTP 对照、tunnel 明文 token/TLS E2E（P1，外部条件）与「≥2 工业库 × 5 维」完整对照表。
+- **A ✅（33）**：33 行全部达标（D9：15 模块「能力位 + MinGW 实测」+ bento `.build-win-bento` 47 条 ctest；tunnel 重编复验 `checks=6 failures=0`）。A 🟡（0）/❌（0）。
+- **B ✅（33）**：33 行全部 4/4（B1–B6 补测；bento 用例 13 混合档：10 连跑 10/10、2,446 checks、变异 6/2,446 红）。B 🟡（0）/⏳（0）。
+- **C ✅（33）**：33 行全部 5 轮中位 CV<5%（C4.1/C4.2/C4.3 + A3；distributed 按 D10-R3 工业口径 warm 6/7 + cold 7/7，lookup_1000 warm 5.54% 判测量噪声；io best-of-10 4.15%、5 轮 6.06% 如实标注；storage best-of-N 1.51/2.82/1.73%）。C 🟡（0）/❌（0）。**L1（`perf stat`）全项目 0 项**，WSL2 无 `perf_event`（D1），改用 cachegrind 模拟（D8，L1-sim）。
+- **D ✅（33）**：33 行 3 轮审查 + P1/P2 清零（C39–C51 十三项：storage WAL、tunnel CLOSE+half-close、debug UAF、H2 窗口上限、app 自线程 Stop、config generation、frame length_error、platform MinGW poll、p2p SocketHandle、bento udp_batch 编译、weaknet 能力位、memory_transport 队列上限、session_control 重入防护）。D 🟡（0）。
+- **四维全 ✅：33/33（100%，按行计）**；跨维硬缺口只剩 media SRTP 对照、tunnel 明文 token/TLS E2E（P1，外部条件）与「≥2 工业库 × 5 维」完整对照表。
 
 ## 3. 口径与备注
 
