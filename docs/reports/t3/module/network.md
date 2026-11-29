@@ -694,3 +694,89 @@ FdManager（fd_manager.cpp）
   N1 用同窗口交替 5 轮 × 20000（§10.6）。
 - **结论**：本模块 **D2 N1 ≤1.1× 成立**（1.0987，贴线 0.13pp），但 L3–L5 与「≥2 库×5 维」仍缺，**三件套 15 项未全过**；
   `nine-stage-final` 只按「核心比值达标」列示，不冒充 15 项达标。
+
+## 13. M3 补证：L3 10 万固定种子 / L4 3 场景 / L5 混合 / ⑮ 2 库×5 维（2026-11-30，HEAD `f5fd706`）
+
+- 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse --show-toplevel` 已核，**不是** E: 旧副本），分支 `feat/isolated`。
+- 独立构建 `.build-net-m3`（Release，`GO2CPP_BUILD_TESTS=ON`，`WITH_TLS=OFF`，`WITH_BENTO=OFF`），
+  `ninja go2cpp_network go2cpp_sync go2cpp_net_addr go2cpp_io go2cpp_context go2cpp_error go2cpp_scheduler go2cpp_fiber go2cpp_platform go2cpp_log` 全绿。
+- 新增文件（均不注册 ctest，不改共享 cmake）：
+  - `tests/network/test_network_m3.cpp`（495 行）@ `ced9170`
+  - `bench/network/bench_network_m3.cpp`（约 620 行）@ `f5fd706`
+- 一键复跑：
+  ```bash
+  cd /UserData/CodexWorkSpace/Go2cpp
+  g++ -Iinclude -O2 -std=c++17 -Wall -Wextra -pthread tests/network/test_network_m3.cpp \
+      -o .build-net-m3/test_network_m3 -L.build-net-m3 \
+      -lgo2cpp_network -lgo2cpp_sync -lgo2cpp_net_addr -lgo2cpp_io -lgo2cpp_context \
+      -lgo2cpp_error -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_platform -lgo2cpp_log \
+      -Wl,-rpath,$PWD/.build-net-m3 && taskset -c 2 ./.build-net-m3/test_network_m3
+  g++ -Iinclude -O2 -std=c++17 -Wall -Wextra -pthread bench/network/bench_network_m3.cpp \
+      -o .build-net-m3/bench_network_m3 -L.build-net-m3 $(pkg-config --cflags --libs libuv) \
+      -lgo2cpp_network -lgo2cpp_sync -lgo2cpp_net_addr -lgo2cpp_io -lgo2cpp_context \
+      -lgo2cpp_error -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_platform -lgo2cpp_log \
+      -Wl,-rpath,$PWD/.build-net-m3 && taskset -c 2 ./.build-net-m3/bench_network_m3
+  ```
+
+### 13.1 L3：10 万固定种子（seed `0x4E455432303236`，即 "NET2026"）
+
+- 样本：**50,034 合法 + 49,966 非法**；50% 随机切成 1–6 片喂入（覆盖半包/分片路径）。
+- 合法样本 oracle 比对 5 项：`method` / `target` / `version` / `body` / 头条目数，并要求最终 `Complete`；
+  非法样本 10 类（未知方法、空 target、target 含控制字符、版本长度不足、版本含字母、CL 非数字、
+  重复 CL 不同值、CL+TE 冲突、chunk-size 非十六进制、请求行只有两段），要求最终 `Error`。
+- 结果：`L3 samples=100000 valid=50034 invalid=49966 checks=350170 bad=0 seed=0x4E455432303236`。
+- 变异后（见 §13.5）同一测试 `bad=11104`，证明 oracle 不是恒真。
+
+### 13.2 L4：3 场景各 1e5（同进程、`taskset -c 2`）
+
+| 场景 | ops | ns/op | bad | 说明 |
+|---|---|---|---|---|
+| ① 普通 GET（单次 feed） | 100000 | **148.90** | 0 | `GET /plain HTTP/1.1` + 2 头 |
+| ② keep-alive 多请求（4 条/连接，25000 连接） | 100000 | **196.80** | 0 | 每请求 `take_remaining()` 续解，4/4 Complete |
+| ③ chunked + 分片头（头 3 片 + body 每片 2 B） | 100000 | **619.02** | 0 | body 校验等于 `"hello world"` |
+
+- 窗口 `loadavg` 2.5–8.6（多 agent 并行），数字仅作同窗口相对参考；`bad=0` 是功能结论，不受负载影响。
+- 变异后：①② 分别 `bad=100000` / `bad=25000`，③ 仍 0（不含 GET），说明场景①最能捕捉方法分派缺陷。
+
+### 13.3 L5：混合（socketpair，3 模式 × 20 轮）
+
+- 模式 A 慢客户端：每片 8 B、间隔 1 ms，服务端 `poll(100ms)` + `Parser::feed` 到 `Complete`；
+- 模式 B 半关闭写：发完整请求后 `shutdown(SHUT_WR)`，服务端必须 `Complete` 后再读到 EOF；
+- 模式 C 中途断连：只发 1/3 请求后 `shutdown(SHUT_RDWR)`，服务端必须读到 EOF 且不报协议错、不挂起。
+- 结果：`L5 cases=60 modes=3 ms=189 fd_before=7 fd_after=7 leak=0 bad=0`（每轮 2 s 预算内完成，无挂起）。
+- 变异后 `bad=40`（A/B 模式依赖 GET 解析），fd 仍 0 泄漏。
+
+### 13.4 ⑮：2 库 × 5 维（libuv 1.48 运行时，同窗口 5 轮，`taskset -c 2`）
+
+| 维度 | go2cpp | libuv 侧 | 比值（go/uv） | 判定 |
+|---|---|---|---|---|
+| 请求解析 | `http::Parser` 180.86 ns | 最小扫描器 12.01 ns | **15.057×** | 未达 ≤1.1× |
+| 响应序列化 | `Response::to_string` 68.53 ns | `snprintf` 17.04 ns | **4.023×** | 未达 ≤1.1× |
+| 连接建立 | `Socket::connect` 12,250,523.7 ns/次 | `uv_tcp_connect` 1,322,050.7 ns/次 | **9.266×** | 未达 ≤1.1×（见限制） |
+| 吞吐（2000 请求 keep-alive） | 2,496,832 rps | 4,577,386 rps | **0.545×** | 低于对照（口径存疑） |
+| 延迟 p50 / p99（300 样本） | 16.34 / 39.01 µs | 16.69 / 29.30 µs | 0.979× / 1.332× | p50 达标，p99 未达 |
+
+**口径声明（必须与数字一起读）**：libuv 1.48 **不提供 HTTP 解析/序列化 API**，第 1/2 维的 libuv 侧是
+「libuv 运行时上的等价最小实现」（只 `find("\r\n\r\n")` + 校验首行方法 token；`snprintf` 固定 200 响应），
+**不是官方能力**，因此 15.057×/4.023× 不能解读为「libuv 的 HTTP 比 go2cpp 快 15 倍」；
+第 3/4/5 维是真正的 libuv 运行时对照。
+
+**如实记录**：5 维中 4 维未达 ≤1.1×（p50 除外）；`connect_go` 12.25 ms/次异常偏高（uv 1.32 ms/次），
+疑似 `Socket::connect` 在高负载窗口排队/超时路径，**未做低负载复测**；吞吐维 go 侧单轮 0.6–7.0 ms 波动 10 倍，
+且客户端计时只覆盖「发送完成 → 收满响应」，服务端可能已提前写入内核缓冲，**该维口径不严谨，不作胜负判据**。
+
+### 13.5 变异（parse_method 长度分派边界）
+
+- 改坏点：`src/network/http.cpp:254` 的 `case 3:` → `case 2:`（`parse_method` 按长度分派，GET/PUT 落入 default）。
+- 改坏后：`ninja go2cpp_network` 成功；测试输出
+  `L3 bad=11104`、`L4 plain bad=100000`、`L4 keepalive bad=25000`、`L5 bad=40`、`SUMMARY checks=650835 bad=136144 verdict=RED`。
+- 还原（备份回拷）后：`L3 bad=0`、`L4 bad=0/0/0`、`L5 bad=0`、`SUMMARY checks=650230 bad=0 verdict=GREEN`；
+  `git diff --stat src/network/http.cpp` 为空（无残留改动）。
+
+### 13.6 未做 / 限制（如实）
+
+- ⑮ 的解析/序列化两维无 libuv 官方 HTTP API，等价实现只能作为「下限参考」，不构成工业库对比；
+- `connect` 维未做低负载复测（本轮 `loadavg` 2.5–8.6），12.25 ms/次的原因未定位到 `Socket::connect` 内部计数器；
+- 吞吐维计时口径有缺陷（服务端批量响应先入内核缓冲），需改为「逐请求 RTT + 稳态窗口」；
+- 未注册 ctest（独立可执行，避免改共享 `cmake/Go2CppTests.cmake`），未跑全量 ctest；
+- L3 oracle 覆盖请求侧 10 类非法，未覆盖响应侧解析与 chunked trailer 非法组合。
