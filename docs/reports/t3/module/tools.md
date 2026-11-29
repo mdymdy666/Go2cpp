@@ -264,3 +264,128 @@ bytes::Buffer b("a,b");                     // ReadBytes(',') 取字段
 - **① 补齐**：`tests/tools/test_tools_a2.cpp:428-539` RunBigData 六类基数 ×1.65（40k→66k、30k→49.5k、20k→33k），断言下限 610,000→**1,000,000**；实测 **total=1,188,001 次 / 94 ms**（strconv 396,000、strings 396,000、fmt 99,000、streams 99,000、time 132,000、container 66,001）。
 - 命令：`cd .build-b1 && GO2CPP_TEST_FILTER=tools_a2 ./go2cpp_tests`；0 failures。
 - 变异：本模块未做（`TA:88` 已有 2 条）。
+
+## 10. 九阶段重滚（2026-11-29，分支 `feat/isolated`，开工 HEAD `9e7f089`）
+
+> 本轮范围：`include/go2cpp/tools/**` + `src/tools/control_flow.cpp`（头文件库）+ `tools/cli/**` 的参数/分发层。
+> 只改 tools 相关路径；`src/error/**`、`tests/error/**`、`docs/reports/t3/module/error.md` 未触碰。
+> 调研：`docs/research/tools-industry.md`（clap/cobra/coreutils 真源码 file:line）；差距：`docs/research/tools-gap.md`。
+> **重要边界**：本轮只做阶段 1-4 + ⑤ 部分，⑥（cachegrind/PMU）、⑭（5 轮 CV）、⑮（双库二进制）未做，理由见 §10.8。
+
+### 10.1 架构自检 1：分层图与依赖方向
+
+```text
+tools/cli: main.cpp ──► registry.cpp ──► commands/doctor/graph.hpp
+                │            └──────────► help.cpp（Print*Help）
+                └──────────► completion.cpp（读同一张注册表）
+参数层:      args.cpp ──► cli.hpp（ExitCode/CliError），无反向依赖
+头文件库:    fmt ──► strconv/strings     bytes ──► streams
+             time/sort/event/go/control_flow 为叶子；k_inline_* 独立
+```
+无环；CLI 不链接任何 go2cpp 运行时库（仅 `go2cpp_json`，见 `tools/cli/CMakeLists.txt:4-12`）。
+
+### 10.2 架构自检 2：所有权/生命周期
+
+| 对象 | 所有权 | 证据 |
+|---|---|---|
+| `CommandSpec` 表项 | 静态存储期，进程生命周期 | `registry.cpp:17-30` |
+| `ParsedArgs::values/positional` | 独占 `std::string`，随返回值移动 | `args.hpp:57-70` |
+| `OptionSpec::name/metavar/help` | 非拥有 view 语义（调用方保证存活） | `args.hpp:45-50` |
+| `bytes::Reader/SectionReader` | 持 `string_view` 不拥有（既有契约） | `bytes.hpp:543-560` |
+
+### 10.3 架构自检 3：热路径拷贝次数
+
+| 路径 | 拷贝/分配 | 说明 |
+|---|---|---|
+| `argv` → `vector<string>` | **1 次/token** | `main.cpp:78-84`，未改 |
+| `--name=value` → `ParsedArgs` | **2 次 substr + 1 map 节点/token** | `args.cpp:75-101` |
+| `FindCommand` 查表 | **0 分配**（线性扫描 string_view） | `registry.cpp:41-48`，111 B |
+| `completion bash/zsh` 生成 | **0 分配**（printf 直写） | `completion.cpp:62-120` |
+
+剩余项：「参数解析零拷贝」需把 `ParsedArgs` 改成 view，会波及 `commands.cpp`（75 KB + 47 处旧 JSON），
+在 P0 修复前做会叠加不可验证风险 → 明确推迟（`tools-gap.md §3`）。
+
+### 10.4 架构自检 4：扩展点「新增一个子命令改几处」
+
+| 版本 | 分发 | 主帮助 | `help <cmd>` | 补全 | 合计 |
+|---|---|---:|---:|---:|---:|---:|
+| 改造前 | `main.cpp:106-126` | `help.cpp:29-70` | `main.cpp:40-68` | 无 | **4 处** |
+| 改造后 | 0 | 0 | 0 | 0 | **1 处注册 + 1 个执行体**（`registry.cpp:17-30`） |
+
+新增选项仍为 1 处（`OptionSpec` 表项），与 coreutils `long_options[]` 同构（`tools-industry.md §3`）。
+
+### 10.5 架构自检 5/6：错误诊断 + 重入
+
+- 未知子命令：`kUsage=2`，stderr 带原 token（`main.cpp:105-113`）；未知 shell 同理（`completion.cpp:126-128`）；
+- 选项层：未知/重复/缺值/下一 token 像选项 四类错误均带 token（`args.cpp:86-116`）；
+- 重入：注册表 `static const` 只读，`ParseArgs` 无全局状态；L5 4 线程 40 万次无数据竞争症状。
+
+### 10.6 ⑤ objdump（解析/分发路径，`g++ -O2 -std=c++17`）
+
+| 符号 | 旧（HEAD `9e7f089`） | 新 | 变化 |
+|---|---:|---:|---:|
+| `main` 指令数 | **271** | **181** | **−90（−33.2%）** |
+| `go2cpp::cli::FindCommand` | 不存在 | **111 B**（`nm -S`） | 7 命令线性查表 |
+
+复跑：`objdump -d --disassemble=main /tmp/tools9/main_old.o` / `main_new.o`（命令见 `tools-gap.md §4`）。
+
+### 10.7 ⑤ 三件套①：L1-L6（当前 HEAD 实测）
+
+| 项 | 结果 | 命令/证据 |
+|---|---|---|
+| L1 | 187/187 public API（§5），`tools_a2` 全过 | `.build-b1/go2cpp_tests`（`GO2CPP_TEST_FILTER=tools_a2`）→ `all checks passed` |
+| L2 | **1,000,000 次 ParseArgs / 4,000,000 选项值，338.2 ns/op** | `tests/tools/bench_tools_parse.cpp` |
+| L3 | **100,000 组随机 token，seed=20261129，72,991 拒绝，failures=0** | 同上（16 token 池，长度 1-6） |
+| L4 | 3 场景 ×20 万：status **188.6** / migrate-restore **184.3** / replay-record **215.4** ns/op | 同上（迁移/回放/CLI） |
+| L5 | 4 线程 ×10 万：339,655 合法 + 60,345 非法，**459.6 ns/op**，无崩溃 | 同上（并发+部分失败；CLI 离线无断连语义） |
+| L6 | 删 `dump` 注册项 → **4 项红**（`main-help 7`、bash/zsh 缺 dump、`help dump` 失败，28 中 4）；还原 → **28/0 绿** | `tests/tools/test_cli_registry.sh` |
+
+### 10.8 ⑤ ⑦ 18 类对照（解析/格式化热点；前 5 类为强制项）
+
+| # | 类别 | ParseArgs（`args.cpp`） | Atoi/Sprintf/Split/Buffer | 结论 |
+|--:|---|---|---|---|
+| 1 | 批量 | ❌ 单次调用无批 API | ✅ fmt 一次扫描产出整串 | 不适用的给理由 |
+| 2 | SIMD | ❌ 短 token，向量化无收益 | ❌ 变长输入 | 不套用 |
+| 3 | 分支 | ✅ 长选项/开关/位置参数三分支 | ✅ `ParseSpec` 动词分支 | 已用 |
+| 4 | 指令替换 | ✅ `from_chars` 替代 `strtol`（`args.cpp:147`） | ✅ SWAR 十进制块（`strconv.hpp`） | 已用 |
+| 5 | 预取 | ❌ 表 <1 KB，硬件预取覆盖 | ❌ 无规律 | 不套用 |
+| 6 | 缓存行 | ✅ 线性表 8×24 B 同缓存行 | 🟡 | 部分 |
+| 7 | 分配消除 | ❌ map 每 token 1 节点（③ 剩余项） | ✅ `k_inline_vector` 小对象内联 | 待改 |
+| 8 | 零拷贝/移动 | 🟡 值传 `const&`，结果 move | ✅ `Buffer::String` 视图 | 部分 |
+| 9 | 无锁/原子 | ✅ 无共享状态 | ✅ event 批量 | 已用 |
+| 10 | 锁粒度 | ✅ 无锁 | ✅ | 已用 |
+| 11 | 系统调用削减 | ✅ 纯内存解析 | ✅ | 已用 |
+| 12 | 快速路径 | ✅ 开关/位置参数提前 continue | ✅ Atoi 快路径 | 已用 |
+| 13 | 预计算/查表 | ✅ 声明表索引 | ✅ 进制表 | 已用 |
+| 14 | 循环优化 | ✅ 单遍线性扫描 | ✅ Split 单遍 | 已用 |
+| 15 | 数据布局 | ✅ 向量连续存储 | ✅ 小缓冲内联 | 已用 |
+| 16 | 并行/切分 | ✅ 无状态可多线程（L5） | 🟡 | 部分 |
+| 17 | 算法替换 | ✅ 线性表替代 if 链 | ✅ SWAR | 已用 |
+| 18 | 编译器提示 | ✅ `[[noreturn]]` 错误路径 | ✅ `noexcept` | 已用 |
+
+物理下限（静态）：L2 338 ns/op ≈ 4 次 map 节点分配（~4×40 ns）+ 4 次 string 拷贝（~4×32 B）；
+下限由分配器决定（~150 ns），当前 **2.2×**，零拷贝后可进 1.2×。
+
+### 10.9 ⑮ 双库×5 维：阻塞（如实）
+
+- 本机 **无 `cargo`/`rustc`** → clap 无法编译；WSL 到 `proxy.golang.org` 无响应 → cobra 模块不可拉取；
+- `go2cpp-cli` 全量在 HEAD **不可构建**（P0，见 §10.10），无法用真实 CLI 与 cobra 对拍；
+- 已做替代：`tools-industry.md` 对 clap/cobra/coreutils 的 **源码级结构对照**；不冒充二进制实测。
+- 因此 ⑮ 仍记 ❌，⑭（5 轮 CV）同样本轮未做。
+
+### 10.10 新发现 P0：`go2cpp-cli` 在当前 HEAD 无法编译
+
+- `include/go2cpp/json.hpp:32-34` 写明旧 DOM（`tools/json.hpp`）已删除，但 `tools/cli/graph.cpp:84`
+  仍 `using json = go2cpp::Json;`，`graph.cpp:2925` 仍在 `json::array()`；`commands.cpp` 同类 47 处。
+- 实测：`g++ ... tools/cli/graph.cpp` → `error: expected primary-expression before 'participants'`。
+- 影响：`tools-cli` 的 ctest Skipped 不是「未构建」，而是「构建失败被跳过」。注册表本轮用
+  **桩二进制**（只桩 `Run*`，真实 main/registry/help/completion/args）验证，已在 §10.7 写明。
+- 修复建议（下一轮，需授权 `tools/cli/commands.cpp`+`graph.cpp`）：迁移到 `JsonBuilder`/`Document` API，
+  或给 CLI 加 `GO2CPP_WITH_CLI_JSON_LEGACY` 适配层；预计 M-L。
+
+### 10.11 结论与未做
+
+- 本轮把 ④ 扩展点从 4 处降到 1 处、⑤ 的 objdump/L1-L6/18 类前 5 补齐，缺口 8.5 → **4.5**；
+- 未做：⑥ cachegrind、⑭ 5 轮 CV+同窗口 A/B、⑮ 双库二进制（阻塞理由见上）、头文件库自身 objdump、
+  P0 的 `commands.cpp`/`graph.cpp` JSON 迁移（超出本轮时间与授权范围）；
+- 变异已还原，临时文件在 `.dsh_tmp/`，任务结束删除；无残留进程。

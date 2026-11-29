@@ -18,7 +18,9 @@ add_executable(go2cpp_cli
     commands.cpp
     help.cpp
     doctor.cpp
-    graph.cpp)
+    graph.cpp
+    registry.cpp
+    completion.cpp)
 
 set_target_properties(go2cpp_cli PROPERTIES
     OUTPUT_NAME go2cpp-cli

@@ -20,9 +20,7 @@
  */
 
 #include "cli.hpp"
-#include "commands.hpp"
-#include "doctor.hpp"
-#include "graph.hpp"
+#include "registry.hpp"
 #include "help.hpp"
 
 #include <csignal>
@@ -31,46 +29,8 @@
 #include <string>
 #include <vector>
 
-namespace {
-
 using go2cpp::cli::CliError;
 using go2cpp::cli::ExitCode;
-
-/// `go2cpp-cli help <command>` 的分发；未知命令按用法错误处理。
-int PrintCommandHelp(const std::string& command) {
-    if (command == "dump") {
-        go2cpp::cli::PrintDumpHelp();
-        return 0;
-    }
-    if (command == "status") {
-        go2cpp::cli::PrintStatusHelp();
-        return 0;
-    }
-    if (command == "replay") {
-        go2cpp::cli::PrintReplayHelp();
-        return 0;
-    }
-    if (command == "migrate") {
-        go2cpp::cli::PrintMigrateHelp();
-        return 0;
-    }
-    if (command == "debug") {
-        go2cpp::cli::PrintDebugHelp();
-        return 0;
-    }
-    if (command == "doctor") {
-        go2cpp::cli::PrintDoctorHelp();
-        return 0;
-    }
-    if (command == "graph") {
-        go2cpp::cli::PrintGraphHelp();
-        return 0;
-    }
-    throw CliError(ExitCode::kUsage,
-                   "未知命令 '" + command + "'；运行 `go2cpp-cli --help` 查看可用命令");
-}
-
-}  // namespace
 
 int main(int argc, char** argv) {
     std::signal(SIGPIPE, SIG_IGN);
@@ -97,32 +57,22 @@ int main(int argc, char** argv) {
                 go2cpp::cli::PrintMainHelp();
                 return 0;
             }
-            return PrintCommandHelp(rest.front());
+            const auto* spec = go2cpp::cli::FindCommand(rest.front());
+            if (spec == nullptr) {
+                throw CliError(ExitCode::kUsage, "未知命令 '" + rest.front() +
+                                                     "'；运行 `go2cpp-cli --help` 查看可用命令");
+            }
+            spec->print_help();
+            return 0;
         }
         if (command == "-v" || command == "--version") {
             go2cpp::cli::PrintVersion();
             return 0;
         }
-        if (command == "dump") {
-            return go2cpp::cli::RunDump(rest);
-        }
-        if (command == "status") {
-            return go2cpp::cli::RunStatus(rest);
-        }
-        if (command == "replay") {
-            return go2cpp::cli::RunReplay(rest);
-        }
-        if (command == "migrate") {
-            return go2cpp::cli::RunMigrate(rest);
-        }
-        if (command == "debug") {
-            return go2cpp::cli::RunDebug(rest);
-        }
-        if (command == "doctor") {
-            return go2cpp::cli::RunDoctor(rest);
-        }
-        if (command == "graph") {
-            return go2cpp::cli::RunGraph(rest);
+
+        // 分发只查注册表；新增命令不需要改这里。
+        if (const auto* spec = go2cpp::cli::FindCommand(command); spec != nullptr) {
+            return spec->run(rest);
         }
 
         throw CliError(ExitCode::kUsage,

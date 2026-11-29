@@ -10,6 +10,7 @@
 #include "help.hpp"
 
 #include "cli.hpp"
+#include "registry.hpp"
 
 #include <cstdio>
 
@@ -34,14 +35,9 @@ void PrintMainHelp() {
         "  go2cpp-cli <command> [options]\n"
         "  go2cpp-cli <command> --help\n"
         "\n"
-        "命令:\n"
-        "  dump      从运行中的进程抓取协程 / 调度 / 锁 dump\n"
-        "  status    读取运行中进程的运行时统计\n"
-        "  replay    记录或离线重放一次执行（子命令 record / play）\n"
-        "  migrate   导出或恢复可迁移协程（子命令 dump / restore）\n"
-        "  debug     离线分析 dump / trace / 二进制记录（统计与时间线）\n"
-        "  doctor    在线诊断 + 受控唤醒（G2CD/1 帧，单线程命令平面）\n"
-        "  graph     并发结构状态图（wait-for/resource/fiber-state/gmp/sequence）\n"
+        "命令:\n");
+    PrintCommandList();
+    Print(
         "\n"
         "全局选项:\n"
         "  -h, --help     显示帮助（可放在任意子命令之后）\n"
