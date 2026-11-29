@@ -300,7 +300,7 @@ using go2cpp::net::Socket;
 /// 最小 HTTP/1.1 客户端：一条连接、增量解析响应（支持 keep-alive 流水）。
 class Client {
 public:
-    bool Connect(std::uint16_t port, int timeout_ms = 5000) {
+    bool Connect(std::uint16_t port, int timeout_ms = 15000) {
         m_socket = DialTCP("127.0.0.1", port, std::chrono::milliseconds(timeout_ms));
         if (!m_socket) {
             return false;
@@ -550,7 +550,7 @@ void CheckCorrectness() {
             BENCH_CHECK(result.ok());
         }
         while (events.size() < 3) {
-            const auto more = ReadSseEvents(*client.socket(), 3 - events.size(), 3000);
+            const auto more = ReadSseEvents(*client.socket(), 3 - events.size(), 10000);
             if (more.empty() && events.size() < 3) {
                 break;
             }

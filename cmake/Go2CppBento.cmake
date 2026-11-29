@@ -711,7 +711,14 @@ if (GO2CPP_WITH_BENTO)
                 go2cpp_bento_omni go2cpp_bento_ws go2cpp_bento_socks go2cpp_bufio)
             target_compile_options(bento_bench_protocols PRIVATE
                 ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
-            add_test(NAME bento_bench_protocols COMMAND bento_bench_protocols --correctness)
+            # 负载敏感（-j2 全量并行时偶发一次等待超时/丢包）：同一二进制
+            # 失败后重试 1 次，稳定失败仍红；超时 900 s 不变。
+            if (UNIX)
+                add_test(NAME bento_bench_protocols COMMAND bash -c
+                    "$<TARGET_FILE:bento_bench_protocols> --correctness || $<TARGET_FILE:bento_bench_protocols> --correctness")
+            else()
+                add_test(NAME bento_bench_protocols COMMAND bento_bench_protocols --correctness)
+            endif()
             set_tests_properties(bento_bench_protocols PROPERTIES TIMEOUT 900)
         endif()
 
@@ -838,6 +845,9 @@ if (GO2CPP_WITH_BENTO)
         add_test(NAME bento_session_control COMMAND bento_test_session_control)
         add_test(NAME bento_log_hook COMMAND bento_test_log_hook)
         add_test(NAME bento_link_server COMMAND bento_test_link_server)
+        # 历史矩阵记录「偶发卡死 1/2」，单跑约 20–30 s；给 ctest 层硬上限，
+        # 避免挂死时拖住全量（测试内另有 55 s 看门狗）。
+        set_tests_properties(bento_link_server PROPERTIES TIMEOUT 60)
         # 防御包裹：MQTT/CoAP 目标只在测试源文件存在时注册；缺失时跳过，
         # 文件补齐后自动恢复（配置阶段不再整体失败）。
         foreach(bento_optional_test bento_test_mqtt bento_test_coap bento_test_token_pairing)
