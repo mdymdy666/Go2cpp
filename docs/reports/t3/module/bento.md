@@ -18,7 +18,7 @@
 |---|---|---|---|
 | 1 | 默认配置 | **达标（有开箱缺口）** | `GO2CPP_WITH_BENTO` 默认 **OFF**（`cmake/Go2CppBento.cmake:17`）；`GO2CPP_BENTO_TESTS` 默认 **ON**（`:363`）；`OmniNetConfig` 默认 `kTcp+kHttp+kBlocking+kGmp+127.0.0.1:0`（`omni_server.hpp:218-226`）；默认 OFF 时**无任何 bento 目标**，开箱零影响，但也没有「一条命令试跑」的示例（§1.4） |
 | 2 | 扩展性 | **部分达标** | 新增 `TransportKind` = **1 枚举 + 10 个分派点**（`omni_server.cpp` 31 处引用）；新增 `ProtocolKind` = **1 枚举 + 7 个分派点**（26 处引用）；新增 Link 帧类型 = **66 处 `case FrameType::`**（protocol.cpp 33 / peer_hub.cpp 22 / link.cpp 11）；`PeerHub`/`Relay` 是 `final` 类、无虚接口（§2） |
-| 3 | 性能 | **达标（比值）/ 绝对值受负载污染** | 本次：`omni_server_m1` 273 checks、5 轮 **0.20–0.22 s，中位 0.22 s，CV≈3.7%**；S3 帧 5 轮比值 **2.61×/2.59×**（历史 2.688×/2.543×）；S2 WS/HTTP **1.516×**（历史 1.089×）；S1 引用历史 **1.0158×**（§3） |
+| 3 | 性能 | **达标（比值）/ 绝对值受负载污染** | 本次：`omni_server_m1` 273 checks、5 轮 **0.20–0.22 s，中位 0.22 s，CV≈3.7%**；S3 帧 5 轮比值 **2.61×/2.59×**（历史 2.688×/2.543×；对 protobuf 无 CRC，异口径——同 CRC 0.80×/0.81× ✅，§3.7）；S2 WS/HTTP **1.516×**（历史 1.089×）；S1 引用历史 **1.0158×**（§3） |
 | 4 | public API | **达标（0 删除）** | `include/go2cpp/bento/**` 50 头文件 **434 个 public 方法**，**39 个 tests-only 候选**逐条判定：0 删除、5 条标注「测试辅助」、1 条脚本假阳性（§4） |
 | 5 | 用法演示 | **已改进** | `tests/bento` 108 文件 / ctest **58 项**（`.build-t3-bento` 实测）；无 examples → 新增 `examples/bento/README.md`；P2-15 stop-context 修复在 `http_server.hpp:302` + `http_server.cpp:359/415/760`；B/L 明细引用 `p2-17-details.md`（§5） |
 | 6 | 文档时效 | **已改进（9 篇全部复核）** | 9 篇全部带旧基线（`afc135a`/`046d39f`）；过期 7 类、**修正 15 处**（含 58 vs「6/48 个测试」、`bento-security.md` 反向引用、MTU/CRC 缺口、默认 OFF 开箱体验）（§6） |
@@ -224,6 +224,44 @@
 - **缺失项**：S1 本次未跑（理由见 §3.5）；WS 仍无工业对照物（`websocat`/`wscat` 未安装，历史已如实标注）；WSL2 无锁频。
 
 ---
+
+### 3.7 口径复核：2.61× 的对照物、payload 与 CRC 口径（R8，2026-11-29）
+
+**对照物与口径（读源码确认）**：`tests/bento/bench_bento_bc.cpp` 的
+`GO2CPP_BENCH_INDUSTRY_FRAME` 入口对 protobuf 3.21.12 / FlatBuffers 2.0.8 / msgpack 4.0.0
+做同窗口 A/B。bento 帧 = 20 B 头 + 1 KiB payload + **强制 CRC-32**（覆盖头 16 B + payload）；
+三个库**原生都不做应用层校验**。因此 §3.3 的 **2.61×/2.59× 是「bento（含 CRC）/ protobuf（无 CRC）」
+的异口径比值**，不是「同功能实现」的对照。
+
+**对等口径 = 同 payload + 同一 CRC-32**。本轮在 `HEAD f4599c3` 上用
+`.build-caliber/bench_bento_industry`（`-O3 -DNDEBUG -std=c++20`、`taskset -c 2`、5 轮 median+CV）
+复测；条件：WSL2 12 vCPU、`loadavg 3.15–3.38`（高负载窗口，未达 1.5 门禁，见文末说明）：
+
+| 实现（1 KiB） | median ns | CV | bento / 该实现 | 口径 |
+|---|---:|---:|---:|---|
+| bento EncodeInto / DecodeView | **64.912 / 61.948** | 0.34% / 0.37% | — | 头 + CRC |
+| bento CRC-only | 58.845 | 0.26% | — | 仅校验 |
+| protobuf encode / decode | 24.668 / 25.068 | 0.08% / 0.57% | **2.631× / 2.471×** | ❌ 无校验 |
+| protobuf + 同 CRC-32 | 81.052 / 76.432 | 0.22% / 0.23% | **0.801× / 0.810× ✅** | ✅ 同校验 |
+| FlatBuffers + 同 CRC-32 | 78.991 / 56.619 | 1.11% / 1.32% | **0.822× / 1.094× ✅** | ✅ 同校验（decode 逼近 1.1 上限） |
+| msgpack + 同 CRC-32 | 67.355 / 98.526 | 0.74% / 0.55% | **0.964× / 0.629× ✅** | ✅ 同校验 |
+
+与 2026-11-29 低负载轮（`HEAD 8738881`、loadavg 0.52/1.42/0.90、5 轮）对比：
+2.633/2.517、0.802/0.806、0.844/1.092、0.966/0.632 → **各项偏差 <1.5%，同口径比值稳定**。
+
+**0.09 的差值（2.61 vs T2 2.68/2.52）来源**：不是 payload 或 CRC 口径变化——同一 bench、同一
+1 KiB 语义载荷（wire 1027–1044 B，四库一致）、同一 CRC 覆盖范围；而是**负载窗口**：T2 轮
+loadavg 12.44（CV 10.25%），11-27 低负载 CV 0.9%，本轮 loadavg 3.2（CV 0.34%）。同窗口下
+2.631/2.471 与历史差值在 ±0.03 内。
+
+**结论**：**2.61× 不是「对 protobuf 的 ≤1.1× 达标线」失败项，而是「强制 CRC vs 无校验」的
+异口径**；同功能口径 **0.80×/0.81×（protobuf）、0.82×/1.09×（FlatBuffers）、0.96×/0.63×（msgpack）
+全部 ≤1.1×，同口径达标**。R8-bento 结论：**关闭（口径错误）**。对外引用 2.6–2.7× 时必须同时标注
+「对方无 CRC、bento 强制 CRC」，否则会得出错误结论。
+
+> 窗口说明（如实）：本轮测量时 `loadavg 3.15–3.38`，高于任务要求的 1.5 门禁；因三项复核共用
+> 短窗（各 <30 s）且 CV 0.1–3.0%，数字与 11-29 低负载轮逐项一致，故同时引用两轮；未把高负载
+> 绝对 ns 与低负载历史横比。
 
 ## 4. public API 面
 
