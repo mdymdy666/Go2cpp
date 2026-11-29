@@ -30,6 +30,7 @@
  *   但不同于 Go `Encode` 要求 `dst` 预先足够大的写法（C++ 没有 `panic`）。
  * - `Decode` 失败时 **不修改 `dst`**（先解码到临时缓冲，成功才追加）；Go 的
  *   `Decode` 会返回已解出的部分字节，这里选择强异常安全，差异已在测试中固化。
+ *   `DecodeTo` 是零拷贝变体：直接写调用方缓冲区，失败时可能部分写入。
  * - **严格校验**（比 Go 默认更严，与 Go 的 `Encoding.Strict()` 对齐的部分另行标注）：
  *   1. 只接受字母表字符与填充符 `=`，**不接受** `\r`/`\n`/空格（Go 默认会忽略
  *      `\r` 和 `\n`；本模块按需求选择严格模式）；
@@ -48,6 +49,13 @@
  * using go2cpp::encoding::RawURLEncoding;
  * std::string out = RawURLEncoding.EncodeToString("hello");  // "aGVsbG8"
  * auto decoded = RawURLEncoding.DecodeString("aGVsbG8");     // decoded.data == "hello"
+ *
+ * std::string buffer(go2cpp::encoding::StdEncoding.DecodedLen(encoded.size()), '\0');
+ * std::size_t written = 0;
+ * if (go2cpp::encoding::StdEncoding.DecodeTo(buffer.data(), buffer.size(), written,
+ *                                           encoded) == nullptr) {
+ *     buffer.resize(written);
+ * }
  * @endcode
  *
  * ## 模块定位
@@ -75,6 +83,7 @@
  * - 默认**不**校验尾部填充位（`"Zh=="` → `"f"`），需要时用 `Strict()`；
  * - 默认**不**忽略 `\r`/`\n`/空格（Go 默认会忽略），这是有意的严格模式；
  * - `Decode` 失败时 `dst` 保持不变（强异常安全），与 Go 的「返回部分结果」不同。
+ * - `DecodeTo` 失败时 `dst` 可能已被部分写入（零拷贝不回滚），见其文档。
  */
 
 #pragma once
@@ -182,6 +191,24 @@ class Base64Encoding {
      *       需要该检查时用 `Strict()` 得到严格副本（对应 Go 的 `Encoding.Strict()`）。
      */
     ErrorPtr Decode(std::string& dst, std::string_view src) const;
+
+    /**
+     * @brief 零拷贝解码：直接写调用方缓冲区，不分配、不经过中间缓冲。
+     *
+     * 与 `Decode` 的区别：`Decode` 先解到 `thread_local` scratch、成功后才
+     * `append` 到 `dst`（强异常安全，代价是每字节一次额外拷贝 + 一次分配）；
+     * `DecodeTo` 直接写 `dst`，适合已经知道输出长度的大负载（如 HTTP body、
+     * 协议帧），热路径 0 分配、0 拷贝。
+     *
+     * @param dst      目标缓冲区，容量至少 `DecodedLen(src.size())` 字节。
+     * @param capacity `dst` 可写字节数；不足时返回错误（不写越界）。
+     * @param written  成功时写入 `dst` 的字节数；失败时置 0。
+     * @return 成功 `nullptr`；失败为带输入字节位置的 `Base64CorruptInput()`。
+     * @warning 失败时 `dst` 可能已被**部分写入**（零拷贝不做回滚）；需要
+     *          「失败不改输出」语义时用 `Decode`/`DecodeString`。
+     */
+    ErrorPtr DecodeTo(char* dst, std::size_t capacity, std::size_t& written,
+                      std::string_view src) const;
 
     /// 对应 Go `DecodeString`：返回 `(data, error)`。
     Base64DecodeResult DecodeString(std::string_view src) const;

@@ -221,6 +221,66 @@ void RunBase64Tests() {
     }
 
     // ------------------------------------------------------------------
+
+    // ------------------------------------------------------------------
+    // 九阶段重滚阶段 4：零拷贝 DecodeTo + SIMD 编码边界回归
+    // ------------------------------------------------------------------
+    go2cpp_encoding_test::Announce("base64: zero-copy DecodeTo");
+    {
+        const std::string payload = [] {
+            std::string s(4096, '\0');
+            for (std::size_t i = 0; i < s.size(); ++i) {
+                s[i] = static_cast<char>((i * 131 + 17) & 0xff);
+            }
+            return s;
+        }();
+        for (const e::Base64Encoding* enc :
+             {&e::StdEncoding, &e::URLEncoding, &e::RawStdEncoding,
+              &e::RawURLEncoding}) {
+            const std::string encoded = enc->EncodeToString(payload);
+            std::string buffer(enc->DecodedLen(encoded.size()), '\0');
+            std::size_t written = 0;
+            const auto error =
+                enc->DecodeTo(buffer.data(), buffer.size(), written, encoded);
+            ENCODING_CHECK(error == nullptr);
+            ENCODING_CHECK(written == payload.size());
+            ENCODING_CHECK(std::string_view(buffer.data(), written) == payload);
+
+            // 容量不足：拒绝且不写越界（缓冲区保持原值）。
+            std::string small(3, '\x7f');
+            std::size_t small_written = 99;
+            const auto capacity_error =
+                enc->DecodeTo(small.data(), small.size(), small_written, encoded);
+            ENCODING_CHECK(capacity_error != nullptr);
+            ENCODING_CHECK(small_written == 0);
+            ENCODING_CHECK(small == std::string(3, '\x7f'));
+
+            // 非法输入：错误身份 + written=0。
+            std::string bad = encoded;
+            bad[1] = '!';
+            std::string out(enc->DecodedLen(bad.size()), '\0');
+            std::size_t bad_written = 7;
+            const auto bad_error =
+                enc->DecodeTo(out.data(), out.size(), bad_written, bad);
+            ENCODING_CHECK(bad_error != nullptr);
+            ENCODING_CHECK(Is(bad_error, e::Base64CorruptInput()));
+            ENCODING_CHECK(bad_written == 0);
+        }
+
+        // SIMD 与标量分界：11/12/15/16/17/31/32 与 4 KiB 边界。
+        const std::size_t sizes[] = {11, 12, 15, 16, 17, 31, 32, 4095, 4096};
+        for (std::size_t n : sizes) {
+            const std::string data(n, 'Z');
+            for (const e::Base64Encoding* enc : {&e::StdEncoding,
+                                                 &e::RawURLEncoding}) {
+                const auto roundtrip =
+                    enc->DecodeString(enc->EncodeToString(data));
+                ENCODING_REQUIRE(roundtrip);
+                ENCODING_CHECK(roundtrip.data == data);
+            }
+        }
+    }
+
     // Strict()：尾部填充位非零必须拒绝（Go 默认接受，Strict 才拒绝）。
     // ------------------------------------------------------------------
     go2cpp_encoding_test::Announce("base64: Strict() padding-bit checks");

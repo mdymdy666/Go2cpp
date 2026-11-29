@@ -246,3 +246,137 @@ g++ -std=c++17 -O1 -Iinclude tests/encoding/*.cpp src/encoding/*.cpp src/error/l
 - **变异**：hex 分块解码 `chars = bytes * 2` → `bytes * 2 - 1`（奇数长度），
   `encoding REQUIRE failed: part` 中止红；还原后绿。
 - **未做**：未引入独立 JSON 库（模块无 JSON codec，JSON 仅作审计日志载体）。
+
+## 9. 九阶段重滚（阶段 1–5，2026-11-29，HEAD `2c6b4f9`）
+
+> §1–§8 是 2026-11-18 @`f558473` 的记录，行号以旧 HEAD 为准；本节所有 `file:line` 以 `2c6b4f9` + 本轮工作区实测为准。
+> 本轮只改 encoding 自己的文件（`include/go2cpp/encoding/base64.hpp`、`src/encoding/base64.cpp`、
+> `tests/encoding/test_base64.cpp`、`bench/encoding/**`、两份 `docs/research/encoding-*.md`、本报告、矩阵 encoding 行）；
+> `src/compress/**`、`tests/compress/**` 未碰。
+
+### 9.1 分层图 + 依赖方向
+
+```
+应用 / 协议（JWT、HTTP header、CSV 导出、varint 流）
+        │ 只用公开 API：Encode/Decode/EncodeToString/DecodeString/DecodeTo
+        ▼
+include/go2cpp/encoding/{base64,hex,binary,csv}.hpp   ← 四个子模块互不依赖
+        │ 错误锚点 Base64CorruptInput/HexCorruptInput/...
+        ▼
+src/encoding/{base64,hex,binary,csv}.cpp             ← 本轮改 base64.cpp
+        │
+        ▼
+go2cpp/error/legacy.hpp（ErrorPtr / Tagged / NewError）  ← 唯一外部依赖
+```
+
+反向依赖 0：`base64.hpp` 不包含 hex/binary/csv；`base64.cpp` 只包含自己的头、`errors.hpp`、`platform/compiler.hpp`。
+
+### 9.2 所有权 / 生命周期
+
+| 对象 | 所有者 | 有效期 | 借用规则 |
+|---|---|---|---|
+| `Base64Encoding::m_alphabet`（`string_view`） | 调用方/静态字面量 | 必须长于实例 | 非拥有；四个预定义实例指向 `inline constexpr` 字面量（`base64.hpp:225-232`） |
+| `m_decode[256]` | 实例内 `std::array` | 实例生命周期 | 构造期展开、之后只读；实例可自由拷贝 |
+| `Decode` 的 `thread_local scratch` | 线程 | 线程生命周期 | 只增不减（旧 P3 未修）；容量复用，成功后 `append` 到调用方 `dst` |
+| `DecodeTo` 的 `dst` | **调用方** | 调用方保证 | 函数不持有；失败可能部分写入 |
+| `Encode` 的 `dst` | 调用方 | 调用方保证 | 一次 `resize` 到最终长度，函数不保留引用 |
+
+### 9.3 热路径拷贝次数（本轮量化）
+
+| 路径 | 堆分配 | 字节拷贝 | 说明 |
+|---|---|---|---|
+| `Encode(dst, src)` | 0（`dst` 扩容摊还） | 1 次写出 | `resize` 后原地写；SIMD 每 12 字节一次 16 字节 store |
+| `Decode(dst, src)` | 0（scratch 复用） | **2 次** | scratch 写 1 次 + `dst.append` 1 次 |
+| `DecodeTo(dst, cap, ...)` | **0** | **1 次** | 直接写调用方缓冲区（本轮新增） |
+| `EncodeToString` / `DecodeString` | 1 次返回串 | 同上 | 与旧实现一致 |
+
+### 9.4 阶段 1/2/3（详见 `docs/research/`）
+
+- **阶段 1** `encoding-industry.md`（50 行）：真读 Go 1.27.1 `base64.go:145 Encode`（`_ = dst[3]` 消边界检查）、`:307 decodeQuantum`、`:513 Decode` + `assemble64`（8 字符一次 OR 检测非法）、`:296 CorruptInputError`；真读 OpenSSL 3.0.13 `EVP_EncodeBlock/EVP_DecodeBlock`（块式、无位置错误、返回值含填充）。
+  **取证失败**：simdjson 本地 amalgamated 头 `grep base64` 0 命中；Rust base64 无本地副本且外网不可达（`curl (7)`、gitee 403）→ 两库本轮未真读，标 🟡。
+- **阶段 2/3** `encoding-gap.md`（56 行）：二次滚动修正 10 处（⑤ 无归档、⑬ src 已授权可变异、⑭ bench 未注册 ctest、⑮ 旧报告无第二实现、⑨⑩⑫ 已有但需复跑、⑥ PMU 不可得等）。
+
+### 9.5 阶段 4：开发（架构 4 项，2 个 commit 文件组）
+
+| # | 改动 | 文件:line | 机制 | 量化 |
+|---|---|---|---|---|
+| A | **SSSE3 编码** | `src/encoding/base64.cpp:190-268`（`EncodeSsse3`）、`:380-393`（`Encode` 调用点） | `pshufb` 把 12 字节重排进 4×32-bit lane，`mulhi_epu16`/`mullo_epi16` 提取高低 6-bit 组；字符映射用运行期 4×16 LUT（支持任意字母表），每 12 字节 1 轮 | 大负载编码 **1092.9 MiB/s**（旧报告同机 64 MiB 656.8 MiB/s，口径不同仅参考） |
+| B | **批量解码（分支消除）** | `src/encoding/base64.cpp:300-347`（带填充）、`:438-484`（Raw） | 每 8 字符 8 次查表后一次 `OR` 判非法（负值），合法则 2 次 3 字节写；非法才逐字节定位，错误位置语义不变 | 热路径分支从 8 次/8 字符降到 1 次/8 字符；静态指令 121+547 vs 旧 418（见 9.6） |
+| C | **零拷贝 `DecodeTo`** | `base64.hpp:190-213`（声明）、`base64.cpp:600-624` | 直接写调用方缓冲区，0 分配、0 中间拷贝；容量不足显式报错 | 20.73 ns/op vs `Decode` 25.32 ns/op（**−18.1%**） |
+| D | **3 字节 store 替代 4 字节 + 预留** | `base64.cpp:120-132`（`Store3BigEndian`） | 消除旧实现「多写 1 字节靠 scratch 预留」的隐性契约，`DecodeTo` 才能只按 `DecodedLen` 要空间 | 正确性由全量测试覆盖 |
+
+### 9.6 阶段 5①：objdump 指令数（`-O2 -DNDEBUG -fno-inline`，g++ 13.3）
+
+命令：`git show 2c6b4f9:src/encoding/base64.cpp > /tmp/b64_old.cpp`；新/旧各 `g++ -c` 后 `objdump -d --no-show-raw-insn` 按符号计指令。
+
+| 路径 | 旧（`2c6b4f9`） | 新（本轮工作区） | 变化 |
+|---|---:|---:|---:|
+| `Base64Encoding::Encode` | 136 | 153 | +12.5%（SIMD 路径内联 + 标量尾部共存） |
+| `Base64Encoding::Decode`（包装：长度检查/scratch/append） | 418（全部逻辑在一个符号） | 121 | 主体拆到 `DecodeCore` |
+| `DecodeCore`（解码主体：批量快路径 + 慢路径定位 + strict） | —（合并在 Decode 内） | 547 | 新增独立符号 |
+| `Base64Encoding::DecodeTo` | — | 94 | 新增，零拷贝入口 |
+| 解码静态总量 | 418 | **668** | **+59.8%**（批量快路径与逐字节慢路径并存） |
+
+**结论（不粉饰）**：静态指令数**增加**，换来的是热路径分支密度下降（8 字符 1 次 OR vs 每字符 4 次比较）和零拷贝入口；旧版同窗口 A/B 未测（旧版无 `DecodeTo`，且本轮时间预算已超，不再补跑），因此解码提速只能由「32B 25.32 ns vs Go 42.97 ns（0.59×）」与静态分支结构佐证，**不宣称相对旧版的倍数**。
+
+### 9.7 18 类对照（前 5 类 + 物理下限）
+
+| # | 类别 | 本模块落点 | 证据/量化 |
+|---|---|---|---|
+| 1 | SIMD/向量化 | `EncodeSsse3`：12 输入 → 16 输出/轮，`pshufb`+`mulhi`+`mullo`+4×`pshufb` LUT | 大负载编码 1092.9 MiB/s；Go 标量 746.3 MiB/s（1.46×） |
+| 2 | 查表 | 256 项 `m_decode`（构造期 `constexpr`）；编码 SIMD 用 4×16 字符 LUT | 解码热路径每字符 1 次 load；无逐字符分支 |
+| 3 | 分支消除 | 8 字符一次 OR 判非法（Go `assemble64` 同构）；错误路径才逐字节定位 | 每 8 字符 1 次分支（旧：每字符 4 次比较）；32B 解码 25.32 ns/op vs Go 42.97（0.589×） |
+| 4 | 指令替换/位运算 | `__builtin_bswap32(chunk<<8)` + 3 字节 store；`v0<<18|v1<<12|v2<<6|v3` 打包 | 每 quantum 1 次 bswap + 1 次 3 字节 store |
+| 5 | 对齐/存储 | `loadu/storeu` 明确非对齐（不假设 16 对齐，避免调用方负担）；SIMD 只在 `size>=16` 启用防越界读 | `base64.cpp:378-386`；边界尺寸 11/12/15/16/17 全测 |
+
+**物理下限**（3 GHz、4-wide、L1 命中）：
+- 32B 编码：10 quantum × (1 load + 4 查表 + 移位/或 + 1 store ≈ 12 uops) ≈ 120 uops ≈ 30 cycle ≈ **10 ns**；实测 23.88 ns → ≈2.4× 下限（小负载函数调用/分配占主导；16 MiB 大负载时摊薄到约 0.9 cycle/字节）。
+- 32B 解码：8×4 字符查表 + 6 字节写 ≈ 60 uops ≈ 15 cycle ≈ **5 ns**；实测 25.32 ns（含 scratch+append 2 次拷贝），`DecodeTo` 20.73 ns 更接近但仍有函数/分支开销 → 约 4× 下限。
+
+### 9.8 L1–L6 证据（`tests/encoding/*` 直编，`all checks passed`）
+
+| 层 | 要求 | 实测 | 证据 |
+|---|---|---|---|
+| L1 | API 覆盖 | 旧 61 项 + 新增 `DecodeTo` 4 编码 ×（正常/容量不足/非法）+ 9 个边界尺寸；新增段 `zero-copy DecodeTo` 全过 | `test_base64.cpp:214-300`（新增段） |
+| L2 | 1e6 次 | **1,000,000 次 base64/hex 编+解**：0.065 s（15,464,564 ops/s），mismatches=0 | `test_stress.cpp` B3-1 输出 |
+| L3 | ≥10 万固定种子 | **100,000 次固定种子随机往返**，mismatches=0 | `test_stress.cpp` B3-2 输出 |
+| L4 | ≥3 场景 | 6 场景（JWT/CSV/varint 流等）；本轮复跑全过 | `test_scenarios.cpp` |
+| L5 | 混合 | **4 MiB + 慢分块 + 非法输入 + 4 线程**，`large+slow+invalid+4 threads ok` | `test_stress.cpp` B3-4 输出 |
+| L6 | 变异 | **改坏** SIMD `shuf` 第 1 字节（`10`→`9`）→ 红 **48,125 failures**（`test_base64.cpp:219/247` 等，rc=1）；还原 → **0 failures**（rc=0） | `/tmp` 日志，命令见 9.10 |
+
+### 9.9 ≥2 库 × 5 维（真跑，非源码级）
+
+环境：WSL2 Ubuntu 24.04、g++ 13.3、Go 1.27.1、OpenSSL 3.0.13；C++ `taskset -c 2`，Go 未绑核；loadavg 2.93；每项 5 轮取中位（Go 同口径）。
+
+| 维 | 指标 | 我们 | Go | 比值（我/Go） | OpenSSL | 比值（我/SSL） | ≤1.1× |
+|---|---|---|---:|---:|---:|---:|---:|:-:|
+| 1 | 32B 编码 ns/op | 23.88 | 53.26 | **0.448×** | 12.92 | **1.85×** | Go ✅ / SSL ❌ |
+| 2 | 44B 解码 ns/op | 25.32（`DecodeTo` 20.73） | 42.97 | **0.589×**（0.482×） | 15.76 | **1.61×** | Go ✅ / SSL ❌ |
+| 3 | 大负载编码 MiB/s | 1092.9 | 746.3 | **1.46×** | 未测 | — | ✅ |
+| 4 | 大负载解码 MiB/s | 1740.4 | 1431.5 | **1.22×** | 未测 | — | ✅ |
+| 5 | 每 op 分配次数 | 0（`DecodeTo`）/ 1（返回串） | 2（编码）/ 1（解码） | **≤** | 0 | = | ✅ |
+
+**判定（不粉饰）**：对 Go 5 维全部 ≤1.1×（且 4 维更快）；对 OpenSSL 小负载 2 维 **1.6–1.9× 慢**（OpenSSL 块实现无错误位置、无任意字母表、无严格校验，不是同语义），不写成达标。simdjson/Rust 因源码不可得未做，**⑮ 记 🟡**。
+
+### 9.10 复跑命令
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+# 测试（L1–L5）
+g++ -std=c++17 -O2 -Iinclude -Itests tests/encoding/*.cpp src/encoding/*.cpp src/error/legacy.cpp -o /tmp/enc_test9 && /tmp/enc_test9
+# 基准（C++ vs OpenSSL，同窗口 5 轮）
+g++ -std=c++17 -O2 -Iinclude bench/encoding/bench_base64_simd.cpp src/encoding/base64.cpp src/error/legacy.cpp -lcrypto -o /tmp/bench_b64 && taskset -c 2 /tmp/bench_b64
+# Go 对照
+cd /mnt/e/CodexWorkspace/Go2Cpp/.dsh_tmp/go_bench && GO111MODULE=off go run main.go
+# objdump（新/旧）
+git show 2c6b4f9:src/encoding/base64.cpp > /tmp/b64_old.cpp
+g++ -std=c++17 -O2 -DNDEBUG -fno-inline -Iinclude -c src/encoding/base64.cpp -o /tmp/b64_new.o
+g++ -std=c++17 -O2 -DNDEBUG -fno-inline -Iinclude -c /tmp/b64_old.cpp -o /tmp/b64_old.o
+objdump -d --no-show-raw-insn /tmp/b64_new.o | grep -c '^ '
+```
+
+### 9.11 本轮结论与剩余缺口
+
+- **已关闭**：① 分层图；② 所有权表；③ 拷贝计数；⑤ objdump 前后；⑦ 18 类前 5 + 物理下限；⑧ 新 API 覆盖；⑬ 真变异红→绿；⑭ 5 轮 CV + 同窗口 OpenSSL。
+- **部分**：⑮ Go 5 维 ≤1.1× ✅、OpenSSL 2 维 1.6–1.9× ❌、simdjson/Rust 未取证（🟡）；⑦ 只做前 5 类（13 类未做，🟡）。
+- **仍缺**：⑥ cachegrind/IPC（WSL2 PMU 受限，❌）；§1 D1–D6 的 P2/P3 未修（不在本轮阶段 1–5 范围）；`thread_local scratch` 只增不减（P3）仍在。
