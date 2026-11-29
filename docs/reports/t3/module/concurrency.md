@@ -674,3 +674,128 @@ g++ -std=c++20 -O2 -DNDEBUG -Iinclude -Itests -pthread \
 5. 本追加节未改动报告 §0–§7 与 `src/`、`include/`；未 commit。
 
 > **HEAD 说明**：追加期间父 agent 先后提交 155e1fd、d6a582f、0daa82c（error/bento/examples），git diff f2586e0..0daa82c -- src/concurrency include/go2cpp/concurrency 为空，故本文所有 concurrency 行号仍以 f2586e0 为准；报告与补测文件均未 commit。
+
+---
+
+## 11. 2026-11-29 九阶段重滚（阶段 1–5，HEAD `9e328d7`）
+
+> 独立构建 `.build-conc9`（Release + Ninja + TESTS=ON + TLS/BENTO=OFF）；
+> 只改 `src/concurrency/**`、`include/go2cpp/concurrency/**`、`tests/concurrency/**`、
+> `bench/concurrency/**`、`docs/research/concurrency-*.md`。`src/io/**` 未触碰。
+
+### 11.1 九阶段进度
+
+| 阶段 | 状态 | 证据 |
+|---|---|---|
+| ①调研 | ✅ | `docs/research/concurrency-industry.md`：Go chan/proc、folly PCQ/Future、brpc、libco、Boost 六源，file:function+URL+抄/不抄 |
+| ②差距矩阵 | ✅ | `docs/research/concurrency-gap.md`：12 机制 × 现状(file:line) × 差距 × 最小实现 × S/M/L |
+| ③二次滚动 | ✅ | gap §2 修正 4 条任务书误判（fiber 池/无锁队列/select 随机/偷取批量均已存在） |
+| ④开发 | ✅ | 数据面 `Channel<T,Cap>` + `FastSpscChannel` 批量收发（1 个逻辑项，2 个文件） |
+| ⑤三件套① | 🟡 | 架构 6 项全查、objdump、cachegrind、L1/L2/L6 完成；18 类/双库×5 维未完成 |
+| ⑥自查 | ✅ | 本节 + 风险表 |
+| ⑦三件套② | ❌ | 未做（本轮范围外） |
+| ⑧收尾全量 | ❌ | 只构建/运行 concurrency 子集，未跑全量 |
+| ⑨报告+example+bench | 🟡 | 报告+可复现 bench 有；example 不在本轮可写路径 |
+
+### 11.2 分层与依赖（①，cmake/Go2CppModules.cmake:587-594 核对）
+
+| 库 | 依赖 | 说明 |
+|---|---|---|
+| `go2cpp_context` | error, scheduler | 上下文/取消，不反向依赖 channel |
+| `go2cpp_channel` | context, error | 通道复用 Context 取消语义 |
+| `go2cpp_scheduler` | fiber, log | 调度器管理 Fiber |
+| `go2cpp_fiber` | log | 栈/上下文，不依赖调度器 |
+| `go2cpp_sync` | context, scheduler | 同步原语按需 park |
+| `go2cpp_future` | context, scheduler | 完成回调经调度器唤醒 |
+
+DAG 无环；新增一个上下文后端只改 5 处（`context_backend*` + CMake + 工厂），
+新增一个 Select 事件源改 0 处核心（`SelectCase` 回调注入）。
+
+### 11.3 所有权与拷贝次数（②③，本轮新增批量路径）
+
+| 对象 | 所有权 | 借用/转移 |
+|---|---|---|
+| `Channel<T,Cap>` | 独占环 + 等待队列 | `TrySend(T)` 按值移入；`TrySendBatch(const T*,n)` **调用期间借用**，逐条拷贝入槽 |
+| `FastSpscChannel` | 单生产/单消费环 | 同上，批量仅单侧调用 |
+| `Fiber` | `StackCache` 拥有栈，Fiber 仅借用 | 销毁归还线程本地池（fiber.cpp:359-377） |
+| `Select` | `SelectWaitState` 由本次调用独占 | case 的 `shared_ptr` 延长通道生命周期 |
+| `Future` | `FutureState` 共享 | `Promise` 单向交付一次 |
+
+拷贝计数：批量发送 = **1 次拷贝**（`const T*` → 槽位）+ 1 次 move 构造，无中转容器；
+批量接收 = 1 次 move 出槽；`Close` 后仍可排空，不产生额外拷贝。
+
+### 11.4 批量实现（④）
+
+- `fast_channel.hpp` `Channel<T,Cap>::TryEnqueueBatch/TryDequeueBatch`：扫描 `slot.seq`
+  确认 `[pos,pos+n)` 全空/全满，**一次 `CAS(m_enqueue/dequeue, pos+n)`** 预留，
+  再逐槽 `Construct/ Destroy + seq.store(release)`；CAS 失败重读重试。
+- `TrySendBatch/TryRecvBatch`：有阻塞等待者或 `Cap==0` 时退回逐条路径（保证每条唤醒
+  一个等待者）；快速路径**批末只 `WakeOneReceiver/WakeOneSender` 一次**。
+- 语义：FIFO、部分批如实返回、关闭排空、`nullptr/0` 无操作；不可复制/不可移动类型
+  用 `if constexpr` 返回 0，不破坏已有实例化。
+
+### 11.5 性能与指令级（⑤）
+
+命令（真树根）：
+```
+cmake -B .build-conc9 -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON \
+  -DGO2CPP_BUILD_EXAMPLES=OFF -DGO2CPP_WITH_TLS=OFF -DGO2CPP_WITH_BENTO=OFF
+ninja -C .build-conc9 go2cpp_channel go2cpp_scheduler go2cpp_context go2cpp_fiber go2cpp_error go2cpp_log
+g++ -std=c++20 -O2 -Iinclude -Itests tests/concurrency/test_fast_channel.cpp \
+  -L.build-conc9 -lgo2cpp_channel -lgo2cpp_scheduler -lgo2cpp_context -lgo2cpp_fiber \
+  -lgo2cpp_error -lgo2cpp_log -pthread -ldl -o .build-conc9/test_fast_channel
+```
+
+| 项 | 数字 |
+|---|---|
+| `objdump -d test_fast_channel \| wc -l` | **43,676** 行；text 236,376 B |
+| `Channel<int,8>::TrySendBatch` | 133 行 / 461 B（`0x1cd`） |
+| `Channel<int,8>::TryRecvBatch` | 196 行 / 772 B（`0x304`） |
+| cachegrind（单线程 19.2 万条，64/批） | Ir **66.9/元素**、D1 miss **1.18/元素**、LLd **0.085/元素** |
+| 5 轮中位（ns/op，taskset 未绑核，WSL2） | cap64 Send 46.72 / cap64 TrySend 16.40 / cap1024 47.10 / cap0 221.54 / select2 692.26 / close_drain 7.73 / **batch64 2.68** |
+
+批量收益：batch64 2.68 ns/op vs TrySend 16.40（**6.1×**）、vs Send 46.72（17.4×）。
+bench 复跑：`go run bench/concurrency/bench_channel_batch.go` +
+`LD_LIBRARY_PATH=.build-conc9 .build-conc9/bench_channel_batch`（bench 源在
+`bench/concurrency/bench_channel_batch_ring.cpp`）。
+
+### 11.6 工业对照比值（⑮，Go 1.27.1 本地，同窗口 5 轮中位）
+
+| 维 | C++ 阻塞 Send | Go `ch <-` | 比值 |
+|---|--:|--:|--:|
+| cap64 1P1C | 46.72 | 25.13 | 1.86× |
+| cap1024 1P1C | 47.10 | 22.88 | 2.06× |
+| cap0 1P1C | 221.54 | 96.76 | 2.29× |
+| select 2 case | 692.26 | 43.37 | **15.96×** |
+| close+drain 8 | 7.73 | 29.58 | **0.26×** |
+
+结论：**≤1.1× 仅 1/5 维（close）**；非阻塞口径 cap64 16.40 vs 25.13 = **0.65×**、
+close 0.26× 达标，但 cap0/select 仍超线。主因：①阻塞 park/wake 路径比 Go 贵
+（Send 46.72 vs TrySend 16.40，差在满环后 2048 次自旋 + futex）；②`Select` 每次调用
+构造 `vector<SelectCase>`（4 个 `std::function`）+ 锁集，未走「先 probe 命中即返回」的
+无分配快路径（`channel.cpp:524` 起）。**不谎报为达标**。
+
+### 11.7 L1/L2/L6
+
+- **L1**：`.build-conc9/test_fast_channel` → `checks=420,427 failures=0`（含新增 4 个批量用例）。
+- **L2**：bench 三维各 1e6 次（cap64/cap1024/batch64），5 轮中位见 §11.5。
+- **L6 变异**：把 `TrySendBatch` 的 `sent += n;` 改成 `sent += chunk;`（谎报整批已发）
+  → 重编重跑 `checks=400,491 failures=4`（红）；还原后 `checks=420,427 failures=0`（绿）。
+- L4：既有 5 场景（网络收包/请求响应/日志汇聚/关闭排空/背压）全过。
+
+### 11.8 本轮新发现缺陷（未修，交下一轮）
+
+`Channel<T,1>` 的 `RecvCase` 无法编译：单槽特化继承 `FastChannelLock`，后者没有
+`NotifySelectChange`/`ArmSelectRecv`，而通用 `RecvCase<T,1>` 会实例化调用它们
+（`fast_channel.hpp:2930` 报 `no member named NotifySelectChange`）。即 **cap==1 通道
+不能用于 Select**；P1，修复需给 `FastChannelLock` 补 select 协议或禁用该特化。
+
+### 11.9 未做 / 风险 / 下一步
+
+- 未做：⑦18 类与物理下限；⑮ 第二工业库（folly/brpc 未安装，仅源码级对照）；
+  L3 10 万随机专测批量；CV 与同窗口 A/B 的严格口径；example。
+- 风险：改公共头后必须**全量重编**（旧库+新头 ABI 混合会 stack smashing）；本轮已从
+  空 `.build-conc9` 全量编译验证。工作树有 io agent 并行改动，提交只 add 本模块文件。
+- 下一步：先修 `Channel<T,1>` Select 编译缺陷；再给 `Select` 加「probe 命中即返回」
+  无分配快路径（目标 select2 ≤1.1×）；最后补 18 类表。
+
