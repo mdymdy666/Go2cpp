@@ -1580,6 +1580,9 @@ struct ResourceRegistry {
     std::size_t dead_count{0}; ///< entries 中已注销条目数（受 mutex 保护）
 };
 
+/// owner 断言失败计数（只有 GO2CPP_DEBUG_OWNER_ASSERT 递增）。
+std::atomic<std::uint64_t> g_owner_violations{0};
+
 [[maybe_unused]] ResourceRegistry& Registry() {
     static ResourceRegistry* registry = new ResourceRegistry();
     return *registry;
@@ -1910,6 +1913,77 @@ void ResetResourceRegistry() noexcept {
     registry.entries.clear();
     registry.by_address.clear();
     registry.next_id.store(1, std::memory_order_relaxed);
+#endif
+}
+
+void SetResourceOwner(ResourceId id, std::uint64_t gid) noexcept {
+#if GO2CPP_DEBUG_RESOURCES
+    if (id == kInvalidResourceId) {
+        return;
+    }
+    ResourceRegistry& registry = Registry();
+    std::unique_lock<std::shared_mutex> lock(registry.mutex);
+    for (auto& entry : registry.entries) {
+        if (entry.id != id) {
+            continue;
+        }
+        if (!entry.alive) {
+            return;
+        }
+        entry.owner_gid = gid;
+        entry.owner_seq = EventRing::PublishedEvents();
+        entry.owner_ts_ns = NowNs();
+        ++entry.owner_sets;
+        return;
+    }
+#else
+    (void)id;
+    (void)gid;
+#endif
+}
+
+ResourceOwnerState CheckResourceOwner(ResourceId id,
+                                      std::uint64_t gid) noexcept {
+#if GO2CPP_DEBUG_RESOURCES
+    if (id == kInvalidResourceId) {
+        return ResourceOwnerState::kUnknown;
+    }
+    ResourceRegistry& registry = Registry();
+    std::shared_lock<std::shared_mutex> lock(registry.mutex);
+    for (const auto& entry : registry.entries) {
+        if (entry.id != id) {
+            continue;
+        }
+        if (!entry.alive || entry.owner_gid == 0) {
+            return ResourceOwnerState::kUnknown;
+        }
+        return entry.owner_gid == gid ? ResourceOwnerState::kMatch
+                                      : ResourceOwnerState::kMismatch;
+    }
+    return ResourceOwnerState::kUnknown;
+#else
+    (void)id;
+    (void)gid;
+    return ResourceOwnerState::kUnknown;
+#endif
+}
+
+std::uint64_t ResourceOwnerViolations() noexcept {
+#if GO2CPP_DEBUG_RESOURCES
+    return g_owner_violations.load(std::memory_order_relaxed);
+#else
+    return 0;
+#endif
+}
+
+void AssertResourceOwner(ResourceId id, std::uint64_t gid) noexcept {
+#if GO2CPP_DEBUG_RESOURCES
+    if (CheckResourceOwner(id, gid) == ResourceOwnerState::kMismatch) {
+        g_owner_violations.fetch_add(1, std::memory_order_relaxed);
+    }
+#else
+    (void)id;
+    (void)gid;
 #endif
 }
 

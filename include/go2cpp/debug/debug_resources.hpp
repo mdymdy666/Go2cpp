@@ -119,6 +119,14 @@ struct ResourceInfo {
     std::uint64_t destroyed_seq{0}; ///< 注销时的累计发布事件数；0=仍存活
     std::uint64_t destroyed_ts_ns{0};
     bool alive{false};
+    /// 最近一次持有/使用该资源的线程 gid（0=未知；weak owner，不是所有权）。
+    std::uint64_t owner_gid{0};
+    /// 设置 owner 时的累计发布事件数；0 表示从未设置。
+    std::uint64_t owner_seq{0};
+    /// 设置 owner 的时间戳（steady_clock 纳秒）。
+    std::uint64_t owner_ts_ns{0};
+    /// 自注册以来 owner 被设置的次数（用于区分「从未持有」与「已释放」）。
+    std::uint32_t owner_sets{0};
 };
 
 /**
@@ -153,6 +161,48 @@ std::vector<ResourceInfo> SnapshotResources();
 std::size_t ResourceAliveCount() noexcept;
 /// 清空注册表（测试/会话切换用；仅无并发使用时调用）。
 void ResetResourceRegistry() noexcept;
+
+// ---------------------------------------------------------------------------
+// owner 检查（ASan alloc_tid + Miri「访问前检查」的轻量映射）
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief owner 检查三态。
+ *
+ * **unknown 不等于 match**：资源不存在、已注销、或从未设置 owner 时都返回
+ * unknown，调用方不得把 unknown 当作「校验通过」用于安全判定。
+ */
+enum class ResourceOwnerState : std::uint8_t {
+    kUnknown = 0, ///< 资源不存在/已注销/从未设置 owner
+    kMatch = 1,   ///< owner_gid 与传入 gid 相同
+    kMismatch = 2 ///< owner_gid 已记录且与传入 gid 不同
+};
+
+/**
+ * @brief 设置资源 owner（线程 gid），并记录当前 seq/时间戳。
+ * @param id 资源编号。
+ * @param gid 线程 gid；0 表示「清除 owner」（回到 unknown）。
+ * @note 写锁，低频（加锁/解锁入口）；OFF 构建为空操作。
+ */
+void SetResourceOwner(ResourceId id, std::uint64_t gid) noexcept;
+
+/**
+ * @brief 检查资源 owner；只读、不分配内存、可在持锁路径调用。
+ * @param id 资源编号。
+ * @param gid 待校验的线程 gid。
+ * @return kMatch / kMismatch / kUnknown（见 ResourceOwnerState）。
+ */
+ResourceOwnerState CheckResourceOwner(ResourceId id,
+                                      std::uint64_t gid) noexcept;
+
+/// 累计 owner 断言失败次数（只有 GO2CPP_DEBUG_OWNER_ASSERT 会递增）。
+std::uint64_t ResourceOwnerViolations() noexcept;
+
+/**
+ * @brief 断言实现：mismatch 时原子计数 +1；unknown/match 不计数。
+ * @note 不发布事件、不打日志（避免检查路径反向写事件环造成递归）。
+ */
+void AssertResourceOwner(ResourceId id, std::uint64_t gid) noexcept;
 
 // ---------------------------------------------------------------------------
 // 线程栈样本
@@ -608,3 +658,28 @@ void SetDebugResourceCaptureSampleEvery(std::uint32_t stack_every,
     ((void)0)
 
 #endif  // GO2CPP_DEBUG_DUMP
+
+// ---------------------------------------------------------------------------
+// owner 检查开关（编译期零开销）
+// ---------------------------------------------------------------------------
+//
+// 默认：NDEBUG（Release）下关闭，非 NDEBUG 下开启；可显式覆盖：
+//   -DGO2CPP_DEBUG_OWNER_CHECK=1   # 强制开启（含 Release，仅测试/诊断构建）
+//   -DGO2CPP_DEBUG_OWNER_CHECK=0   # 强制关闭
+//
+// GO2CPP_DEBUG_OWNER_ASSERT 在关闭时展开为 ((void)0)：**参数不求值**，
+// 不产生符号引用、不调用 CheckResourceOwner，热路径零开销。
+#ifndef GO2CPP_DEBUG_OWNER_CHECK
+#if defined(NDEBUG)
+#define GO2CPP_DEBUG_OWNER_CHECK 0
+#else
+#define GO2CPP_DEBUG_OWNER_CHECK 1
+#endif
+#endif
+
+#if GO2CPP_DEBUG_OWNER_CHECK && GO2CPP_DEBUG_RESOURCES
+#define GO2CPP_DEBUG_OWNER_ASSERT(id, gid) \
+    ::go2cpp::debug::AssertResourceOwner((id), (gid))
+#else
+#define GO2CPP_DEBUG_OWNER_ASSERT(id, gid) ((void)0)
+#endif
