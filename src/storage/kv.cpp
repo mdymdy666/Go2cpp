@@ -191,6 +191,7 @@ class Counters {
     kWalRecords,
     kWalBytes,
     kWalSyncs,
+    kWalSyncCoalesced,
     kMemtableFlushes,
     kCompactions,
     kMemtableHits,
@@ -228,6 +229,7 @@ class Counters {
     s.wal_records = sum[kWalRecords];
     s.wal_bytes = sum[kWalBytes];
     s.wal_syncs = sum[kWalSyncs];
+    s.wal_sync_coalesced = sum[kWalSyncCoalesced];
     s.memtable_flushes = sum[kMemtableFlushes];
     s.compactions = sum[kCompactions];
     s.memtable_hits = sum[kMemtableHits];
@@ -905,6 +907,16 @@ void WriteBatch::Clear() {
   count_ = 0;
 }
 
+void WriteBatch::Append(const WriteBatch& other) {
+  if (&other == this || other.count_ == 0) {
+    return;
+  }
+  // repr_ 前 4B 是小端 count：只拼负载，再回写合并后的计数，避免二次拷贝。
+  repr_.append(other.repr_.data() + 4, other.repr_.size() - 4);
+  count_ += other.count_;
+  internal::EncodeFixed32(&repr_[0], static_cast<std::uint32_t>(count_));
+}
+
 // ---------------------------------------------------------------------------
 // KV::Impl
 // ---------------------------------------------------------------------------
@@ -1337,6 +1349,8 @@ bool KV::Impl::GroupSync(std::uint64_t seq) {
   // 自己的序号，只自旋等 sync_done_ 会永久阻塞（实测 8 线程 sync 写死锁）。
   for (;;) {
     if (sync_done_.load(std::memory_order_acquire) >= seq) {
+      // 本次写没有发起 fdatasync：已被其它 leader 的组提交覆盖。
+      counters_.Add(Counters::kWalSyncCoalesced);
       return true;
     }
     // 注意：sync_failed_ 的早退已移除（A4 P1-1 只部分修的根因）。旧的
@@ -1978,7 +1992,8 @@ std::string KV::Impl::StatsString() const {
   std::snprintf(
       buf, sizeof(buf),
       "puts=%llu gets=%llu hits=%llu deletes=%llu wal_records=%llu "
-      "wal_bytes=%llu wal_syncs=%llu flushes=%llu compactions=%llu "
+      "wal_bytes=%llu wal_syncs=%llu wal_coalesced=%llu "
+      "flushes=%llu compactions=%llu "
       "mem_hits=%llu imm_hits=%llu sst_hits=%llu bloom_neg=%llu "
       "memtable_bytes=%llu sstables=%llu immutables=%llu "
       "recover_records=%llu recover_corrupt_batches=%llu",
@@ -1989,6 +2004,7 @@ std::string KV::Impl::StatsString() const {
       static_cast<unsigned long long>(s.wal_records),
       static_cast<unsigned long long>(s.wal_bytes),
       static_cast<unsigned long long>(s.wal_syncs),
+      static_cast<unsigned long long>(s.wal_sync_coalesced),
       static_cast<unsigned long long>(s.memtable_flushes),
       static_cast<unsigned long long>(s.compactions),
       static_cast<unsigned long long>(s.memtable_hits),

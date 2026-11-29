@@ -232,6 +232,24 @@ void TestWriteBatch() {
   }
   WriteBatch empty;
   CHECK(db->Write(empty));
+
+  // Append：拼接保持顺序、count 累加；自追加为 no-op。
+  {
+    WriteBatch head;
+    WriteBatch tail;
+    head.Put("app-a", "1");
+    tail.Put("app-b", "2");
+    tail.Delete("app-a");
+    head.Append(tail);
+    CHECK(head.Count() == 3);
+    head.Append(head);
+    CHECK(head.Count() == 3);
+    CHECK(db->Write(head));
+    std::string av;
+    std::string bv;
+    CHECK(db->Get("app-a", &av) == false);
+    CHECK(db->Get("app-b", &bv) && bv == "2");
+  }
   db.reset();
   std::filesystem::remove_all(dir);
 }

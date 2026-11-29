@@ -167,12 +167,16 @@ class SSTable {
   // 返回 [lo, count) 中第一个 last_key >= key 的块下标；没有则返回 count。
   std::size_t FindBlock(std::string_view key) const;
   BlockRef GetBlock(std::size_t idx) const;
+  // 顺序扫描预取：[from_block, from_block+16) 的字节窗口调用
+  // madvise(MADV_WILLNEED)（页对齐；非 mmap/Windows 为空操作）。
+  void PrefetchWindow(std::size_t from_block) const;
 
   std::string path_;
   int fd_ = -1;
   const char* data_ = nullptr;
   std::size_t size_ = 0;
   bool mapped_ = false;
+  bool prefetch_ = false;  ///< Options::scan_prefetch 且 mmap 成功时为 true。
   std::string heap_buf_;
   const char* index_ = nullptr;
   std::size_t index_size_ = 0;

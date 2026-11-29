@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #if !defined(_WIN32)
 #include <sys/mman.h>  // mmap：POSIX 零拷贝读；Windows 没有对应头（改用 pread）
+#include <unistd.h>    // sysconf(_SC_PAGESIZE)：madvise 要求页对齐
 #endif
 #include <sys/stat.h>
 #include "go2cpp/platform/net_types.hpp"  // POSIX 头平台聚合点
@@ -466,6 +467,7 @@ std::unique_ptr<SSTable> SSTable::Open(const std::string& path,
     }
     table->data_ = static_cast<const char*>(m);
     table->mapped_ = true;
+    table->prefetch_ = options.scan_prefetch;
 #endif
   } else {
     if (!ReadAllInto(table->fd_, table->size_, &table->heap_buf_)) {
@@ -656,6 +658,33 @@ internal::Lookup SSTable::Get(std::string_view key, std::string* value) const {
   return internal::Lookup::kNotFound;
 }
 
+void SSTable::PrefetchWindow(std::size_t from_block) const {
+#if defined(_WIN32)
+  (void)from_block;  // Windows 走堆缓冲，无 mmap 预取语义
+#else
+  if (!mapped_ || !prefetch_) {
+    return;
+  }
+  constexpr std::size_t kWindowBlocks = 16;
+  const BlockRef first = GetBlock(from_block);
+  if (first.data == nullptr) {
+    return;
+  }
+  const BlockRef last = GetBlock(from_block + kWindowBlocks - 1);
+  const char* end = last.data != nullptr ? last.data + last.size : data_ + size_;
+  const long page = ::sysconf(_SC_PAGESIZE);
+  const std::uintptr_t mask =
+      static_cast<std::uintptr_t>(page > 0 ? static_cast<std::size_t>(page) : 4096u) - 1;
+  const std::uintptr_t begin = reinterpret_cast<std::uintptr_t>(first.data) & ~mask;
+  const std::uintptr_t finish = (reinterpret_cast<std::uintptr_t>(end) + mask) & ~mask;
+  if (finish <= begin) {
+    return;
+  }
+  (void)::madvise(reinterpret_cast<void*>(begin),
+                  static_cast<std::size_t>(finish - begin), MADV_WILLNEED);
+#endif
+}
+
 void SSTable::ForEach(
     const std::function<void(std::string_view, internal::ValueType,
                              std::string_view)>& fn) const {
@@ -710,6 +739,10 @@ bool SSTableIterator::NextBlock() {
   block_entries_ = internal::DecodeFixed32(block_);
   offsets_ = block_ + internal::DecodeFixed32(block_ + 4);
   block_end_ = offsets_;
+  // 每 16 块预取下一窗口：冷扫描的主成本是 mmap 页故障，而不是解析。
+  if (block_idx_ % 16 == 0) {
+    table_.PrefetchWindow(block_idx_ + 1);
+  }
   return true;
 }
 

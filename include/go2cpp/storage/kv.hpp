@@ -48,6 +48,9 @@ struct Options {
   bool sync_writes = false;
   // true：SSTable 用 mmap 读取（零拷贝）；false：pread 读取。
   bool use_mmap = true;
+  // true：SSTable 顺序扫描时对下一窗口调用 madvise(MADV_WILLNEED)
+  // （仅 mmap 读路径；Windows/堆缓冲为空操作）。关闭可做同窗口 A/B。
+  bool scan_prefetch = true;
   // 目录不存在时创建。
   bool create_if_missing = true;
   // 目录已存在且非空时报错。
@@ -83,6 +86,11 @@ class WriteBatch {
   void Delete(std::string_view key);
   /// @brief 清空批内容（count 归零，缓冲保留容量）。
   void Clear();
+  /// @brief 把 `other` 的记录整体追加到本批末尾（顺序：本批原有 → other）。
+  ///
+  /// @param other [in] 源批；与 `*this` 是同一对象时为空操作。
+  /// @note 只拼接序列化缓冲并累加 count，不检查重复 key；WAL 按追加顺序应用。
+  void Append(const WriteBatch& other);
 
   /// @brief 批内记录条数（Put + Delete）。
   ///
@@ -149,6 +157,8 @@ struct Stats {
   std::uint64_t wal_records = 0;
   std::uint64_t wal_bytes = 0;
   std::uint64_t wal_syncs = 0;
+  // 被其它 leader 的组提交覆盖、自身未发起 fdatasync 的写次数。
+  std::uint64_t wal_sync_coalesced = 0;
   std::uint64_t memtable_flushes = 0;
   std::uint64_t compactions = 0;
   std::uint64_t memtable_hits = 0;
