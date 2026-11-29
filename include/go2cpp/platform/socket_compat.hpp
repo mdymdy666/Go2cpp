@@ -208,7 +208,13 @@ inline void CloseSocket(SocketHandle fd) noexcept {
 inline bool SetNonBlockingSocket(SocketHandle fd) noexcept {
 #if defined(_WIN32)
     u_long mode = 1;
-    return ::ioctlsocket(ToNative(fd), FIONBIO, &mode) == 0;
+    if (::ioctlsocket(ToNative(fd), FIONBIO, &mode) != 0) {
+        // Windows 的错误域是 WSA，不是 errno：调用方按 POSIX 判据读 errno
+        // 会得到 0/残留值（缺陷 D1）。这里统一归一到 errno，失败后始终可读。
+        errno = WsaToErrno(::WSAGetLastError());
+        return false;
+    }
+    return true;
 #else
     const int flags = ::fcntl(ToNative(fd), F_GETFL, 0);
     if (flags < 0) {
@@ -230,7 +236,12 @@ inline bool SetNonBlockingSocket(SocketHandle fd) noexcept {
 inline bool SetBlockingSocket(SocketHandle fd) noexcept {
 #if defined(_WIN32)
     u_long mode = 0;
-    return ::ioctlsocket(ToNative(fd), FIONBIO, &mode) == 0;
+    if (::ioctlsocket(ToNative(fd), FIONBIO, &mode) != 0) {
+        // 与 SetNonBlockingSocket 同：统一错误域（D1）。
+        errno = WsaToErrno(::WSAGetLastError());
+        return false;
+    }
+    return true;
 #else
     const int flags = ::fcntl(ToNative(fd), F_GETFL, 0);
     if (flags < 0) {
@@ -258,6 +269,9 @@ inline bool SetCloExecSocket(SocketHandle fd) noexcept {
 #if defined(_WIN32)
     const HANDLE handle = reinterpret_cast<HANDLE>(ToNative(fd));
     if (::SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) == 0) {
+        // Win32 错误域（非 WSA）：WsaToErrno 对未知码退化为 EIO；原始码仍可
+        // 从 GetLastError() 读到，诊断日志不受影响（D3）。
+        errno = WsaToErrno(static_cast<int>(::GetLastError()));
         return false;
     }
     return true;
@@ -282,9 +296,16 @@ inline bool SetCloExecSocket(SocketHandle fd) noexcept {
  */
 inline bool SetSocketOptionInt(SocketHandle fd, int level, int optname,
                                int value) noexcept {
-    return ::setsockopt(ToNative(fd), level, optname,
-                        reinterpret_cast<const char*>(&value),
-                        static_cast<socklen_t>(sizeof(value))) == 0;
+    if (::setsockopt(ToNative(fd), level, optname,
+                     reinterpret_cast<const char*>(&value),
+                     static_cast<socklen_t>(sizeof(value))) == 0) {
+        return true;
+    }
+#if defined(_WIN32)
+    // 统一错误域：POSIX 的 setsockopt 自己写 errno，Windows 只设 WSA 码（D2）。
+    errno = WsaToErrno(::WSAGetLastError());
+#endif
+    return false;
 }
 
 /**
@@ -306,8 +327,15 @@ inline bool GetSocketOptionInt(SocketHandle fd, int level, int optname,
         return false;
     }
     socklen_t length = static_cast<socklen_t>(sizeof(*value));
-    return ::getsockopt(ToNative(fd), level, optname,
-                        reinterpret_cast<char*>(value), &length) == 0;
+    if (::getsockopt(ToNative(fd), level, optname,
+                     reinterpret_cast<char*>(value), &length) == 0) {
+        return true;
+    }
+#if defined(_WIN32)
+    // 统一错误域（D2）。
+    errno = WsaToErrno(::WSAGetLastError());
+#endif
+    return false;
 }
 
 /**
@@ -329,8 +357,13 @@ inline ssize_t Send(SocketHandle fd, const void* data, std::size_t length,
         errno = EINVAL;
         return -1;
     }
-    return ::send(ToNative(fd), static_cast<const char*>(data),
-                  static_cast<int>(length), flags);
+    const int sent = ::send(ToNative(fd), static_cast<const char*>(data),
+                            static_cast<int>(length), flags);
+    if (sent == -1) {
+        // send 失败不写 errno：统一错误域，否则调用方读到的是上一次的值。
+        errno = WsaToErrno(::WSAGetLastError());
+    }
+    return static_cast<ssize_t>(sent);
 #else
     return ::send(ToNative(fd), data, length, flags);
 #endif
@@ -352,8 +385,13 @@ inline ssize_t Recv(SocketHandle fd, void* buffer, std::size_t length,
         errno = EINVAL;
         return -1;
     }
-    return ::recv(ToNative(fd), static_cast<char*>(buffer),
-                  static_cast<int>(length), flags);
+    const int received = ::recv(ToNative(fd), static_cast<char*>(buffer),
+                                static_cast<int>(length), flags);
+    if (received == -1) {
+        // 与 Send 同：Windows 的 recv 只设 WSA 码，这里统一成 errno。
+        errno = WsaToErrno(::WSAGetLastError());
+    }
+    return static_cast<ssize_t>(received);
 #else
     return ::recv(ToNative(fd), buffer, length, flags);
 #endif

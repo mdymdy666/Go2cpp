@@ -110,6 +110,16 @@ int WsaToErrno(int wsa_code) noexcept {
       return EADDRINUSE;
     case WSAEADDRNOTAVAIL:
       return EADDRNOTAVAIL;
+    // 本轮补的 3 个高频码：此前全部落 default:EIO，日志无法区分
+    // 「网络断开」「协议族不支持」「Winsock 未初始化」。
+    // WSAENOTINITIALISED 在 POSIX 没有对应 errno，显式归 EIO（原始码 10093
+    // 仍在 WSAGetLastError 里可读）；另外两个用 POSIX 同义码。
+    case WSAENETDOWN:
+      return ENETDOWN;
+    case WSAEPROTONOSUPPORT:
+      return EPROTONOSUPPORT;
+    case WSAENOTINITIALISED:
+      return EIO;
     case WSAENETUNREACH:
       return ENETUNREACH;
     case WSAEHOSTUNREACH:
