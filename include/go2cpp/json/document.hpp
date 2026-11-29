@@ -102,6 +102,10 @@ namespace detail {
 
 class Scanner;
 
+/// @brief writer 的池直读通道（定义在文件末尾）：一次 switch 读完所有节点，
+///        不再对每个值重复 `Value::NodePtr()` 的句柄边界检查。
+struct SerializeAccess;
+
 /// @brief 值种类标签（节点池里每值 1 B 标签）。
 enum class NodeKind : std::uint8_t {
   kNull = 0,   ///< `null`
@@ -289,6 +293,7 @@ class Document {
   template <typename Policy>
   friend class BasicParser;
   friend class detail::Scanner;
+  friend struct detail::SerializeAccess;
 
   // ---- 只读池访问（Value 用）------------------------------------------------
 
@@ -1037,6 +1042,40 @@ T Value::As() const {
   (void)As(out);
   return out;
 }
+
+// ===========================================================================
+// writer 的池直读通道（SerializeAccess，仅供 src/json/writer.cpp 使用）
+// ===========================================================================
+
+namespace detail {
+
+/**
+ * @brief 序列化专用池访问：绕开 `Value` 句柄的逐次边界检查。
+ *
+ * @details `Value` 的每个访问器都会先做「文档非空 + 下标 < ValueCount」检查。
+ *          writer 逐值走 `IsNull/IsBool/IsNumber/IsString` 时，同一份节点头被
+ *          重复判定 5~6 次（1 MB 文档 ≈ 12 万节点 → 60 万次冗余检查，实测
+ *          dump 2.06 ms / 2.06 ns per byte 的主因）。writer 每个值只需要一次
+ *          `switch (kind)`，因此这里直接暴露池基址。
+ *
+ * @note 借用，不持有；调用方（writer）保证所有下标都来自文档自身的 span。
+ */
+struct SerializeAccess {
+  /// @brief 节点池基址；下标 `i` 的节点是 `NodeBase(doc)[i]`。
+  static const Node* NodeBase(const Document& doc) noexcept { return doc.m_nodes; }
+  /// @brief 对象成员池基址。
+  static const Member* MemberBase(const Document& doc) noexcept { return doc.m_members; }
+  /// @brief 数组元素索引池基址。
+  static const std::uint32_t* ElementBase(const Document& doc) noexcept {
+    return doc.m_elements;
+  }
+  /// @brief Decimal 池第 `index` 个元素（调用方保证下标有效）。
+  static const core::Decimal& DecimalAt(const Document& doc, std::uint32_t index) noexcept {
+    return doc.m_decimals[index];
+  }
+};
+
+}  // namespace detail
 
 // ===========================================================================
 // 尺寸契约
