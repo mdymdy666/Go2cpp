@@ -8,6 +8,7 @@
 > 修复排期。**状态（2026-11-27 口径）**：✅ 已修 / ❌ 仍存 / ⚠️ 待复现。
 > **2026-11-28 追加**：C60 = media UDP 回环测试「序号严格递增」断言过强（测试侧 flaky），已修。
 > **2026-11-28 追加（D-2）**：C61 = media MJPEG/MPEG-4 同一实例连续编码第 2 帧 `avcodec_send_frame` 返回 EPERM；根因是非单调 `pts`（非 drain），已修并补回归。
+> **2026-11-29 追加（tools P0）**：C65 = `go2cpp-cli` 在当前 HEAD 不可编译（`go2cpp::Json` 旧 DOM 已删除），已迁移到 CLI 私有 `Json` 值容器（解析 = `ParseJsonView`/`Document`），构建绿 + `tools-cli` ctest 由 SKIP 转 Passed。
 > **2026-11-28 追加（p2p D-4）**：C62 = p2p P1-1（M-I 之后的属性未忽略，RFC 5389 §15.4）已修；C63 = p2p P1-2（客户端控制面/数据面共用接收缓冲与读端）+ P2-1（授予 lifetime 未抬到 default 600 s）已修，详见 `docs/reports/t3/p2p-review-independent2-2026-11-28.md` §8。
 
 ## 一、正确性 / 安全
@@ -189,6 +190,7 @@
 | C62 | p2p | ✅ | D 维 P1-1：M-I 之后属性必须忽略；视图以首个 M-I 为属性边界，`Authenticate` 用专用 M-I 访问器。用例 8 尾部追加 127.0.0.2 → 修复后只装 1 条 permission、越权下行丢弃；变异（不截断）2 红 → 还原绿 |
 | C63 | p2p | ✅ | D 维 P1-2 + P2-1：`Transact` 独占读端 + 独立缓冲 + 数据面包队列，`RecvFrom` 事务期间暂停并优先消费队列；并发 Refresh×500 + 1e4 包 10284 checks/0 failures、TSan 0 报告；变异（丢包）151/10000 红。lifetime = max(default, min(req,max))，1/100/3600/0 → 600/600/3600/600；变异（删下限）红 |
 | C64 | p2p | ✅ | T2 性能：同机 coturn 对照落地（Docker coturn 4.19.2 @127.0.0.1:3478，`--allow-loopback-peers`）；bench 增 `--packets/--allocs` 统一口径；本机中继 **0.900–0.959×** coturn（≤1.1 ✅）、Allocate 7.9× 快、正确性 200/0；跨机差 211–265× 系 RTT |
+| C65 | tools | ✅ | P0：`go2cpp-cli` @05fb9fa 不可编译（`go2cpp::Json` 旧 DOM 已删除）；新增 `tools/cli/json_value.hpp`（解析 = `ParseJsonView`/`Document`，序列化 = nlohmann 兼容 dump），`commands.cpp` 59 处 + `graph.cpp` 1 处改指向 `go2cpp::cli::Json`，旧引用清零；`cmake --build .build-cli-p0 --target go2cpp_cli` 0 error、`run_all.sh` **214/0**、`ctest -R ^tools-cli$` **Passed 4.33s**（原 SKIP）；变异回 `go2cpp::Json` 编译红→还原绿 |
 
 ### 性能（10 项）
 

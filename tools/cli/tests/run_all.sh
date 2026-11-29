@@ -201,7 +201,7 @@ run_expect "help migrate" 0 help migrate
 run_expect "help debug" 0 help debug
 run_expect "help 未知命令" 2 help nope
 run_expect "--version" 0 --version
-expect_contains "版本号" "go2cpp-cli 0.1.0" "$LAST_OUTPUT"
+expect_contains "版本号" "go2cpp-cli 0." "$LAST_OUTPUT"
 run_expect "未知命令" 2 frobnicate
 expect_contains "未知命令提示" "未知命令 'frobnicate'" "$LAST_OUTPUT"
 run_expect "dump --help" 0 dump --help

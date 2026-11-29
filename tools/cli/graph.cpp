@@ -54,6 +54,8 @@
 #include "go2cpp/debug/diagnostic_protocol.hpp"
 #include "go2cpp/json.hpp"
 
+#include "json_value.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -81,7 +83,7 @@
 namespace go2cpp::cli {
 namespace {
 
-using json = go2cpp::Json;
+using json = Json;
 using Clock = std::chrono::steady_clock;
 namespace protocol = go2cpp::debug;
 
@@ -978,7 +980,7 @@ void ExtractJsonEvents(const json& root, std::vector<Event>* events, int depth) 
     if (const json* components = Get(root, "components"); components != nullptr &&
                                                           components->is_object()) {
         for (const auto& entry : components->items()) {
-            ExtractJsonEvents(entry.value(), events, depth + 1);
+            ExtractJsonEvents(entry.second, events, depth + 1);
         }
     }
 }

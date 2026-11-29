@@ -389,3 +389,23 @@ tools/cli: main.cpp ──► registry.cpp ──► commands/doctor/graph.hpp
 - 未做：⑥ cachegrind、⑭ 5 轮 CV+同窗口 A/B、⑮ 双库二进制（阻塞理由见上）、头文件库自身 objdump、
   P0 的 `commands.cpp`/`graph.cpp` JSON 迁移（超出本轮时间与授权范围）；
 - 变异已还原，临时文件在 `.dsh_tmp/`，任务结束删除；无残留进程。
+
+### 10.12 P0 已修复（2026-11-29，HEAD `05fb9fa`）：`go2cpp-cli` 恢复可编译
+
+- **方案**：新增 `tools/cli/json_value.hpp`（CLI 私有 JSON 值容器）——解析走
+  `go2cpp::ParseJsonView`（`json::Document` + `Value`），序列化按 nlohmann 风格
+  `dump()`（`dump(2)` 与旧 CLI 输出逐字节一致，测试 `": "` 断言通过）；
+  `commands.cpp` 59 处、`graph.cpp` 1 处 `go2cpp::Json` 全部改指向 `go2cpp::cli::Json`，
+  `grep -rE "go2cpp::Json([^A-Za-z]|$)" tools/cli/` 零命中（旧 DOM 引用清零）。
+- **验证**（`.build-cli-p0`，Release）：
+  - `cmake --build .build-cli-p0 --target go2cpp_cli -j` -> `Built target go2cpp_cli`，0 error；
+  - `BIN=.build-cli-p0/tools/cli/go2cpp-cli bash tools/cli/tests/run_all.sh` ->
+    **PASS=214 FAIL=0**（含 graph 91 项）；
+  - `ctest --test-dir .build-cli-p0 -R "^tools-cli$"` -> **Passed 4.33 s**
+    （此前 SKIP 不是「未构建」，而是构建失败被 `SKIP_RETURN_CODE=77` 掩盖）；
+  - 变异：`RenderJson(const Json&)` 改回 `go2cpp::Json` ->
+    `error: 'Json' in namespace 'go2cpp' does not name a type`（红）-> 还原构建绿。
+- **附带修正**：`tools/cli/tests/run_all.sh:204` 版本断言 `go2cpp-cli 0.1.0` 已过时
+  （`project(go2cpp_runtime VERSION 0.9.0)`），改为前缀 `go2cpp-cli 0.`；属既有断言过期。
+- **后续（未做）**：调用点仍是「Json 值容器」而非逐处 `JsonBuilder` 顺序写；若要严格按
+  `JsonBuilder` 改写图输出/命令实现，属 M 级重构，需另排期与回归（当前 214 项断言全绿）。
