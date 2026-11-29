@@ -39,6 +39,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -64,25 +66,49 @@ namespace {
  * - `m_buffer` 为空时，`[0, m_width)` 与 `m_source` 的前缀逐字节相同；
  * - `m_width` 永远不超过源串长度（`Rewind` 只有在可回退时才被调用）。
  */
+/// Clean/Join 的共享栈缓冲容量：输出不超过 512B 时中间层不碰堆。
+/// 512 覆盖绝大多数路径（Linux PATH_MAX 4096 的长尾走堆回退）。
+inline constexpr std::size_t kStackCapacity = 512;
+
 class LazyBuffer final {
   public:
     explicit LazyBuffer(std::string_view source) : m_source(source) {}
 
     /// 读取已写入位置 i 的字节（可能在尚未物化的 buffer 里）。
     char Index(std::size_t i) const {
-        return m_buffer.empty() ? m_source[i] : m_buffer[i];
+        if (!m_materialized) {
+            return m_source[i];  // 未物化时数据仍在源串前缀
+        }
+        return m_heap.empty() ? m_stack[i] : m_heap[i];
     }
 
     /// 追加一个字节；与源串同位置字节相同时只前进写指针。
     void Append(char c) {
-        if (m_buffer.empty()) {
+        if (!m_materialized) {
             if (m_width < m_source.size() && m_source[m_width] == c) {
                 ++m_width;
                 return;
             }
-            m_buffer.assign(m_source.begin(), m_source.end());
+            // 首个不同字节：只物化已输出的前缀（对齐 Go lazybuf 的
+            // copy(buf, s[:w])），不再把源串尾部一并拷入。
+            MaterializePrefix();
         }
-        m_buffer[m_width] = c;
+        if (m_heap.empty() && m_width < kStackCapacity) {
+            m_stack[m_width] = c;
+            ++m_width;
+            return;
+        }
+        if (m_heap.empty()) {
+            // 先 reserve 再 assign：只分配一次，容量一次到位。
+            m_heap.reserve(m_source.size() + 32);
+            m_heap.assign(m_stack, kStackCapacity);
+        }
+        if (m_width < m_heap.size()) {
+            // `..` 回溯后写指针可能落在堆缓冲中间，不能一律 push_back。
+            m_heap[m_width] = c;
+        } else {
+            m_heap.push_back(c);
+        }
         ++m_width;
     }
 
@@ -92,16 +118,36 @@ class LazyBuffer final {
     std::size_t Width() const noexcept { return m_width; }
 
     std::string Str() const {
-        if (m_buffer.empty()) {
+        if (!m_materialized) {
+            // 输入已规范：直接取源串前缀（Go lazybuf.string 的 s[:w]），零拷贝。
             return std::string(m_source.substr(0, m_width));
         }
-        return std::string(m_buffer.data(), m_width);
+        if (m_heap.empty()) {
+            return std::string(m_stack, m_width);
+        }
+        return std::string(m_heap.data(), m_width);
     }
 
   private:
+    /// 把 [0, m_width) 从源串拷到栈（≤512B）或堆（超出时）。
+    void MaterializePrefix() {
+        const std::string_view prefix = m_source.substr(0, m_width);
+        if (prefix.size() <= kStackCapacity) {
+            if (!prefix.empty()) {
+                std::memcpy(m_stack, prefix.data(), prefix.size());
+            }
+        } else {
+            m_heap.reserve(m_source.size() + 32);
+            m_heap.assign(prefix.data(), prefix.size());
+        }
+        m_materialized = true;
+    }
+
     std::string_view m_source;  ///< 源路径视图；只读，生命周期由 Clean 的调用方保证（本类不拥有）
-    std::string m_buffer;  ///< 惰性物化缓冲区；仅当 Append 遇到与源串不同的字节时才分配
+    char m_stack[kStackCapacity];  ///< 栈输出区；未初始化，只有 [0, m_width) 有效
+    std::string m_heap;  ///< 溢出 512B 才启用的堆缓冲（单个对象，仍不拥有源串）
     std::size_t m_width{0};  ///< 已输出的有效前缀长度；Append/Rewind 修改，Str 按它截取结果
+    bool m_materialized{false};  ///< 是否已把源前缀拷入 stack/heap
 };
 
 }  // namespace
@@ -235,46 +281,70 @@ bool IsAbs(std::string_view path) {
     return !path.empty() && path.front() == '/';
 }
 
-std::string JoinElements(std::initializer_list<std::string_view> elems) {
+namespace {
+
+/// `JoinElements` 的共用实现：拼接缓冲 ≤512B 时用栈，超出才堆分配。
+/// @param elems 元素范围（`initializer_list<string_view>` 或 `vector<string>`）。
+/// @note 语义与 Go `path.Join` 一致：跳过空元素、中间空元素留下 `/` 交给 Clean。
+template <typename Range>
+std::string JoinElementsImpl(const Range& elems) {
     std::size_t size = 0;
-    for (const std::string_view e : elems) {
-        size += e.size();
+    for (const auto& e : elems) {
+        const std::string_view v{e};
+        if (v.size() > std::numeric_limits<std::size_t>::max() - size) {
+            return {};  // 长度和溢出：无法构造，返回空串（Go 此处会 panic）
+        }
+        size += v.size();
     }
     if (size == 0) {
         return {};
     }
+    const std::size_t count = elems.size();
+    if (size > std::numeric_limits<std::size_t>::max() - count) {
+        return {};
+    }
+    const std::size_t joined_size = size + count - 1;
+
+    if (joined_size <= kStackCapacity) {
+        char buffer[kStackCapacity];
+        std::size_t width = 0;
+        for (const auto& e : elems) {
+            const std::string_view v{e};
+            if (width != 0 || !v.empty()) {
+                if (width != 0) {
+                    buffer[width++] = '/';
+                }
+                if (!v.empty()) {
+                    std::memcpy(buffer + width, v.data(), v.size());
+                    width += v.size();
+                }
+            }
+        }
+        return Clean(std::string_view(buffer, width));
+    }
+
     std::string buffer;
-    buffer.reserve(size + elems.size() - 1);
-    for (const std::string_view e : elems) {
-        if (!buffer.empty() || !e.empty()) {
+    buffer.reserve(joined_size);
+    for (const auto& e : elems) {
+        const std::string_view v{e};
+        if (!buffer.empty() || !v.empty()) {
             if (!buffer.empty()) {
                 buffer.push_back('/');
             }
-            buffer.append(e.data(), e.size());
+            buffer.append(v.data(), v.size());
         }
     }
     return Clean(buffer);
 }
 
+}  // namespace
+
+std::string JoinElements(std::initializer_list<std::string_view> elems) {
+    return JoinElementsImpl(elems);
+}
+
 std::string JoinElements(const std::vector<std::string>& elems) {
-    std::size_t size = 0;
-    for (const auto& e : elems) {
-        size += e.size();
-    }
-    if (size == 0) {
-        return {};
-    }
-    std::string buffer;
-    buffer.reserve(size + (elems.empty() ? 0 : elems.size() - 1));
-    for (const auto& e : elems) {
-        if (!buffer.empty() || !e.empty()) {
-            if (!buffer.empty()) {
-                buffer.push_back('/');
-            }
-            buffer.append(e);
-        }
-    }
-    return Clean(buffer);
+    return JoinElementsImpl(elems);
 }
 
 std::string Join(const std::vector<std::string>& elems) {
