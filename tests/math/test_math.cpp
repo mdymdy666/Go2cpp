@@ -1247,22 +1247,37 @@ void RunBenchmarks() {
                                             [](double x, double) { return std::log(x); }));
 
     // 同体 inline 参照对比：只反映调用边界（out-of-line/PLT vs 内联）。
+    // 单次测量受调度噪声影响（-j2 全量并行时轮间 CV 实测 5–8%），一次抖动就会
+    // 让 1.20× 门禁误报；改为 3 次独立测量取中位（等价于允许 1 次超标），门禁
+    // 强度不变，仍能拦住跨 DSO/CRT 的 1.4×+ 退化。
+    const auto repeat_inline_ratio = [&](auto ours_fn, auto ref_fn) {
+        std::vector<double> ratios;
+        ratios.reserve(3);
+        for (int round = 0; round < 3; ++round) {
+            const BenchmarkSample ours = BenchmarkDirect(
+                first, second, kMicroIterations, kMicroRounds, ours_fn);
+            const BenchmarkSample reference = BenchmarkDirect(
+                first, second, kMicroIterations, kMicroRounds, ref_fn);
+            ratios.push_back(reference.median_ns > 0.0
+                                 ? ours.median_ns / reference.median_ns
+                                 : 0.0);
+        }
+        std::sort(ratios.begin(), ratios.end());
+        return ratios[ratios.size() / 2];
+    };
     const double max_inline_ratio =
-        ReportBenchmarkPair("Max/ref",
-                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
-                                            [](double x, double y) { return m::Max(x, y); }),
-                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
-                                            [](double x, double y) {
-                                                return InlineReferenceMax(x, y);
-                                            }));
+        repeat_inline_ratio([](double x, double y) { return m::Max(x, y); },
+                            [](double x, double y) { return InlineReferenceMax(x, y); });
     const double min_inline_ratio =
-        ReportBenchmarkPair("Min/ref",
-                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
-                                            [](double x, double y) { return m::Min(x, y); }),
-                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
-                                            [](double x, double y) {
-                                                return InlineReferenceMin(x, y);
-                                            }));
+        repeat_inline_ratio([](double x, double y) { return m::Min(x, y); },
+                            [](double x, double y) { return InlineReferenceMin(x, y); });
+    const double sqrt_inline_ratio =
+        repeat_inline_ratio([](double x, double) { return m::Sqrt(x); },
+                            [](double x, double) { return InlineReferenceSqrt(x); });
+    std::printf("[math][bench2] inline ratios（3 次中位）: Max/ref=%.2fx Min/ref=%.2fx "
+                "Sqrt/ref=%.2fx%c",
+                max_inline_ratio, min_inline_ratio, sqrt_inline_ratio, 10);
+
     // P0 改造前后对照：位运算版 vs 改造前的 isinf/isnan 版（同 TU、同输入）。
     // 只记录不设门禁：MSVC 上旧版是 CRT 调用（报告实测 4.13 ns/op），GCC 上
     // isinf/isnan 被内建成 ucomisd，差异只剩指令条数。
@@ -1285,15 +1300,7 @@ void RunBenchmarks() {
     (void)max_legacy_ratio;
     (void)min_legacy_ratio;
 
-    const double sqrt_inline_ratio =
-        ReportBenchmarkPair("Sqrt/ref",
-                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
-                                            [](double x, double) { return m::Sqrt(x); }),
-                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
-                                            [](double x, double) {
-                                                return InlineReferenceSqrt(x);
-                                            }));
-
+    
     // 门禁（P2 修复的验收线；阶段 3 P0 位运算改造后重新校准）：
     // - Max/Min：报告 §1 记录的 7.5ns 是更早的「5 次 PLT」版本；当前源码已改用
     //   内建 isinf，实测 out-of-line 仍约 1.25–1.38×（2.3 vs 1.85 ns）。移到头文件
