@@ -78,6 +78,7 @@
 #pragma once
 
 #include "go2cpp/bufio/batch.hpp"
+#include "go2cpp/bufio/buffer_pool.hpp"
 #include "go2cpp/bufio/byte_span.hpp"
 #include "go2cpp/bufio/limits.hpp"
 #include "go2cpp/bufio/result.hpp"
@@ -174,15 +175,35 @@ public:
         m_entries.reserve(m_config.max_batch);
     }
 
+    /**
+     * @brief 用缓冲池的块包装底层 Writer（项目扩展）。
+     * @param destination 底层 Writer，按引用保存。
+     * @param pool 缓冲池；缓冲容量 = `pool.block_size()`。
+     * @note 析构时把块归还池（仍**不**自动 flush）；`pool` 必须比本 Writer
+     *       活得久。
+     */
+    Writer(WriterT& destination, BufferPool& pool)
+        : m_destination(&destination),
+          m_pool(&pool),
+          m_buffer(pool.Acquire()),
+          m_last_flush(std::chrono::steady_clock::now()) {
+        m_config.threshold = std::min(m_config.threshold, m_buffer.size());
+        m_segments.reserve(m_config.max_batch);
+        m_entries.reserve(m_config.max_batch);
+    }
+
     Writer(const Writer&) = delete;
     Writer& operator=(const Writer&) = delete;
 
     /**
-     * @brief 缓冲区在析构时**不**自动 flush。
-     * @note 有意保持空实现；见文件头的三条理由。数据安全由调用方显式
-     *       `Flush()` 负责。
+     * @brief 析构：池化缓冲归还池；**不**自动 flush。
+     * @note 与 Go 一致：未 flush 的数据由调用方负责；析构不碰底层。
      */
-    ~Writer() = default;
+    ~Writer() {
+        if (m_pool != nullptr) {
+            m_pool->Release(std::move(m_buffer));
+        }
+    }
 
     /**
      * @brief 写入 `p`。
@@ -655,6 +676,7 @@ private:
     }
 
     WriterT* m_destination;             ///< 底层 Writer（不拥有），Write()/Flush() 调用
+    BufferPool* m_pool{nullptr};        ///< 缓冲池（不拥有，可空）；构造时取块、析构时归还
     std::vector<std::uint8_t> m_buffer; ///< 缓冲本体，容量固定=Size()；待发数据在 [0, m_n)
     std::size_t m_n{0};                 ///< 缓冲内待写字节数；Buffered() 读取
     std::vector<Segment> m_segments;    ///< 逻辑段表，按顺序铺满 [0, m_n)

@@ -63,7 +63,7 @@
  *
  * ## 本文件定义什么
  *
- * 本文件**不定义任何类型**，只聚合 7 个头文件：
+ * 本文件**不定义任何类型**，只聚合 8 个头文件：
  *
  * - `reader.hpp`：`Reader<ReaderT>`、`ReadRuneResult`、`Rune`/`RuneError`；
  * - `writer.hpp`：`Writer<WriterT>`；
@@ -72,7 +72,8 @@
  * - `byte_span.hpp`：`ByteSpan` 与 `AsBytes`/`AsStringView`/`ToString`；
  * - `result.hpp`：`Result<T>`/`Result<void>`；
  * - `errors.hpp`：7 个哨兵错误工厂；
- * - `limits.hpp`：4096/16/100/64 KiB 四个常量与 `detail::ClampBufferSize`。
+ * - `limits.hpp`：4096/16/100/64 KiB 四个常量与 `detail::ClampBufferSize`；
+- `buffer_pool.hpp`：`BufferPool`（固定块缓冲池，Reader/Writer 可复用）。
  *
  * ## 阅读建议
  *
@@ -85,6 +86,7 @@
  */
 #pragma once
 
+#include "go2cpp/bufio/buffer_pool.hpp"
 #include "go2cpp/bufio/byte_span.hpp"
 #include "go2cpp/bufio/errors.hpp"
 #include "go2cpp/bufio/limits.hpp"

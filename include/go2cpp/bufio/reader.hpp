@@ -74,6 +74,7 @@
  */
 #pragma once
 
+#include "go2cpp/bufio/buffer_pool.hpp"
 #include "go2cpp/bufio/byte_span.hpp"
 #include "go2cpp/bufio/errors.hpp"
 #include "go2cpp/bufio/limits.hpp"
@@ -217,8 +218,31 @@ public:
     explicit Reader(ReaderT& source, std::size_t size)
         : m_source(&source), m_buffer(detail::ClampBufferSize(size)) {}
 
+    /**
+     * @brief 用缓冲池的块包装底层 Reader（项目扩展）。
+     * @param source 底层 Reader，按引用保存。
+     * @param pool 缓冲池；缓冲容量 = `pool.block_size()`。
+     * @note 析构时把块归还池；`pool` 必须比本 Reader 活得久。
+     *
+     * ## 步骤
+     * step1. 记录 source / pool 指针；
+     * step2. 从池取一块作为缓冲（大小由池钳制，>= `kMinBufferSize`）。
+     */
+    Reader(ReaderT& source, BufferPool& pool)
+        : m_source(&source), m_pool(&pool), m_buffer(pool.Acquire()) {}
+
     Reader(const Reader&) = delete;
     Reader& operator=(const Reader&) = delete;
+
+    /**
+     * @brief 析构：池化缓冲归还池，非池化缓冲随成员销毁。
+     * @note 不读写底层、不改变任何外部状态。
+     */
+    ~Reader() {
+        if (m_pool != nullptr) {
+            m_pool->Release(std::move(m_buffer));
+        }
+    }
 
     /**
      * @brief 读入 `p`（至多一次底层读）。
@@ -869,6 +893,7 @@ private:
     }
 
     ReaderT* m_source;              ///< 底层 Reader（不拥有）；fill() 与 Read() 快路径调用其 Read()
+    BufferPool* m_pool{nullptr};    ///< 缓冲池（不拥有，可空）；构造时取块、析构时归还
     std::vector<std::uint8_t> m_buffer; ///< 缓冲区本体，容量固定=Size()；fill() 写 [m_w, end)，读操作消费 [m_r, m_w)
     std::size_t m_r{0};          ///< 读游标（已交付给调用方的位置）；读操作推进、Unread* 回退、fill() 压缩时归零
     std::size_t m_w{0};          ///< 写游标（已从底层读到的位置）；fill()/Read() 快路径推进，m_r==m_w 表示缓冲空

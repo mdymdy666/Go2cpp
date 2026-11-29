@@ -2645,6 +2645,105 @@ void TestBatchLines() {
     std::printf("[bufio] Batch lines done\n");
 }
 
+// ---------------------------------------------------------------------------
+// BufferPool（阶段④，2026-11-29）
+// ---------------------------------------------------------------------------
+
+void TestBufferPool() {
+    Announce("BufferPool: reuse + writer + cap + threads");
+    using go2cpp::bufio::BufferPool;
+
+    // (a) Reader 池化：第二次构造复用第一块，allocations 不增长。
+    {
+        BufferPool pool(64, 4);
+        CHECK(pool.block_size() == 64);
+        CHECK(pool.max_free() == 4);
+        {
+            MemorySource source("hello\n");
+            Reader<MemorySource> reader(source, pool);
+            CHECK(reader.Size() == 64);
+            const auto line = reader.ReadLine();
+            CHECK(line.ok());
+            CHECK(line.Value() == "hello");
+        }
+        CHECK(pool.free_blocks() == 1);
+        CHECK(pool.allocations() == 1);
+        CHECK(pool.reuses() == 0);
+        {
+            MemorySource source("world\n");
+            Reader<MemorySource> reader(source, pool);
+            const auto line = reader.ReadLine();
+            CHECK(line.ok());
+            CHECK(line.Value() == "world");
+        }
+        CHECK(pool.allocations() == 1);
+        CHECK(pool.reuses() == 1);
+        CHECK(pool.free_blocks() == 1);
+    }
+
+    // (b) Writer 池化：数据正确落地 + 块归还（仍不自动 flush 的语义不变）。
+    {
+        BufferPool pool(128, 2);
+        MemorySink sink;
+        {
+            Writer<MemorySink> writer(sink, pool);
+            CHECK(writer.Size() == 128);
+            CHECK(writer.WriteString("pooled").ok());
+            CHECK(writer.Flush().ok());
+        }
+        CHECK(sink.data == "pooled");
+        CHECK(pool.free_blocks() == 1);
+        CHECK(pool.allocations() == 1);
+    }
+
+    // (c) 空闲块上限：max_free=2，归还 3 块只保留 2 块。
+    {
+        BufferPool pool(64, 2);
+        std::vector<std::vector<std::uint8_t>> blocks;
+        for (int i = 0; i < 3; ++i) {
+            blocks.push_back(pool.Acquire());
+            CHECK(blocks.back().size() == 64);
+        }
+        CHECK(pool.allocations() == 3);
+        for (auto& block : blocks) {
+            pool.Release(std::move(block));
+        }
+        CHECK(pool.free_blocks() == 2);
+        CHECK(pool.allocations() == 3);
+        CHECK(pool.reuses() == 0);
+    }
+
+    // (d) 线程安全：4 线程 × 200 次 Acquire/Release，次数守恒、无越界。
+    {
+        BufferPool pool(64, 16);
+        constexpr int kThreads = 4;
+        constexpr int kRounds = 200;
+        std::atomic<int> bad{0};
+        std::vector<std::thread> threads;
+        for (int t = 0; t < kThreads; ++t) {
+            threads.emplace_back([&pool, &bad] {
+                for (int i = 0; i < kRounds; ++i) {
+                    std::vector<std::uint8_t> block = pool.Acquire();
+                    if (block.size() != 64) {
+                        ++bad;
+                    }
+                    block[0] = 1;
+                    pool.Release(std::move(block));
+                }
+            });
+        }
+        for (std::thread& thread : threads) {
+            thread.join();
+        }
+        CHECK(bad.load() == 0);
+        CHECK(pool.allocations() + pool.reuses() ==
+              static_cast<std::size_t>(kThreads) * kRounds);
+        CHECK(pool.free_blocks() <= 16);
+    }
+
+    std::printf("[bufio] BufferPool done\n");
+}
+
 void TestB3GapTests() {
     TestB3MillionLines();
     TestB3Random100k();
@@ -2686,6 +2785,8 @@ int main() {
     ScenarioSlowSink();
 
     TestBatchLines();
+
+    TestBufferPool();
 
     TestB3GapTests();
 
