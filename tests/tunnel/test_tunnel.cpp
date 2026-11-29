@@ -916,6 +916,89 @@ void TestSubdomainTakeoverRejected() {
     TUNNEL_CHECK_EQ(ResponseStatus(HttpRequest(port, host, "/shop/")), 200);
 }
 
+/**
+ * @brief B1 回归：控制连接 HELLO 的 `token` 默认必须为空（v2），兼容开关回退明文。
+ *
+ * @details 用假服务端直接读 wire：发 16B 挑战 → 收 `kAuth` → 收 `kHello` →
+ *          `DecodeHello`。默认断言 `token` 为空（长期凭证不上线）；设
+ *          `GO2CPP_TUNNEL_LEGACY_CONTROL_TOKEN=1` 后再跑一遍，断言等于配置
+ *          token（旧服务端逃生口仍可用）。
+ */
+void TestControlHelloOmitsPlaintextToken() {
+    std::printf("[test] 5c. 控制 HELLO 不带明文 token（v2）+ 兼容开关\n");
+    const std::string secret = "control-plaintext-secret";
+    auto capture = [&secret](const char* legacy_env) -> std::string {
+        if (legacy_env != nullptr) {
+            SetEnv("GO2CPP_TUNNEL_LEGACY_CONTROL_TOKEN", legacy_env);
+        } else {
+            UnsetEnv("GO2CPP_TUNNEL_LEGACY_CONTROL_TOKEN");
+        }
+        std::string listen_error;
+        go2cpp::tunnel::TcpListener::Ptr listener =
+            go2cpp::tunnel::TcpListener::Listen("127.0.0.1", 0, &listen_error);
+        TUNNEL_CHECK(listener != nullptr);
+        if (!listener) {
+            return std::string("<no-listener>");
+        }
+        std::string seen = "<not-captured>";
+        std::atomic<bool> got{false};
+        std::thread server([&listener, &seen, &got] {
+            for (int attempt = 0; attempt < 4 && !got.load(); ++attempt) {
+                go2cpp::tunnel::TcpConn::Ptr peer = listener->Accept(1500);
+                if (!peer) {
+                    return;
+                }
+                (void)go2cpp::tunnel::WriteFrame(
+                    peer, false, go2cpp::tunnel::FrameType::kChallenge,
+                    go2cpp::tunnel::MakeChallenge());
+                go2cpp::tunnel::FrameReader reader(peer, false);
+                go2cpp::frame::Frame frame;
+                std::string read_error;
+                // 先收 kAuth，再收 kHello；任一失败就关掉这次连接等重连。
+                if (!reader.Next(1500, &frame, &read_error) ||
+                    !reader.Next(1500, &frame, &read_error)) {
+                    peer->Shutdown();
+                    continue;
+                }
+                if (static_cast<go2cpp::tunnel::FrameType>(frame.type) ==
+                    go2cpp::tunnel::FrameType::kHello) {
+                    go2cpp::tunnel::Hello hello;
+                    if (go2cpp::tunnel::DecodeHello(frame.payload.data(),
+                                                    frame.payload.size(), &hello,
+                                                    nullptr)) {
+                        seen = hello.token;
+                        got.store(true);
+                    }
+                }
+                peer->Shutdown();
+            }
+        });
+        go2cpp::tunnel::TunnelClientConfig config;
+        config.server_host = "127.0.0.1";
+        config.server_port = listener->BoundPort();
+        config.token = secret;
+        config.subdomain = "t9bhello";
+        config.reconnect_min_ms = 100;
+        config.reconnect_max_ms = 100;
+        config.hello_timeout_ms = 500;
+        go2cpp::tunnel::TunnelClient client(config);
+        go2cpp::ErrorPtr start_error;
+        TUNNEL_CHECK(client.Start(&start_error));
+        for (int i = 0; i < 100 && !got.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        client.Stop();
+        listener->Close();
+        server.join();
+        return seen;
+    };
+    const std::string v2 = capture(nullptr);
+    TUNNEL_CHECK(v2.empty());  // v2：控制连接不发明文 token
+    const std::string legacy = capture("1");
+    TUNNEL_CHECK(legacy == secret);  // 兼容开关仍回退明文
+    UnsetEnv("GO2CPP_TUNNEL_LEGACY_CONTROL_TOKEN");
+}
+
 void TestAuthFatal() {
     // P1-01 回归：错误 token 的 HELLO_ACK 是「有效应答 + 拒绝」，客户端必须
     // 在首次尝试（N=1）后置 fatal 并停下，而不是无限重连；同时验证 5 轮
@@ -2589,6 +2672,7 @@ int main() {
     TestHostModeRouting();
     TestAuth();
     TestAuthFatal();
+    TestControlHelloOmitsPlaintextToken();
     TestSubdomainTakeoverRejected();
     TestDataConnections();
     TestReconnect();

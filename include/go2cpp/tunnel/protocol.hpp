@@ -270,7 +270,14 @@ struct Hello {
     std::uint32_t flags = 0;
     std::string subdomain;   ///< 期望子域名；空表示由服务端分配。
     std::uint16_t local_port = 0;  ///< 本地端口（仅展示用）。
-    std::string token;       ///< 可选鉴权 token。
+    /// 可选 token 字段，语义随连接角色不同（协议 v1 布局不变）：
+    /// - 控制连接：**v2 起恒为空**——鉴权走 `kChallenge`/`kAuth` 的 PSK
+    ///   应答，长期凭证不上线；仅 `GO2CPP_TUNNEL_LEGACY_CONTROL_TOKEN=1`
+    ///   时回退为明文 token（兼容极旧服务端）。
+    /// - 数据连接：`token + subdomain` 派生的 session id（32 hex），用于把
+    ///   数据连接绑定到同一条控制会话；旧服务端兼容开关见
+    ///   `GO2CPP_TUNNEL_LEGACY_DATA_TOKEN`。
+    std::string token;
 };
 
 /// `HELLO_ACK` 载荷。

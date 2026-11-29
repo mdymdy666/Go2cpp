@@ -180,6 +180,20 @@ bool LegacyDataTokenEnabled() {
     return !(raw[0] == '0' && raw[1] == '\0');
 }
 
+/// 控制连接是否回退「HELLO 带明文 token」（旧服务端兼容开关，默认关）。
+///
+/// @details v2 起控制连接 HELLO 的 `token` 留空：鉴权已由 `kChallenge` /
+///          `kAuth` 的 PSK 应答完成，长期凭证不再上线（未启 TLS 时明文 token
+///          可被同链路旁路嗅探）。只有「新客户端 + 仍比对明文 token 的极旧
+///          服务端」才需要设 `GO2CPP_TUNNEL_LEGACY_CONTROL_TOKEN=1` 过渡。
+bool LegacyControlTokenEnabled() {
+    const char* raw = std::getenv("GO2CPP_TUNNEL_LEGACY_CONTROL_TOKEN");
+    if (raw == nullptr) {
+        return false;
+    }
+    return !(raw[0] == '0' && raw[1] == '\0');
+}
+
 }  // namespace
 
 TunnelClient::TunnelClient(TunnelClientConfig config)
@@ -576,11 +590,13 @@ bool TunnelClient::ConnectAndRegister(bool data_role,
     hello.local_port = m_config.local_port;
     // 数据连接回传 token+subdomain 派生的 session id：服务端据此绑定到注册
     // 同一条子域的控制连接，防止只凭子域名挂载数据连接（P0「子域顶替」）。
-    // 控制连接保持明文 token——注册流程需要原始 token，且握手已由 PSK
-    // 挑战鉴权保护。
+    // 控制连接默认**不再发送明文 token**（v2）：鉴权已由 kChallenge/kAuth
+    // 的 PSK 应答完成，HELLO.token 在控制连接上不参与判定（server.cpp 只在
+    // 数据连接分支比对）。只有旧服务端才需要 `GO2CPP_TUNNEL_LEGACY_CONTROL_TOKEN=1`
+    // 回退明文。
     if (data_role && !LegacyDataTokenEnabled()) {
         hello.token = DeriveDataSessionId(m_config.token, hello.subdomain);
-    } else {
+    } else if (data_role || LegacyControlTokenEnabled()) {
         hello.token = m_config.token;
     }
     std::vector<std::uint8_t> payload;
