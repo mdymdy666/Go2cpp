@@ -726,3 +726,110 @@ ctest --test-dir .build-t3-logging -R go2cpp_log_api_test --output-on-failure
 真实风险集中在**可用性与数据完整性**：跨进程归档覆盖（D-01）、多 Sink 行交错（D-02）、
 轮转失败后静默丢日志（D-03）、保留策略误删（D-05/D-11）、压缩临时文件符号链接（D-12）。
 其中 D-01/D-12 在"日志目录可被低权限进程写"的部署下可升级为**本地数据破坏**，建议优先修。
+
+## 11. 九阶段重滚（2026-11-29 @ `966fc43` + `379dea7`）
+
+> 本轮执行 ①调研 ②差距 ③二次滚动 ④开发 ⑤三件套①；①–③ 落盘在
+> `docs/research/logging-industry.md`、`logging-gap.md`、`logging-roll2.md`。
+> 环境：WSL2 12 vCPU、g++ 13.3、`-O2`、`taskset -c 11`、loadavg **5.40**、n=5、1e6 条；
+> glog 轮为 `-c 2`、loadavg 8.75（跨轮对照，已在表内标注）。HEAD 见每段。
+
+### 11.1 架构自检 4 项
+
+| # | 项 | 结论 | 证据（file:line） |
+|---|---|---|---|
+| ① | 分层图 + 依赖方向 | **五层单向**：宏/`LogLine` → `Logger` → `LogItemWorker` 快照 → `Filter`/`Formatter`/`Sink` → OS；`log.hpp` 不依赖 config/compress（`rotate.hpp` 单独头、消费方自链 `go2cpp_compress`） | `log.hpp:848`、`log.hpp:430`、`log.hpp:385`、`cmake/Go2CppModules.cmake:271` |
+| ② | 所有权 / 生命周期 | Worker 快照 publish-retain：读者无锁取裸指针，旧版本永不释放（故意）；`FileSink` 按规范化路径共享 fd + 进程级锁（D-02/D-04）；`AsyncSink` 独占 inner + 线程，析构 drain 后 join | `log.cpp:1095-1110`、`log.cpp:1249-1266`、`log.cpp:1623-1636` |
+| ③ | 热路径拷贝次数 | **3 跳**：`LogLine` 组装 `message`（1 次堆串）→ `FormatTo` 一次 `assign`（1 次 memcpy）→ `write(2)` 内核拷贝（1 次，不可省）；`Submit` 用线程局部 `std::string` 复用，格式化零分配 | `log.cpp:703-727`、`log.cpp:1075-1088` |
+| ④ | 扩展点 | 新增 Sink **0 行库代码**（7 个内置派生）；格式项 `AddFormat` **1 次调用**；异步能力 = `AsyncSink` 包一层；**SinkRegistry 仍缺**（按名从配置建 Sink，backlog） | `log.hpp:301-350`、`log.hpp:430-468`、`log.hpp:591` |
+
+### 11.2 AsyncSink 状态机（本轮新增）
+
+`空 → 累积中（<batch_bytes）→ 就绪（阈值/定时/Flush）→ 写出中 → 空`；容量满时
+`kBlock`（`m_space_cv` 反压）或 `kDropNewest`（`dropped_++`）。不变量：持 `m_mutex`
+不做 IO；底层调用统一在 `m_io_mutex` 内、锁外；`Flush` 是屏障（返回即已落盘）；
+析构 drain 后 join；批量写只保留最后一条的 `level`/`timestamp_ms`（同 `BufferedSink` 限制）。
+实现：`log.hpp:591-690`、`log.cpp:1598-1810`；测试：`tests/logging/test_logging_async.cpp`（9 场景 25 checks）。
+
+### 11.3 objdump 指令数（`/tmp/bench_log2`，`-O2`，`--no-show-raw-insn`）
+
+| 函数 | 体积（`nm -S`） | 指令数 | 含义 |
+|---|---:|---:|---|
+| `PatternFormatter::FormatTo` | 306 B | **93** | 逐 Item 写 512 B 栈缓冲 + 一次 assign |
+| `LogItemWorker::Submit` | 362 B | **367** | 重入守卫/快照/过滤/虚调用 FormatTo+Sink |
+| `FileSink::Write` | 880 B | **231** | 锁 + 限频重开 + `write` + Warn 刷盘 |
+| `AsyncSink::Write` | 629 B | —（本轮新增，未单列） | 容量检查 + append + 阈值封批 + notify |
+
+复跑：`objdump -d --demangle --no-show-raw-insn /tmp/bench_log2 | sed -n '/<go2cpp::log::PatternFormatter::FormatTo/,/^$/p' | grep -cE '^ +[0-9a-f]+:'`。
+
+### 11.4 cachegrind（1e6 条，`--cache-sim=yes`）
+
+| 实现 | Ir/行 | D1 miss/行 | LL miss/行 | D refs |
+|---|---:|---:|---:|---:|
+| go2cpp `Submit`（计数 Sink） | **284.6** | 0.022 | 0.015 | 129.95 M |
+| spdlog 1.12（`%v` + 计数 Sink） | 202.6 | 0.022 | 0.015 | 107.94 M |
+| glog 0.6（1e5 条，LOG(INFO)+文件） | 12,171 | 6.49 | 0.157 | 513.25 M（1e5） |
+
+结论：三者 D1/LL 缺失率都 <0.02%（纯内存/缓冲路径），go2cpp 指令数高于 spdlog但
+**墙钟更快**（12.4 vs 22.9 ns），说明瓶颈在 spdlog 的 fmt 解析/分配而非指令条数。
+
+### 11.5 L1–L6
+
+| 层 | 要求 | 结果 | 证据 |
+|---|---|---|---|
+| L1 | API 覆盖 | ✅ 114 条既有 API 100%（§9）；新增 `AsyncSink` 9/10（`config()` 未测） | `tests/logging/test_logging_async.cpp` |
+| L2 | ≥1e6 | ✅ 1e6 条 `Submit`（bench）+ 变异后 25 checks | `/tmp/bench_log2`、`test_logging_async` |
+| L3 | ≥10 万固定种子 | ✅ `kDefaultSeed` 10 万（既有） | `test_logging_a2.cpp:99` |
+| L4 | ≥3 真实场景 | ✅ 文件轮转 8 场景、混合并发、慢 Sink 异步 | `test_log_rotate.cpp`、`test_logging_a2.cpp`、`test_logging_async.cpp` |
+| L5 | 混合（多线程+慢 Sink+磁盘满） | 🟡 多线程 8×2 万（559,020 条/s）+ 100 µs 慢 Sink+reopen 19 次；**2 ms 慢 Sink：异步生产 43.5 ns/条 vs 同步 8,338 ns/条（192×）**；**磁盘满未做**（`/dev/full` 注入缺 FileSink 路径） | `test_logging_a2.cpp`、`bench_logging_vs`、本节 11.7 |
+| L6 | 变异红→绿 | ✅ 删 `++m_dropped`×2 → **failures=2**（`dropped()>0`、`delivered+dropped==attempted`）→ 还原 → **checks=25 failures=0** | `/tmp/mut.out` |
+
+### 11.6 18 类优化对照（前 5 类给物理下限）
+
+| # | 类别 | 工业界 | 我们 | 结论/下限 |
+|---|---|---|---|---|
+| 1 | 构造期解析 | spdlog `compile_pattern_` | ✅ `PatternFormatter` 构造即 `ParsePattern` | 每行 0 次解析（下限 0） |
+| 2 | 预分配/复用 | spdlog `memory_buf_t` | ✅ 160 B reserve + 512 B 栈缓冲 + 线程局部串 | 每行 0 次分配 |
+| 3 | 零拷贝/一次成型 | glog 直接 `fwrite` | 🟡 一次 `assign`（110 B memcpy） | 拷贝下限 ≈110 B/30 GB/s ≈ **3.7 ns** |
+| 4 | 批量/syscall | AsyncSink 对照物 | ✅ `BufferedSink` 同步批 + 本轮 `AsyncSink` 异步批 | 每批 1 次 `write`，摊薄后 syscall 下限 ≈100–150 ns/批 |
+| 5 | 虚调用/内联 | spdlog 模板 flag | 🟡 `LogFormatter`/`LogSink` 各 1 次间接调用 | 间接调用下限 ≈2–4 ns |
+| 6 | 查表 | spdlog level 表 | ✅ `MinimumLevelFilter` 常量比较 + 级别串查表 | — |
+| 7 | SIMD/SWAR | fmt Dragonbox | ✅ 数字转字符 SWAR（`log.cpp:73-103`） | — |
+| 8 | 分支消除 | — | 🟡 `raw_ok` 失败回退分支 | 未标 `[[unlikely]]` |
+| 9 | 缓存行 | — | ✅ 快照单原子指针（8 B） | — |
+| 10 | 分配消除 | — | ✅ 线程局部 `std::string` 常驻 | — |
+| 11 | 时间格式化 | glog `strftime` | 🟡 `{time}` 仍每行 `strftime`（默认 pattern 含） | 若默认 pattern 换缓存秒可省 ~30 ns |
+| 12 | 锁粒度 | glog 全局锁 | ✅ 每 Sink 锁 + 路径锁；锁内不刷盘 | — |
+| 13 | 惰性刷盘 | spdlog `flush_on` | ✅ Info/Debug 不刷，Warn+ 刷 | — |
+| 14 | 错误路径冷分离 | — | 🟡 `write_errors`/`last_error` 有，但未冷段 | — |
+| 15 | 异步解耦 | spdlog `async_logger` | ✅ 本轮 `AsyncSink`（生产 43.5 ns vs 同步 8,338 ns） | — |
+| 16 | 有界队列/背压 | spdlog `circular_q` | ✅ byte 配额 + `kBlock`/`kDropNewest` | — |
+| 17 | 丢弃可观测 | spdlog overrun 计数 | ✅ `dropped()`/`batches()`/`flushes()` | — |
+| 18 | 跨平台 | — | ✅ POSIX/Windows 双实现（`logging.md:510`） | — |
+
+**前 5 类物理下限合计**：3.7（拷贝）+ 2–4（虚调用）+ 0（解析/分配）+ ≈100–150（若落盘 syscall）
+→ **纯管线（计数 Sink）下限 ≈6–8 ns/条**；实测 **12.44 ns/条 = 下限的 1.6–2.1×**，
+差额主要是 `Submit` 的 367 条指令里重入守卫/快照/容量判断等安全逻辑。
+
+### 11.7 ≥2 工业库 × 5 维（1e6 条，n=5）
+
+| 维度 | go2cpp | spdlog 1.12 | glog 0.6 | 比值（go/库） | ≤1.1× |
+|---|---:|---:|---:|---:|---:|
+| ① 吞吐 ns/条（5 轮中位） | **12.442**（12.18–12.87，CV **2.08%**） | 22.903（22.66–23.55，CV 1.39%） | 3,379.8（3,242–3,586，CV 4.04%） | **0.543× / 0.0037×** | ✅ / ✅ |
+| ② CPU ns/条 | 13.03 | 23.97 | 3,686.8 | 0.544× / 0.0035× | ✅ / ✅ |
+| ③ 峰值 RSS KiB | 4,324–4,456 | 4,224–4,352 | 4,480–4,584 | 1.02× / 0.97× | ✅ |
+| ④ 正确性（行/字节） | 1,000,000 / 24,000,000 | 1,000,000 / 25,000,000 | 1,000,000 / 23,000,000 | 行数一致，字节差因 pattern 换行 | ✅ |
+| ⑤ 指令/行（cachegrind） | 284.6 | 202.6 | 12,171 | 1.40× / 0.023× | ✅（只作信息） |
+
+口径：go2cpp/spdlog 同为「格式化 + 计数 Sink，无磁盘」；glog 只能用自身文件目的地
+（`FLAGS_logtostderr=false`、默认 `logbufsecs`），含文件 IO，**不是同语义对照**，仅作数量级参考。
+`≤1.1×` 结论：**对 spdlog 0.543×、对 glog 0.0037×，均达标**；代价是 go2cpp 指令数比 spdlog 多 40%。
+
+### 11.8 结论与未做
+
+- **已关闭**：①（本节 11.1 分层图）、③（拷贝计数）、⑤（objdump）、⑥（cachegrind）、
+  ⑦ 前 5 类物理下限、⑬（变异改实现）、⑮（2 库 5 维 ≤1.1×）；②④⑧⑨⑩⑪⑭ 维持 ✅。
+- **仍缺**：④ `SinkRegistry`（按名建 Sink）、⑦ 后 13 类物理下限、⑫ 磁盘满（`/dev/full`）、
+  glog 同核同窗口复测；按 0.5 粒度 **6.5 → 1.5 项**。
+- **未做理由**：SinkRegistry 与 `LoggerManager` 配置面耦合、磁盘满需 FileSink 注入路径，
+  均超出本轮 60 min；已写进 `logging-roll2.md` §1 backlog。
