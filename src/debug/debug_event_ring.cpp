@@ -1987,6 +1987,48 @@ void AssertResourceOwner(ResourceId id, std::uint64_t gid) noexcept {
 #endif
 }
 
+LeakScanResult ScanLeakedResources(std::vector<ResourceInfo>* out,
+                                   std::size_t max_entries,
+                                   std::uint64_t min_age_ns) noexcept {
+    LeakScanResult result;
+#if GO2CPP_DEBUG_RESOURCES
+    ResourceRegistry& registry = Registry();
+    std::shared_lock<std::shared_mutex> lock(registry.mutex);
+    result.scanned = registry.entries.size();
+    for (const auto& entry : registry.entries) {
+        if (entry.alive) {
+            ++result.alive;
+        }
+    }
+    if (out != nullptr) {
+        out->clear();
+        out->reserve(std::min(max_entries, result.alive));
+    }
+    const std::uint64_t now = NowNs();
+    for (const auto& entry : registry.entries) {
+        if (!entry.alive) {
+            continue;
+        }
+        const std::uint64_t age_ns =
+            now >= entry.created_ts_ns ? now - entry.created_ts_ns : 0;
+        if (age_ns < min_age_ns) {
+            continue;
+        }
+        ++result.leaked;
+        if (out != nullptr && out->size() < max_entries) {
+            out->push_back(entry);
+        }
+    }
+    result.reported = out != nullptr ? out->size() : 0;
+    result.truncated = result.reported < result.leaked;
+#else
+    (void)out;
+    (void)max_entries;
+    (void)min_age_ns;
+#endif
+    return result;
+}
+
 std::uint32_t StackSampleEvery() noexcept {
     std::atomic<std::uint32_t>& slot = StackEverySlot();
     std::uint32_t value = slot.load(std::memory_order_relaxed);

@@ -205,6 +205,51 @@ std::uint64_t ResourceOwnerViolations() noexcept;
 void AssertResourceOwner(ResourceId id, std::uint64_t gid) noexcept;
 
 // ---------------------------------------------------------------------------
+// 泄漏批量扫描（LSan「一次暂停/一次加锁批量扫」的轻量映射）
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief 一次泄漏扫描的统计。
+ *
+ * `leaked` 是**截断前**满足条件的总数；`reported` 是实际写入 out 的条数。
+ * `truncated == true` 表示 `reported < leaked`，调用方应分批/提高上限。
+ */
+struct LeakScanResult {
+    std::size_t scanned{0};  ///< 遍历的条目数（含墓碑）
+    std::size_t alive{0};    ///< 其中存活条目数
+    std::size_t leaked{0};   ///< 满足 min_age_ns 的存活条目数（截断前）
+    std::size_t reported{0}; ///< 实际写入 out 的条数
+    bool truncated{false};   ///< 是否因 max_entries 截断
+};
+
+/**
+ * @brief 批量扫描「疑似泄漏」资源：alive 且年龄 >= min_age_ns。
+ *
+ * ## 语义边界（必须如实告知调用方）
+ *
+ * 本函数**不是** LSan 的可达性分析：注册表不持有引用图，无法判断「是否
+ * 仍被业务代码引用」。因此「泄漏」在这里是**年龄近似**：
+ * 注册后超过 `min_age_ns` 仍未注销的存活资源。`min_age_ns == 0` 时退化为
+ * 「当前全部存活资源快照」，用于审计长跑进程的资源表。
+ *
+ * ## 复杂度与开销
+ *
+ * - 全程只取**一次** `shared_lock`，两遍线性遍历（第一遍统计 alive 用于
+ *   reserve，第二遍收集），不做逐资源加锁/回调；
+ * - 只拷贝 `ResourceInfo`（含 name），受 `max_entries` 上限约束；
+ * - OFF 构建返回全 0，不分配。
+ *
+ * @param out 输出数组（可为 nullptr，此时只统计不收集）。
+ * @param max_entries 最多写入条数；0 表示只统计。
+ * @param min_age_ns 最小存活年龄（纳秒）；0 表示全部存活资源。
+ * @return 扫描统计（见 LeakScanResult）。
+ * @note 线程安全；扫描期间注册/注销会等待读锁释放（毫秒级以内）。
+ */
+LeakScanResult ScanLeakedResources(std::vector<ResourceInfo>* out,
+                                   std::size_t max_entries,
+                                   std::uint64_t min_age_ns) noexcept;
+
+// ---------------------------------------------------------------------------
 // 线程栈样本
 // ---------------------------------------------------------------------------
 
