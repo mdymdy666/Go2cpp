@@ -268,7 +268,11 @@ add_library(go2cpp_io
     ${CMAKE_CURRENT_SOURCE_DIR}/src/network/io.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/network/io_backend.cpp
   $<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_SOURCE_DIR}/src/network/io_backend_wsa_poll.cpp>)
-add_library(go2cpp_log ${CMAKE_CURRENT_SOURCE_DIR}/src/logging/log.cpp)
+add_library(go2cpp_log
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/logging/log.cpp
+    # 编译期裁剪的轻量日志（`go2cpp::clog` 命名空间，与 logging 的
+    # `go2cpp::logging` 不冲突）。2026-11-29 九阶段重滚落地。
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/log/log.cpp)
 # TLS（TlsTransport）开关由 cmake/Go2CppOptions.cmake 自适应决定：
 # 找到 OpenSSL → ON（这里只校验并链接）；找不到 → OFF（tls_transport.cpp
 # 只编译 stub，不引入 libssl/libcrypto）；显式 -DGO2CPP_WITH_TLS=ON 但
