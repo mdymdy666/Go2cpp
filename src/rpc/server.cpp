@@ -29,6 +29,8 @@
 
 #include "go2cpp/frame/frame_codec.hpp"
 
+#include "send_buffer.hpp"
+
 namespace go2cpp::rpc {
 namespace {
 
@@ -392,29 +394,42 @@ bool ServerConnection::SendPayload(FrameType type, std::uint16_t flags,
     if (m_closed.load(std::memory_order_acquire)) {
         return false;
     }
-    Frame frame;
-    frame.type = static_cast<std::uint8_t>(type);
-    frame.flags = flags;
-    frame.payload = payload;
+    frame::Error error;
+    // G2：直接编码进线程本地线缓冲，跳过 `Frame::payload` 的整块拷贝。
+    // 与客户端同款：EncodeInto 失败（容量/OOM）时回退旧路径。
+    SendBuffer& buffer = ThreadSendBuffer();
+    std::uint8_t* wire_data = buffer.Ensure(payload.size() + 64);
+    std::size_t wire_size = 0;
+    const bool encoded =
+        wire_data != nullptr &&
+        m_codec.EncodeInto(static_cast<std::uint8_t>(type), flags, payload.data(),
+                           payload.size(), wire_data, buffer.capacity(), &wire_size,
+                           &error);
     static thread_local std::vector<std::uint8_t>* wire_slot = nullptr;
-    if (wire_slot == nullptr) {
-        wire_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    if (!encoded) {
         if (wire_slot == nullptr) {
-            // OOM（P2）：帧编码缓冲都分配不出来时按发送失败返回（与写失败同路径），
-            // 绝不解引用空指针——否则读/写线程直接段错误。
-            GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
-                << "server: out of memory, frame send failed type="
-                << static_cast<int>(type) << " bytes=" << payload.size();
+            wire_slot = new (std::nothrow) std::vector<std::uint8_t>();
+            if (wire_slot == nullptr) {
+                // OOM（P2）：帧编码缓冲都分配不出来时按发送失败返回（与写失败同路径），
+                // 绝不解引用空指针——否则读/写线程直接段错误。
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+                    << "server: out of memory, frame send failed type="
+                    << static_cast<int>(type) << " bytes=" << payload.size();
+                return false;
+            }
+        }
+        Frame frame;
+        frame.type = static_cast<std::uint8_t>(type);
+        frame.flags = flags;
+        frame.payload = payload;
+        if (!m_codec.Encode(frame, wire_slot, &error)) {
             return false;
         }
-    }
-    std::vector<std::uint8_t>& wire = *wire_slot;
-    frame::Error error;
-    if (!m_codec.Encode(frame, &wire, &error)) {
-        return false;
+        wire_data = wire_slot->data();
+        wire_size = wire_slot->size();
     }
     std::lock_guard<std::mutex> lock(m_write_mutex);
-    return m_transport->WriteAll(wire.data(), wire.size(), nullptr);
+    return m_transport->WriteAll(wire_data, wire_size, nullptr);
 }
 
 bool ServerConnection::SendResponse(std::uint64_t call_id, const Status& status,
