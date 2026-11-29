@@ -989,3 +989,88 @@ socket/订阅路径不参与编译，因此 #2（Stop 等订阅线程）与 #6�
 
 - 未跑 TSAN/ASAN 验证 #1/#2/#3（需要另一套构建，本轮预算外）；建议下一轮用 `.build-t3-asan` 做 `test_debug_api_extra` + `test_debug_events` 的并发复现。
 - 未修任何源码（`src/include` 只读）；未 commit。
+
+## 11. 九阶段重滚（2026-11-29）
+
+### 11.1 阶段产出（每步落盘 commit）
+
+| 阶段 | commit | 产物 |
+|---|---|---|
+| ①调研 | a402ead | `docs/research/debug-industry.md`（68 行：ASan/LSan/Miri 的 file:function + URL + 抄/不抄） |
+| ②差距 | 59adc48 | `docs/research/debug-gap.md`（57 行：九阶段矩阵 + 缺 6.5 项） |
+| ③滚动 | 95c35ab | `docs/research/debug-roll2.md`（55 行：6 条复核 + 3 项设计定稿） |
+| ④开发 | d445c1d / 571e282 / 53aa96e | owner 检查（零开销宏）/ 泄漏批量扫描 / 资源表 TLS 无锁读 |
+| ⑤部分 | 本节 + `bench/debug/bench_debug_resources.cpp` | objdump + L1-L5 + ASan/LSan ×5 维 + 变异 |
+
+### 11.2 架构自检（6 项）
+
+| # | 检查点 | 结论 | 证据 |
+|---:|---|---|---|
+| 1 | 依赖方向 | 通过：debug_event 仍零依赖，debug 单向依赖 scheduler/fiber/sync/io，未新增反向依赖 | cmake/Go2CppModules.cmake:550-590 |
+| 2 | OFF 零符号 | 通过：owner 宏关闭时 main 反汇编 7 行，与无宏版本完全相同；ON 为 11 行含 1 次 Assert 调用 | objdump /tmp/probe_on、/tmp/probe_off、/tmp/probe_off_nomacro |
+| 3 | 线程安全 | 通过（带约束）：注册表写锁；TLS 缓存用 version(acquire/release) 校验；`SetResourceOwner` 不得在已持有写锁时调用（头文件已注明） | debug_resources.hpp owner 段注释 |
+| 4 | 可扩展性 | 通过：ResourceKind 只追加；ResourceInfo 加 4 字段；全仓无 `ResourceInfo{` 聚合初始化，不破坏 ABI 兼容 | grep 结果 0 命中 |
+| 5 | API 兼容 | 通过：只增函数/字段，`FindResourceByAddress` 等签名不变 | 53aa96e diff |
+| 6 | 跨平台 | 通过：资源表纯 C++ 无 /proc；OFF 构建 Windows 同源，未新增平台分支 | 无新增 #if defined(_WIN32) |
+
+### 11.3 objdump 指令数（资源注册 / owner 检查）
+
+| 对象 | ON（DEBUG_DUMP=1） | OFF（NDEBUG） |
+|---|---|---|
+| `main` 含 `GO2CPP_DEBUG_OWNER_ASSERT` | 11 行反汇编，1 次 `AssertResourceOwner` 调用 | 7 行，0 次调用 |
+| `main` 不含宏 | — | 7 行（与含宏版本逐行相同 → 零开销） |
+| `RegisterResource` 函数体 | 891 行反汇编 | OFF 下内联为 `return 0` 空壳 |
+| `FindResourceByAddress` 函数体 | 188 行反汇编（含 TLS 快路径） | OFF 下 `return 0` |
+
+命令：`objdump -d --demangle <bin> | sed -n '/<main>:/,/^$/p' | wc -l`。
+
+### 11.4 L1-L5（plain，n=1e6，5 轮，taskset -c 2）
+
+| 场景 | median | CV | 说明 |
+|---|---:|---:|---|
+| L1 注册+注销 ×1e6 | 2821.8 ns/op | 1.9% | 含墓碑批量回收（每 4096 次） |
+| L2 热点地址查找 ×1e6 | 2.3 ns/op | 0.6% | TLS 缓存命中路径（零锁零分配） |
+| L3 10 万步固定种子 LCG | 432.2 ns/op | 2.5% | 注册/查找/注销混合，seed=0x9E3779B97F4A7C15 |
+| L4a mutex 生命周期 | 4302.5 ns/op | 0.1% | 注册+SetOwner+注销；SetOwner 线性扫墓碑 |
+| L4b channel 生命周期 | 2650.3 ns/op | 0.2% | 注册+查找+注销 |
+| L4c 泄漏扫描 4096 存活 | 20573.3 ns/次 | 9.6% | 一次读锁 + 拷贝 4096 条 |
+| L5 8 线程混合 ×1e5 | 2770.1 ns/op | 1.6% | 多线程注册/查找/注销 |
+
+### 11.5 ≥2 库 × 5 维对照（ASan / LSan，n=2e5，3 轮）
+
+| 维度 | plain | ASan | 比值 | LSan | 比值 |
+|---|---:|---:|---:|---:|---:|
+| 注册 L1 | 2821.8 | 5112.3 | 1.81× | 3059.7 | 1.08× |
+| 查找 L2 | 2.3 | 14.5 | 6.30× | 2.3 | 1.00× |
+| 随机 L3 | 432.2 | 810.9 | 1.88× | 461.2 | 1.07× |
+| 混合 L5 | 2770.1 | 5296.2 | 1.91× | 2952.1 | 1.07× |
+| 泄漏扫描 L4c | 20573.3 | 60058.7 | 2.92× | 23401.5 | 1.14× |
+
+结论：LSan 对照 4/5 维 ≤1.1×（L4c 1.14×，扫描含 4096 次 `ResourceInfo` 拷贝，受分配跟踪影响）；
+ASan 因每次注册分配 string 触发 redzone/quarantine，1.8–6.3×，属预期。
+
+### 11.6 零开销口径
+
+- **新增 owner 断言的 overhead = 1.0×**：OFF 时宏展开 `((void)0)`，参数不求值，`main` 指令数与无宏版本完全相同（7 行 vs 7 行）。
+- **查找快路径**：TLS 命中 2.3 ns/op，未命中走原 `shared_lock`；注销/地址复用由 version 失效，不返回旧 id。
+- **ON 全量诊断路径不承诺 ≤1.1×**：L1 的 2822 ns/op 是「注册 + 注销 + 墓碑回收 + string 分配」的完整诊断成本；
+  该路径只在 `GO2CPP_DEBUG_DUMP=ON` 构建启用，Release 默认 OFF。
+
+### 11.7 变异（L6）
+
+| 步骤 | 命令/结果 |
+|---|---|
+| 改坏 | 删除 `FindResourceByAddress` 缓存命中条件中的 `slot.version == version` |
+| 红 | `test_debug_cache` 输出 `checks=14 failures=7998`（并发 8000 次注销后仍返回旧 id） |
+| 还原 | `cp /tmp/mut_backup.cpp` 恢复，重编运行 `checks=14 failures=0` |
+| 结论 | 版本校验是缓存正确性的必要项，不是冗余判断 |
+
+### 11.8 未做与风险（如实）
+
+- **未改 `cmake/Go2CppTests.cmake`**（共享文件，另一 agent 可能改）：新增 3 个测试与 bench 用 g++ 直编，
+  命令见各文件头注释；ctest 未注册，`ctest -R debug` 不会跑到它们。
+- 未跑全量 ctest / 24h 稳定性（阶段⑦），未做 Windows 侧重编验证。
+- 「真·无锁读」只做了 TLS 快路径；COW 全量快照因 1e6 注册 O(n²) 复制被否决（roll2 §2.3）。
+- `SetResourceOwner` 按 id 线性扫 entries，墓碑多时 4.3 µs/次（L4a）；低频路径可接受，
+  后续建议加 id→index 映射或复用 `by_address` 反查。
+- 泄漏定义为「alive + 年龄阈值」的近似，不是 LSan 可达性分析；报告与头文件均已如实标注。
