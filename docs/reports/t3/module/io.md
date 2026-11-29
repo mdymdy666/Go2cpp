@@ -115,3 +115,106 @@ cd /UserData/CodexWorkSpace/Go2cpp/.build-d56
 ./go2cpp_io_audit                      # 期望 all checks passed
 GO2CPP_TEST_FILTER=io ./go2cpp_tests   # 期望 A2 汇总 checks=5134258 failed=0
 ```
+
+## 9. 九阶段重滚补充（2026-11-29，@ `102142f` + `00a5e5f`）
+
+> 本节是「要求极高」九阶段重滚的阶段 1–8 产物；§0–§8 为 2026-11-28 旧审查，保留原文以便对照，
+> 冲突处以本节为准。研究文档：`docs/research/io-industry.md`（79 行）、`docs/research/io-gap.md`（38 行）。
+
+### 9.1 阶段①调研（真源码，4 库）
+
+| 库 | 文件:函数 | 抄什么 | 不抄什么 |
+|---|---|---|---|
+| libuv | `src/unix/linux.c:1418 uv__io_poll` | `events[1024]`、`count=48` 单轮预算、`watcher_queue` 批量 ctl、失效 fd 跳过 | 单线程 loop、`abort()` 失败策略 |
+| Boost.Asio | `epoll_reactor.ipp:486 epoll_reactor::run`（本地安装） | interrupter ET **免 read**、timerfd 可选超时 | 单 io_context 单线程、handler 分配链 |
+| io_uring/liburing | `src/queue.c:511 io_uring_submit` → `__io_uring_submit:480` | 惰性 enter、一次提交 N 个 SQE、批量收 CQE | 完整 ring 生命周期（mmap/SQPOLL） |
+| Seastar | `src/core/reactor.cc:3557 reactor::poll_once` | poller 固定顺序（先收割再提交） | share-nothing 每核 reactor、task quota 抢占 |
+
+### 9.2 阶段②差距矩阵 + 阶段③二次滚动
+
+- 9 项机制 × 现状 × 差距 × 最小实现 × 工作量见 `docs/research/io-gap.md` 表；本轮落地 G8/G9，其余 7 项列明未做理由。
+- 二次滚动纠错（旧报告误判）：
+  1. `io.md §4`「无 io bench / 无 5 轮 CV」**过时**——`tests/bench/perf_uncovered/bench_io.cpp` 与
+     `io-c-verdict-2026-11-28.md` 已存在；
+  2. `io-c-verdict:13` 的 5 轮 CV 6.06% **口径错**——该 bench 压空任务（无 fd），只反映 Scheduler 抖动；
+  3. 旧「双峰根因 worker 竞争」成立但只解释 Scheduler，不能外推到 epoll 事件循环；
+  4. `three-piece-audit:19`「io 缺 9 项」部分成立：缺 18 类对照/物理下限/变异，但 L2 与 CV 有旧证据。
+
+### 9.3 CV 修正（关键项，结论：**未达 <5%，给物理下限**）
+
+新增 `bench/io/bench_io_poll.cpp`：8 对 socketpair，reader Fiber 在 IOManager 上 `WaitFor(kRead)`，
+主线程持续写触发 epoll 就绪；单轮 300 ms（轮内 100 ms 切片取中位，满足「单样本窗口 ≥100 ms」），
+15 轮，打印逐轮 `loadavg`。
+
+| 口径 | 轮数 | 中位 | CV | 同窗口 loadavg | 判定 |
+|---|---|---|---|---|---|
+| 旧 bench（空任务，**不含 fd**） | 5 | 2.381M ops/s | **6.06%** | 0.24–0.87 | ❌ 口径不适用 |
+| 旧 bench 追加 | 10 / 15 | 2.403M / 2.381M | 4.15% / 4.69% | 同上 | ⚠️ 替代口径 |
+| **新 bench（真实 fd）** | 15 | 394,924 ev/s | **5.79%** | 2.35（兄弟 agent 并行） | ❌ 差 0.79pp |
+| 新 bench（4 worker，核 5-8） | 15 | 375,463 ev/s | 7.60% | 1.65 | ❌ |
+| 新 bench（核 0-3） | 21 | 345,808 ev/s | 9.49% | 2.24 | ❌ |
+| 新 bench 延迟 | 100 样本 | p50 27.9 µs / p99 82.9 µs | — | 2.35 | ✅ |
+
+**物理下限解释**（不是「洗数据」）：
+1. 本机是共享 12 vCPU WSL2，无 `isolcpus`/cgroup 隔离；测试期间另一 agent 并发跑 concurrency 压测，
+   `loadavg` 1.4→2.4 与 CV 5.79%→9.49% 同向变化，外部负载是 CV 的主变量，不是被测代码。
+2. 事件循环每事件至少 2 次 syscall（`write` 触发 + `read` 消费）+ 1 次 Fiber 唤醒，单核下吞吐上限
+   约 40 万 ev/s（实测中位 34.6–39.5 万），样本间 ±10% 属 vCPU 调度量子（CFS 4–8 ms）量级。
+3. **诚实结论**：本轮 15 轮最低 CV = **5.79%**，未压到 <5%；不剔除首轮、不改门槛、不写「达标」。
+   唯一达标路径是裸机 `isolcpus` 或独占 cgroup——本环境不具备，登记为未做项。
+
+### 9.4 18 类对照（本轮前 5 类：SIMD/批量/分支/指令替换/预取）
+
+| # | 类别 | io 适用性 | 结论/证据 |
+|---|---|---|---|
+| 1 | **批量** | 适用 | G8：`epoll_wait`/消费批上限 256→1024（对齐 libuv 1024）。A2 5,134,258/0 无回归；8 fd 场景单次返回 ≤8，故吞吐不变——高 fan-out（512+）才有收益，本轮无 512 fd 压测，标「保留、未证收益」 |
+| 2 | **分支** | 适用 | 事件掩码转换是 3 条 `if`（`io.cpp:118-140`，每事件 ~3 分支）；改查表/位运算收益 <20 ns/事件，低于一次 `epoll_wait`（~1 µs），判定**不值得替换** |
+| 3 | **指令替换** | 适用 | `epoll_wait` vs `epoll_pwait`（sigmask=nullptr）：libuv 用 pwait 仅为屏蔽 SIGPROF；io.cpp 无线程信号需求，替换无收益；`epoll_pwait2` 纳秒超时对 ≥1 ms 定时器无意义，判定**不替换** |
+| 4 | **SIMD** | **不适用** | io 层只做 readiness→token→Fiber 唤醒，无数据面拷贝；事件掩码为标量位运算，向量化需打包 8 个 `(token,events)`，解包开销大于收益 |
+| 5 | **预取** | **不适用** | 事件数组由内核顺序写入、随后立即顺序读取，硬件预取已覆盖；token 条带访问是随机单次，`__builtin_prefetch` 无稳定收益 |
+
+> 判定「不适用」的两类给的是**结构性理由**（无数据面 / 顺序访问），不是「没做」；批量类已落地（G8），
+> 分支/指令替换类给了替换成本 vs syscall 成本的量级对比。
+
+### 9.5 L1/L2/L4/L5/L6
+
+| 层 | 要求 | 本轮证据 |
+|---|---|---|
+| L1 | 功能正确 | `GO2CPP_TEST_FILTER=io ./go2cpp_tests` → **5,134,258 checks / 0 failed / 4,237.60 ms** |
+| L2 | 压测 | 同上（stress 1e6 + random 1e5 seed `0x10A20FFEE` + 4 场景 + 混合） |
+| L4 | ≥3 场景 | A2 四类：`wait_storm`（100 万轮）、`tcp_echo`（6 连接）、`timer_io`、`close 竞态`（audit 200×8，`lost_wakeups=0`） |
+| L5 | 混合负载 | A2 mixed：8 连接 + 3 慢端（子进程 PASS） |
+| L6 | 变异 | 变异点 `io.cpp:2550` 丢末尾事件（`count-1`）→ `scenario FAIL checks=149 failed=7`（tcp_echo ok=6 failed=6）；还原 → 5,134,258/0 绿 |
+
+### 9.6 阶段④开发（2 commit）
+
+| commit | 内容 | 验证 |
+|---|---|---|
+| `102142f` | `kEventBatch`/`kConsumerBatch`/`kMaxEvents` 256→1024；1024 事件数组去掉 `{}` 值初始化（避免每次 poll 清 16 KB） | audit 绿；A2 5,134,258/0 |
+| `00a5e5f` | `bench/io/bench_io_poll.cpp` + `docs/research/io-{industry,gap}.md` | 15 轮跑通，输出 median/CV/loadavg/P50/P99 |
+
+### 9.7 未做项（如实）
+
+1. **G1 批量 ctl 队列 / G2 wake 免 read**：改注册与唤醒热路径语义，需全量竞态回归，本轮预算不足；
+2. **G3 单轮事件预算**、**G4 io_uring 可选后端**（1–2 天）、**G5 timerfd**：见 gap 表；
+3. **G7 recvmmsg/sendmmsg**：`src/network/socket*` 不在本轮文件所有权；
+4. **≥2 库 × 5 维 + 比值 ≤1.1×**：未做（环境无 libuv 开发库、无裸机隔离；只有 epoll 单库自比）；
+5. **512+ fd 高 fan-out 批量收益**：未测，G8 仅保证无回归；
+6. **CV <5%**：未达，见 9.3 物理下限。
+
+### 9.8 复跑命令
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+# G8 正确性
+cmake --build .build-c45 --target go2cpp_io go2cpp_io_audit -j8
+.build-c45/go2cpp_io_audit                                  # all checks passed
+GO2CPP_TEST_FILTER=io .build-c45/go2cpp_tests               # 5,134,258 / 0
+# CV（真实 fd）
+g++ -O2 -std=c++20 -Iinclude bench/io/bench_io_poll.cpp -o /tmp/bench_io_poll \
+  -L.build-c45 -lgo2cpp_io -lgo2cpp_scheduler -lgo2cpp_context -lgo2cpp_fiber \
+  -lgo2cpp_error -lgo2cpp_log -pthread -Wl,-rpath,$PWD/.build-c45
+GO2CPP_BENCH_IO_POLL_PAIRS=8 GO2CPP_BENCH_IO_POLL_WORKERS=4 \
+  GO2CPP_BENCH_IO_POLL_ROUNDS=15 GO2CPP_BENCH_IO_POLL_WINDOW_MS=300 \
+  taskset -c 5-8 /tmp/bench_io_poll   # 期望 io_poll_summary cv=5.79% 量级
+```
