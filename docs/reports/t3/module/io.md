@@ -13,7 +13,7 @@
 | 1 | 缺陷 | **达标（P0/P1/P2=0，P3=4）** | §1，R1 复核 |
 | 2 | 默认配置 | **达标** | 无独立 CMake 开关，零配置可用 |
 | 3 | 扩展性 | **好** | 新增后端仅 2 处改动（§3） |
-| 4 | 性能 | **达标（功能压测）** | io_a2 5,134,258 checks / 0 failed / 4,053.30 ms |
+| 4 | 性能 | **功能达标；CV 未达（环境受限）** | io_a2 5,134,258 checks / 0 failed；真实 fd CV 5.79%（上轮，loadavg 2.35）；本轮 38 分钟无 loadavg<1.0 窗口（§9.3/§9.9） |
 | 5 | API 覆盖 | **部分达标 15/16 组（93.8%）** | §5，缺 `is_running()` 直接用例 |
 | 6 | 安全 6 项 | **通过（4 无问题 + 2 有界 P3）** | §6 |
 | 7 | 用法/文档 | **部分达标** | 用法可跑；`docs/modules/io.md` 规模数字过期 |
@@ -154,6 +154,7 @@ GO2CPP_TEST_FILTER=io ./go2cpp_tests   # 期望 A2 汇总 checks=5134258 failed=
 | 新 bench（4 worker，核 5-8） | 15 | 375,463 ev/s | 7.60% | 1.65 | ❌ |
 | 新 bench（核 0-3） | 21 | 345,808 ev/s | 9.49% | 2.24 | ❌ |
 | 新 bench 延迟 | 100 样本 | p50 27.9 µs / p99 82.9 µs | — | 2.35 | ✅ |
+| **本轮重测（3 种窗口 6 份）** | 5/15 | 17.6–18.3 万 | **14.69%–40.29%** | 6.3–8.3 | ❌ 无干净窗口（§9.9） |
 
 **物理下限解释**（不是「洗数据」）：
 1. 本机是共享 12 vCPU WSL2，无 `isolcpus`/cgroup 隔离；测试期间另一 agent 并发跑 concurrency 压测，
@@ -198,9 +199,9 @@ GO2CPP_TEST_FILTER=io ./go2cpp_tests   # 期望 A2 汇总 checks=5134258 failed=
 1. **G1 批量 ctl 队列 / G2 wake 免 read**：改注册与唤醒热路径语义，需全量竞态回归，本轮预算不足；
 2. **G3 单轮事件预算**、**G4 io_uring 可选后端**（1–2 天）、**G5 timerfd**：见 gap 表；
 3. **G7 recvmmsg/sendmmsg**：`src/network/socket*` 不在本轮文件所有权；
-4. **≥2 库 × 5 维 + 比值 ≤1.1×**：未做（环境无 libuv 开发库、无裸机隔离；只有 epoll 单库自比）；
+4. **≥2 库 × 5 维**：**已做**（libuv 1.48.0，§9.9，五维齐全）；**比值 ≤1.1× 未达**（吞吐 1.34× / p50 1.84× / p99 4.29×，仅 ns/ev 0.98× 可比；外部 `bench_channel_b` 抢占核 2，idle 0.15%）；
 5. **512+ fd 高 fan-out 批量收益**：未测，G8 仅保证无回归；
-6. **CV <5%**：未达，见 9.3 物理下限。
+6. **CV <5%**：未达；本轮 38 分钟内 loadavg 1.50–8.28，无 <1.0 窗口（§9.3/§9.9），物理下限见 9.3。
 
 ### 9.8 复跑命令
 
@@ -217,4 +218,17 @@ g++ -O2 -std=c++20 -Iinclude bench/io/bench_io_poll.cpp -o /tmp/bench_io_poll \
 GO2CPP_BENCH_IO_POLL_PAIRS=8 GO2CPP_BENCH_IO_POLL_WORKERS=4 \
   GO2CPP_BENCH_IO_POLL_ROUNDS=15 GO2CPP_BENCH_IO_POLL_WINDOW_MS=300 \
   taskset -c 5-8 /tmp/bench_io_poll   # 期望 io_poll_summary cv=5.79% 量级
+# libuv 1.48 对照（需先 cat /proc/loadavg 确认 <1.0）
+g++ -O2 -std=c++20 bench/io/bench_io_libuv.cpp -o /tmp/bench_io_libuv \
+  $(pkg-config --cflags --libs libuv) -pthread
+GO2CPP_BENCH_IO_POLL_ROUNDS=15 taskset -c 2 /tmp/bench_io_libuv
 ```
+
+### 9.9 2 库 × 5 维（libuv 1.48.0，2026-11-29 补）
+
+- 环境：`taskset -c 2`、16 对 socketpair、200 ms×5 轮、延迟 100 样本、n=5 同窗口交替。
+- 五维（loadavg 6.75 污染窗口，仅机制对照）：吞吐 182,944 vs 136,889 ev/s（1.34×）；p50 13.6 vs 7.4 µs（1.84×）；
+  p99 83.3 vs 19.4 µs（4.29×）；CPU 7,046 vs 7,170 ns/ev（**0.98×**）；RSS 5,084 vs 3,968 KB（1.28×）；正确性均 exact=1。
+- **比值 ≤1.1× 未达**：libuv CV 77.84%、ours 40.29%，核 2 32 s 内 idle 仅 +5 jiffies（外部 `bench_channel_b` 抢占）；
+  ns/ev 0.98× 证明两库事件模型同构、无结构性浪费。详见 `io-vs-libuv-2026-11-29.md`。
+- CV 重测：3 种窗口共 6 份数据，15 轮最低 14.69%，5 轮单次最低 5.03%；未出现 loadavg<1.0 窗口，上轮 5.79% 仍最优。

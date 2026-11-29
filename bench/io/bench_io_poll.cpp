@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <thread>
@@ -55,6 +56,31 @@ double read_loadavg() {
     if (std::fscanf(file, "%lf", &load) != 1) load = -1.0;
     std::fclose(file);
     return load;
+}
+
+struct CpuSample {
+    double user_s{0.0};
+    double sys_s{0.0};
+    double total() const { return user_s + sys_s; }
+};
+
+/// 进程级 CPU（含所有 worker 线程），用于「每事件 CPU 成本」维度。
+CpuSample cpu_now() {
+    struct rusage usage {};
+    CpuSample sample;
+    if (::getrusage(RUSAGE_SELF, &usage) == 0) {
+        sample.user_s = static_cast<double>(usage.ru_utime.tv_sec) +
+                        static_cast<double>(usage.ru_utime.tv_usec) / 1e6;
+        sample.sys_s = static_cast<double>(usage.ru_stime.tv_sec) +
+                       static_cast<double>(usage.ru_stime.tv_usec) / 1e6;
+    }
+    return sample;
+}
+
+long maxrss_kb() {
+    struct rusage usage {};
+    if (::getrusage(RUSAGE_SELF, &usage) == 0) return usage.ru_maxrss;
+    return -1;
 }
 
 double median(std::vector<double> values) {
@@ -188,6 +214,11 @@ int main() {
 
     std::vector<double> throughput;
     throughput.reserve(rounds);
+    const std::size_t throughput_start_consumed =
+        ctx.consumed.load(std::memory_order_acquire);
+    std::size_t total_written = 0;
+    const CpuSample cpu_begin = cpu_now();
+    const auto wall_begin = Clock::now();
     for (std::size_t round = 0; round < rounds; ++round) {
         const std::size_t start_consumed =
             ctx.consumed.load(std::memory_order_acquire);
@@ -243,6 +274,7 @@ int main() {
         const double seconds = std::chrono::duration<double>(end - begin).count();
         const double raw_ops = static_cast<double>(written) / seconds;
         const double ops = median(slice_ops);
+        total_written += written;
         throughput.push_back(ops);
         std::printf(
             "io_poll_round round=%zu written=%zu consumed=%zu elapsed_ms=%.1f "
@@ -256,10 +288,25 @@ int main() {
             drained ? 1 : 0, slice_ops.size(), raw_ops, ops, load_before);
     }
 
+    const CpuSample cpu_end = cpu_now();
+    const double wall_s =
+        std::chrono::duration<double>(Clock::now() - wall_begin).count();
+    const double cpu_total = cpu_end.total() - cpu_begin.total();
     const double mid = median(throughput);
     std::printf("io_poll_summary rounds=%zu median_ops_per_sec=%.0f cv=%.2f%%\n",
                 throughput.size(), mid, cv_percent(throughput));
+    std::printf(
+        "io_poll_resources cpu_user_s=%.6f cpu_sys_s=%.6f wall_s=%.3f "
+        "events=%zu ns_per_event=%.1f cpu_pct=%.1f maxrss_kb=%ld\n",
+        cpu_end.user_s - cpu_begin.user_s, cpu_end.sys_s - cpu_begin.sys_s,
+        wall_s, total_written,
+        total_written == 0 ? 0.0
+                           : cpu_total * 1e9 / static_cast<double>(total_written),
+        wall_s > 0.0 ? cpu_total / wall_s * 100.0 : 0.0, maxrss_kb());
 
+    const std::size_t throughput_consumed =
+        ctx.consumed.load(std::memory_order_acquire) - throughput_start_consumed;
+    std::size_t latency_ok = 0;
     if (latency_samples != 0) {
         std::vector<double> latency_us;
         latency_us.reserve(latency_samples);
@@ -284,7 +331,14 @@ int main() {
             "max_us=%.1f\n",
             latency_us.size(), percentile(latency_us, 0.50),
             percentile(latency_us, 0.99), percentile(latency_us, 1.0));
+        latency_ok = latency_us.size();
     }
+
+    std::printf(
+        "io_poll_correctness written=%zu consumed=%zu exact=%d "
+        "latency_samples=%zu\n",
+        total_written, throughput_consumed,
+        total_written == throughput_consumed ? 1 : 0, latency_ok);
 
     ctx.stop.store(true, std::memory_order_release);
     // 唤醒所有 reader 使其观察到 stop 并退出。
