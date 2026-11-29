@@ -162,6 +162,24 @@ void scenario3_rtt() {
     CHECK(e3.srtt() == ms(10));
     CHECK(e3.rttvar() == ms(5));
     CHECK(e3.rto() == ms(1000));
+
+    // 负样本（时钟回拨/误传）必须被忽略：srtt/rttvar/rto/has_sample 全部不变。
+    // 若 clamp 成 0，srtt 会被拉向 0 → RTO 偏小 → 重传风暴（RFC 6298 2.2 只定义 R>=0）。
+    rd::net::RttEstimator e4;
+    e4.OnSample(ms(250));
+    const ms srtt_before = e4.srtt();
+    const ms rttvar_before = e4.rttvar();
+    const ms rto_before = e4.rto();
+    e4.OnSample(ms(-50));
+    CHECK(e4.has_sample());
+    CHECK(e4.srtt() == srtt_before);
+    CHECK(e4.rttvar() == rttvar_before);
+    CHECK(e4.rto() == rto_before);
+    // 首个样本就是负值：不得把 has_sample 置真，也不得把 rto 从 initial 改掉。
+    rd::net::RttEstimator e5;
+    e5.OnSample(ms(-1));
+    CHECK(!e5.has_sample());
+    CHECK(e5.rto() == ms(1000));
 }
 
 // 场景 4：上层提供 AIMD 实现，容器代码零改动。

@@ -90,8 +90,15 @@ public:
 
     /// @brief 输入一个 RTT 样本并按 RFC 6298 2.2 更新 srtt/rttvar/RTO。
     ///
-    /// @param rtt [in] 本次往返时延（毫秒，>=0）；负值非法（会被算术截断）。
+    /// @param rtt [in] 本次往返时延（毫秒，>=0）；负值（时钟回拨/误传）被**忽略**：
+    ///        不更新 srtt/rttvar/rto，也不置 has_sample（实现首行过滤）。
     void OnSample(std::chrono::milliseconds rtt) {
+        // 负 RTT 只可能来自时钟回拨或调用方误传。必须「忽略」而不是 clamp 到 0：
+        // clamp 会把非法样本当成零延迟，把 srtt 往下拉、RTO 算小 → 重传风暴。
+        // 与 KCP ikcp_update_ack 的 rtt>=0 过滤同构；忽略后状态与调用前一致。
+        if (rtt < std::chrono::milliseconds::zero()) {
+            return;
+        }
         if (!has_sample_) {
             srtt_ = rtt;
             rttvar_ = rtt / 2;
