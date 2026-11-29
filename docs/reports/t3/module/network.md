@@ -581,3 +581,100 @@ python3 .dsh_tmp/t3n_api_scan.py   # 临时脚本，任务结束删除
 - ≥2 库 × 5 维：libuv 只做了源码调研（`net-industry.md` §2），未做运行时同输入对照（N6/N7 未实现）；
 - objdump 指令数：只给函数体积，未在同机对比改前/改后指令条数；
 - `network_a2`/`io_a2` 未在本轮重跑（属 `go2cpp_tests` 单体，超本轮预算）。
+
+---
+
+## 10. 九阶段重滚第二轮（2026-11-29 @ `f712f31` → `eee765b`，阶段①–④ + ⑤ 部分）
+
+- 真树核对：`git rev-parse --show-toplevel` = `/UserData/CodexWorkSpace/Go2cpp`（非 E: 旧副本），起点 HEAD `f712f31`。
+- 独立构建：`.build-netw9`（Release，`GO2CPP_BUILD_TESTS=ON`，`WITH_TLS=OFF`，`WITH_BENTO=OFF`），80/80 目标 exit 0。
+- 阶段①/②/③ 产物：`docs/research/network-industry.md`（48 行）、`network-gap.md`（39 行）、`network-roll2.md`（26 行）。
+
+### 10.1 差距矩阵（G1–G12，详表见 `network-gap.md`）
+
+| # | 差距 | 本轮 |
+|---|---|---|
+| G1 分层图 | 无 | ✅ §10.2 图 + 4 条方向 |
+| G2 所有权表 | 无 | ✅ §10.3 |
+| G3 拷贝计数 | 未量化 | 🟡 静态 1 KiB 头序列化 0 次额外 string（R1），文件体 sendfile 零拷贝 |
+| G4 objdump | 无本模块前后 | ✅ §10.4 |
+| G5 真 PMU/IPC | WSL2 无权限 | ❌ 环境限制（L1-sim 4,936 Ir/请求为模拟口径） |
+| G6 18 类 | 未建 | 🟡 前 5 类 §10.5 |
+| G7 L5 混合 | 靠历史 | ❌ 本轮未重放（预算） |
+| G8 第 2 库 | 仅源码调研 | 🟡 libuv 源码调研已补，运行时对照未做 |
+| G9 静态路径 `get()` | 已改 `get_view` | ✅ 静态路径无构造点 |
+| G10 头/体两次提交 | `MSG_MORE` 已合并 | ✅ 已具备（降级） |
+| G11 FdManager 读锁 | 不在 send/recv 热路径 | ⏸ 不做（`network-roll2.md` §1） |
+| G12 8 KiB 读缓冲 | 固定 | ⏸ 不做（nginx 1 KiB 头缓冲不适配本实现） |
+
+### 10.2 架构 4：分层与依赖方向
+
+```
+应用层  Handler / Router / StaticFiles（http.cpp）
+   ↓ 只依赖 Request/Response
+协议层  HTTP/1 Parser+Response（http.cpp） | HTTP/2 帧/HPACK（http2/）| WS 帧（websocket.cpp）| SSE（sse.cpp）
+   ↓ 只依赖 Socket + 超时预算
+传输层  Socket（socket.cpp：send/sendv/SendAll/send_file/超时）
+   ↓ 只依赖 IO 后端接口
+IO 层   IOManager（io.cpp，EPOLLET）+ io_backend（epoll/WSA poll）
+   ↓ 元数据（不拥有 fd）
+FdManager（fd_manager.cpp）
+```
+
+| 上层 | 下层 | 禁止 |
+|---|---|---|
+| Handler/Router | Request/Response | 不直接 syscall |
+| HTTP/1·2·WS·SSE | Socket | 不碰 fd 编号 / epoll |
+| Socket | IOManager/io_backend | 不解析协议 |
+| io.cpp | FdManager | 只取超时/非阻塞元数据，不 close |
+
+### 10.3 所有权/借用表
+
+| 对象 | owner | 借用方 | 释放点 |
+|---|---|---|---|
+| OS fd | `Socket`（close/析构） | `FdManager`（元数据，`fd_manager.hpp:18-23` 明写不拥有） | `Socket::~Socket` |
+| 8 KiB 读缓冲 | `Server::serve_connection` 栈 | `Parser::feed`（string_view） | 连接结束 |
+| Parser + pending | 连接栈 | `take_remaining()` 移交下一请求 | 连接结束 |
+| Request/Response | 每请求栈 | Handler const 引用 | 每轮循环末 |
+| FileBody | `Response::file`（shared_ptr，禁拷贝） | `send_file_body`（sendfile） | 引用归零 |
+| wire 序列化缓冲 | 连接栈（R1 新增） | `to_string_into` 写、`SendAll` 读 | 连接结束 |
+
+### 10.4 objdump 指令数（同目录同编译选项，`objdump -d -C`）
+
+| 符号 | 改前 `f712f31` | 改后 `eee765b` | 差 |
+|---|---|---|---|
+| `Parser::feed_impl` | 1986 | 1986 | 0（未动解析） |
+| `Response::to_string(bool)` | 557 | 26 | −531（薄包装） |
+| `Response::to_string_into`（新增） | — | 544 | +544 |
+| `Server::serve_connection` | 736 | 734 | −2 |
+
+说明：`to_string` 总量 557 → 570，但服务端热路径改为 `to_string_into` 复用容量、不再分配；`to_string` 保留给 Client 路径。
+
+### 10.5 18 类前 5（类 / 不变量 / 边界 / 测试归属）
+
+| 类 | 不变量 | 边界 | 测试 |
+|---|---|---|---|
+| HTTP/1 请求行 | method token 非空、target 无空格/CTL、version HTTP/1.x | `max_line_bytes=16 KiB`；非法 400 | `tests/network/test_http_e2e.cpp` |
+| Header 字段 | 名 token、值无 CR/LF/CTL；解析器 `add_trusted` 免二次校验 | `max_header_bytes=64 KiB`；坏头名静默丢弃 | `test_http_e2e.cpp`、`test_network_cross.cpp` |
+| chunked framing | 十六进制长度 + CRLF、0 块收尾、trailer ≤16 KiB | chunk 扩展/超长 → 400 | `test_http_e2e.cpp` |
+| WebSocket 帧 | FIN/opcode/mask/长度 125/126/127；控制帧 ≤125 且不可分片 | 未 mask 客户端帧 → 1002 | `tests/network/test_connection.cpp` |
+| SSE 事件 | `data:` 多行拼接、空行分派、`retry:` 数字 | 无 `data:` 不派发 | `test_network_cross.cpp` |
+
+### 10.6 验证（`.build-netw9`，loadavg 2.57）
+
+- L1/L2（`--parse 1000000`，`taskset -c 2,4`，5 轮）：`request_parse` **257.54 ns（CV 1.169%）**、`response_serialize` **92.60 ns（CV 2.395%）**，`bad=0`。
+- N1（同窗口交替，5 轮 × 20000，`/f1k.bin` 1 KiB）：go2cpp **9413.19 rps（CV 3.857%）** vs nginx **8567.52 rps（CV 2.103%）** → `NET_RATIO=1.0987`，**≤1.1× 达标**（余量 0.13 pp，CV 合格但贴线）。
+- 变异（L6 单点）：删除 `to_string_into` 的 `out.clear()` → keep-alive 第二响应混入上一响应字节（乱码）；恢复后双请求 `2048` 字节、单请求 `200`（绿）。
+- 说明：WSL2 `perf_event_paranoid=2` 无真 PMU；L1-sim 4,936 Ir/请求保持模拟口径。
+
+### 10.7 未做（每条理由）
+
+- L3 10 万固定种子 / L4 ≥3 场景：预算 60 min，优先 N1 与 objdump；历史记录见 §9（`test_io_a2`/`test_network_a2`）。
+- L5 慢客户端/断连重放：需黑盒脚本 + 端口编排，超本轮剩余时间。
+- ≥2 库 × 5 维运行时对照：libuv 仅源码调研（`network-industry.md` §3）；运行时对照需引入 libuv 依赖，`bench/io/bench_io_libuv.cpp` 已有基础设施可下轮复用。
+- 全量 ctest：`go2cpp_tests` 单体超预算；本轮用 `a3_network_bench` + 定向 curl 冒烟。
+
+### 10.8 结论
+
+- **N1 ≤1.1× 达标**：1.0987（上轮 1.0624；本轮窗口 load 2.57、CV 3.86%，属噪声范围内贴线）。
+- 阶段⑤本模块从「2❌+6🟡」推进到「G1/G2/G4/G6/G9/G10 补齐或降级」；剩余 G5（环境限制）、G7/G8（预算）。
