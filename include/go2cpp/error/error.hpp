@@ -908,22 +908,17 @@ class WrappedError final : public Error {
         };
         append(m_message);
         const Error* node = m_cause.get();
-        std::size_t depth = 0;
+        // 迭代展平整条 WrappedError 链：旧实现每 32 层递归调用一次
+        // Message()，10 万层会产生 3,125 层原生递归（C-03）；这里用单层
+        // 循环，栈深恒为 O(1)，输出与递归版本逐字节一致。
         while (node != nullptr) {
             const auto* wrapped = dynamic_cast<const WrappedError*>(node);
             if (wrapped == nullptr) {
+                append(node->Message());
                 break;
             }
             append(wrapped->m_message);
             node = wrapped->m_cause.get();
-            if (++depth >= kMaxErrorDepth) {
-                // 异常深的链只展平前 kMaxErrorDepth 层：再往下就退化为叶子
-                // 文本，避免一条日志吃掉不可控的时间与内存。
-                break;
-            }
-        }
-        if (node != nullptr) {
-            append(node->Message());
         }
         return result;
     }
@@ -1086,6 +1081,15 @@ inline std::vector<ErrorPtr> CollectDescendants(const Error& root) {
         if (!node->IsWrapping()) {
             continue;
         }
+        // 单链快路径：WrappedError 的 Unwrap() 只复制一个 shared_ptr，
+        // 不像 UnwrapAll() 那样每层分配一个 vector（深链 O(n) 次分配）。
+        if (const auto* wrapped = dynamic_cast<const WrappedError*>(node.get())) {
+            ErrorPtr cause = wrapped->Unwrap();
+            if (cause) {
+                pending.push_back(std::move(cause));
+            }
+            continue;
+        }
         const std::vector<ErrorPtr> children = node->UnwrapAll();
         for (auto it = children.rbegin(); it != children.rend(); ++it) {
             if (*it) {
@@ -1233,9 +1237,27 @@ std::shared_ptr<const T> FindFirstError(const ErrorPtr& root) noexcept {
         if (!root) {
             return {};
         }
+        // 快路径：根命中时零堆分配（As<WrappedError>/Has<JoinError> 的常见形态）。
+        if (const auto found = std::dynamic_pointer_cast<const Plain>(root)) {
+            return found;
+        }
+        if (!root->IsWrapping()) {
+            return {};
+        }
+        const std::vector<ErrorPtr> root_children = root->UnwrapAll();
+        if (root_children.empty()) {
+            return {};
+        }
         std::vector<ErrorPtr> pending;
-        pending.push_back(root);
+        pending.reserve(root_children.size());
+        for (auto it = root_children.rbegin(); it != root_children.rend(); ++it) {
+            if (*it) {
+                pending.push_back(*it);
+            }
+        }
         std::unordered_set<const Error*> visited;
+        visited.reserve(pending.size() * 2 + 1);
+        visited.insert(root.get());
         while (!pending.empty()) {
             ErrorPtr node = std::move(pending.back());
             pending.pop_back();
@@ -1281,9 +1303,27 @@ inline bool HasErrorCode(const ErrorPtr& error, ErrorCode code) noexcept {
         return false;
     }
     try {
+        // 快路径：起点命中时零堆分配。
+        if (error->Code() == code) {
+            return true;
+        }
+        if (!error->IsWrapping()) {
+            return false;
+        }
+        const std::vector<ErrorPtr> root_children = error->UnwrapAll();
+        if (root_children.empty()) {
+            return false;
+        }
         std::vector<ErrorPtr> pending;
-        pending.push_back(error);
+        pending.reserve(root_children.size());
+        for (auto it = root_children.rbegin(); it != root_children.rend(); ++it) {
+            if (*it) {
+                pending.push_back(*it);
+            }
+        }
         std::unordered_set<const Error*> visited;
+        visited.reserve(pending.size() * 2 + 1);
+        visited.insert(error.get());
         while (!pending.empty()) {
             ErrorPtr node = std::move(pending.back());
             pending.pop_back();
