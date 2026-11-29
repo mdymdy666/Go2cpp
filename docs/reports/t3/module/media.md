@@ -871,3 +871,97 @@ RTCP 的 `consumed != block_bytes` 变异不红（该断言被 `ParseRtcpPacket`
 - **P1 D-2 关闭确认**：`ad01b3c` 修复（`frame_->pts = next_pts_++` + drain）；本轮
   `TestContinuousRandomFrames` 同实例随机 10 帧 MJPEG/MPEG-4 全过（PSNR 33.97/39.42 dB），
   1e5 帧 + 4×1000 随机帧无 EPERM。
+
+## 10. 九阶段重滚（2026-11-29，HEAD `be426dc`）
+
+> 范围：本轮完成九阶段 ①调研 ②差距 ③滚动 ④开发 + ⑤部分；⑥⑦⑧⑨未做或未全做，逐条如实标注。
+> 环境：WSL2 / g++ 13.3 / OpenSSL 3.0.13；独立构建 `.build-med9`（`-DCMAKE_BUILD_TYPE=Release
+> -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_MEDIA=ON`，20 个 media 测试目标）；loadavg 1.58–3.24（12 vCPU）。
+
+### 10.1 ① 调研（❌→✅）
+
+新增 `docs/research/media-industry.md`（45 行）：WebRTC 6 项（jitter_buffer / jitter_estimator /
+pacing_controller / neteq / compound_packet / libsrtp）、FFmpeg 5 项（h264dec / h264_cabac /
+rtpdec_h264 / mjpegdec / vp8）、GStreamer 4 项（gstrtpjitterbuffer / gstrtpsession / gstrtpsrtp /
+gstrtpbin），每项给 `文件:函数` + 官方 URL + 抄/不抄。结论：jitter 的 naive 环对照不是同功能口径；
+SRTP 批量与 RTCP 单缓冲是两库共同结构。
+
+### 10.2 ② 差距矩阵与所有权（🟡→✅）
+
+新增 `docs/research/media-gap.md`（92 行）：分层图 + 依赖方向（只允许应用→pipeline→rtp/srtp→平台）、
+8 类对象的拥有者/借用方/有效窗口（`JitterPacketView` 借用内部槽位、SRTP 不持有包、密钥只读析构清零）、
+8 条热路径拷贝次数（`EncodeCompound` 为 2N 次、SRTP 为 1 次、RTP parse 0 次）、扩展点计数、15 项差距表。
+
+### 10.3 ③ 二次滚动（新增）
+
+`docs/research/media-roll2.md`（55 行）：R0 T2 基线、R1 本轮动作、R2 五项延后（传输抽象基类、
+D2 重放窗口接线、tc netem、X11 真窗口、解码侧 PSNR）、jitter 1.873× 口径裁定、验收条件。
+
+### 10.4 ④ 开发：SRTP 批量 Protect + D1 修复（1 项）
+
+- `SrtpSession::ProtectBatch`（`srtp.hpp:553`、`srtp.cpp:966`）：一次 AES-128 key schedule、
+  一次 `reserve`，N 包一次写出；**逐字节等于逐包 `Protect`**（16 包对拍）；任一包 seq 不符则整批
+  失败且 `out/out_sizes` 保持原值。
+- D1（`srtp.cpp:764`，P1）：`EstimateIndex` 在 `roc_==0` 且收到超前 >0x8000 的包时下溢为
+  `0xFFFFFFFF`（≈2^48），重放窗口永久失步；修为 `(roc_ == 0) ? 0U : roc_ - 1U`。
+- 测试：`media_test_srtp` **250 → 293 checks / 0**（新增 43：批量对拍、尺寸和、失败语义、D1 断言）。
+- 基准 `bench/media/bench_srtp_batch.cpp`（1200 B payload、16 包/批、taskset -c 2、5 轮）：
+  逐包 **742.55 ns/包（CV 0.271%）** vs 批量 **718.66 ns（CV 0.400%）** = **0.968×**；
+  批量净省约 24 ns/包，来自 key schedule 复用与输出缓冲复用（HMAC/AES 仍占主导）。
+
+### 10.5 ⑤ 三件套①（部分完成）
+
+**架构自检 6 项**：① 分层图有（gap §1）② 所有权表有（gap §2）③ 拷贝计数有（gap §3）
+④ 扩展点有数字（编解码 5 处 / 渲染 3 处 / 传输 3 处，无抽象基类）⑤ 无锁：jitter/transport 无锁、
+调用方驱动单线程，SRTP const 可并发 ⑥ 错误路径：批量失败不部分写出、`Unprotect` 先验 tag 再解密。
+
+**objdump（当前 HEAD，`.build-med9`，`objdump -d` 指令条数）**：`jitter_buffer.cpp.o` **2,870**、
+`srtp.cpp.o` **3,645**、`rtcp_packet.cpp.o` **8,443**。
+
+**L1（API 覆盖 + checks）**：`media_test_jitter_buffer` **17,476 / 0**、`media_test_srtp` **293 / 0**、
+`media_test_rtcp` **183,557 / 0**（本轮实测，HEAD `be426dc`）；T2 全量 764,287 / 0 保持。
+
+**L2（≥1e6）**：`a3_media_bench --bench jitter --rounds 5 --packets 8000000` =
+**40,000,000 包 / 5 轮**，go2cpp **20.50 ns/包（CV 3.679%）**、naive 环 **11.43 ns（CV 4.775%）**，
+比值 **1.793×**（历史 1.873×）。
+
+**L3（10 万 + 固定种子）**：**本轮未做**（时间预算）；现有 `test_jitter_buffer` 的
+`[frame-random]` 为 2000 帧无种子记录，不满足「10 万 + 固定种子」。
+
+**L4（≥3 场景）**：T2 `examples/media_e2e` 7 场景 + 本轮 bench 顺序流；未重跑 examples
+（历史链接失败：缺 `fec_controller`/`reorder_histogram`，本轮未修）。
+
+**L5（混合）**：`media_test_a2_mixed` 60 checks / 0（T2 证据，本轮未重跑）。
+
+**L6（变异）**：把 D1 修复改回 `v = roc_ - 1U;` → `test_srtp.cpp:1153` **1 failure / 293 checks**
+（红）；还原 → **293 / 0**（绿）。变异点与修复点同一行。
+
+**≥2 库×5 维**：OpenSSL（SRTP protect **0.745×**、protect+unprotect **0.706×**，本轮 5 轮
+CV 0.825%/1.030%，同窗口）与 FFmpeg（H.264 973.2 µs / CV 0.068%，T2）为两个独立工业库；
+jitter 的「第 2 库」尚未建立同功能参考实现，**不冒充库**。
+
+### 10.6 jitter 1.873× 判定（未解决，但口径已澄清）
+
+- 本轮 **1.793×**（20.50 vs 11.43 ns，CV 3.68%），仍 >1.1×。
+- 但对照是「512 槽 naive 环 + 顺序弹出」，**没有乱序重排、自适应目标延迟、迟到队列**；
+  1.79× 是「能力成本」，不能写成「比工业实现慢 1.79 倍」。
+- 绝对值 **20.5 ns/包 ≈ 48.8 Mpps**，对 1 KB 包即 ~390 Gbps 的单核处理能力，非瓶颈。
+- 结论：**不声称 ≤1.1× 达标**；要真正达标需补同功能参考实现（`media-roll2.md` R2 项），
+  本轮如实记为「未解决/口径已澄清」。
+
+### 10.7 未做与风险（如实）
+
+| 项 | 状态 | 理由 |
+|---|---|---|
+| ⑦ 18 类前 5 + 物理下限 | **未做** | 时间预算；需先定义 18 类口径并逐类取物理下限 |
+| ⑩ L3 10 万固定种子 | **未做** | 同上 |
+| ⑥ perf IPC / cachegrind | **未做** | WSL2 `perf_event_paranoid=2` 无 PMU；cachegrind 未跑 |
+| ⑪ L4 examples 重跑 | **未做** | `media_e2e` 链接缺 `fec_controller`/`reorder_histogram` |
+| ⑮ jitter 第 2 库 | **未做** | 需同功能参考实现，不能拿 naive 环冒充 |
+| RTCP 单缓冲 | **未改** | ④ 只做 1 项（SRTP 批量），RTCP 留在 gap §3 作为下一步 |
+| D2 重放窗口接入 transport | **未做** | P1 安全债，需 ROC+Window 接收器，超本轮范围 |
+
+**风险**：批量接口改变了 SRTP 发送路径的 API 面（新增而非替换，旧调用不受影响）；
+回滚 = revert `be426dc`（单 commit，测试与 bench 同 commit）；D1 修复改变 ROC 推断边界行为，
+但只影响「roc==0 + 超前包」这一非法初始状态，正常回绕路径不变（293 checks 覆盖）。
+
