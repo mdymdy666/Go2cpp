@@ -639,3 +639,103 @@ std::string owner = shards.Get("user:42");  // 空环返回 ""
 - 统一入口可用：公平口径 1k/10k/1M 达标（1.05/1.10/0.89），100k 1.51×（flat 后端）为已知下限；
 - 默认阈值 131 072；若业务以 100k 为主，应保持小表模式（flat）或等 8 B 槽特化，不要降低阈值到 64 Ki
   （会把 100k 推进 4.2× 的 robin 区间）。
+
+## Boost FCA 工业实现 A/B：是否替换自研 flat_map（2026-11-29，HEAD `2b91e4a`）
+
+> 决策背景：用户要求「不要自研了，看看工业实现」。Boost 1.83 的 `boost::unordered_flat_map`
+> 是 FCA（Fast Closed Addressing）工业实现（`/usr/include/boost/unordered/unordered_flat_map.hpp`
+> + `detail/fca.hpp` 849 行）。复跑：`bash bench/container/run_boost_ab.sh`（5 轮）；
+> 空间：`.build-boost-cnt/bench_boost_ab --space`。环境：WSL2，`g++ -std=c++17 -O2 -DNDEBUG`，
+> `taskset -c 2`，每档每口径 20 M 次查找，key/value 均为 `uint64_t`；
+> 5 轮起始 loadavg **0.57 / 0.57 / 0.61 / 0.64 / 0.67**（均 <1.5）。
+
+### FCA 布局（读码结论，`detail/fca.hpp`）
+
+- **buckets 连续数组**：每桶 8 B（`node_pointer next`），长度 `size_+1`；节点**单独分配**
+  （`node` = `pair<const K,V>` + `next`）。find = `position(hash) = hash & (size_-1)`
+  → 直接取 `buckets[pos].next` 链头（`fca.hpp:723`），**1 次桶数组访问**，无 ctrl 二次筛选；
+  负载 0.875 下链短。
+- **bucket_group 64 桶/组**：`{bucket_pointer buckets; size_t bitmask; next; prev;}` = 32 B；
+  `bitmask` 每 bit 标记对应桶非空（`fca.hpp:181-190`）；**非空 group 用双向链表串联**
+  （`fca.hpp:741-760`），空 group 整段跳过。
+- **迭代**：`ctz(bitmask & reset_first_bits(offset+1))` 找下一个非空桶，组内耗尽走 `next`
+  （`fca.hpp:279-292`）→ 迭代成本只与元素数相关，与空桶数无关。
+- 与自研 SwissTable 的本质差异：Boost 是**闭地址链**（桶 = 指针，节点内联 key+value），
+  自研是**开放寻址**（ctrl 字节 + 槽内联）。前者 find 1 次桶访问、后者 1 次 ctrl + 1 次槽访问
+  —— 这是 100k 公平口径 4.11 → 2.33 ns 的布局级解释。
+
+### 四档结果（5 轮中位；CV 为 5 轮 stdev/mean）
+
+**顺序口径 `find`**（查找序 = 插入序，std 节点按插入序分配 → 预取红利）：
+
+| n | boost ns (CV) | flat ns (CV) | std ns (CV) | boost/std | flat/std | boost/flat |
+|---|---|---|---|---|---|---|
+| 1 000 | 1.389（8.9%） | 1.453（6.9%） | 1.395（6.9%） | 1.00 | 1.04 | 0.96 |
+| 10 000 | 1.412（7.4%） | 1.531（6.9%） | 1.368（6.3%） | 1.03 | 1.12 | 0.92 |
+| 100 000 | 2.160（4.9%） | 4.145（5.3%） | 1.673（6.6%） | 1.29 | 2.48 | 0.52 |
+| 1 000 000 | 12.750（10.2%） | 16.329（10.3%） | 4.932（43.3%） | 2.59 | 3.31 | 0.78 |
+
+**公平口径 `findshuf`**（查找序与插入/分配序无关，消除顺序预取红利）：
+
+| n | boost ns (CV) | flat ns (CV) | std ns (CV) | boost/std | flat/std | boost/flat |
+|---|---|---|---|---|---|---|
+| 1 000 | 1.407（9.5%） | 1.565（7.0%） | 1.418（7.1%） | 0.99 | 1.10 | 0.90 |
+| 10 000 | 1.444（6.6%） | 1.616（6.8%） | 1.560（6.0%） | 0.93 | 1.04 | 0.89 |
+| 100 000 | 2.329（4.6%） | 4.107（5.4%） | 2.690（5.2%） | **0.87** | 1.53 | **0.57** |
+| 1 000 000 | 12.998（9.3%） | 14.878（12.6%） | 19.058（11.8%） | **0.68** | 0.78 | **0.87** |
+
+**未命中 `miss`**：
+
+| n | boost ns (CV) | flat ns (CV) | std ns (CV) | boost/std | flat/std | boost/flat |
+|---|---|---|---|---|---|---|
+| 1 000 | 1.034（7.7%） | 1.390（6.9%） | 2.843（6.9%） | 0.36 | 0.49 | 0.74 |
+| 10 000 | 1.003（6.4%） | 1.603（6.0%） | 2.880（6.2%） | 0.35 | 0.56 | 0.63 |
+| 100 000 | 1.528（5.8%） | 10.639（5.5%） | 4.121（5.4%） | 0.37 | 2.58 | 0.14 |
+| 1 000 000 | 2.077（17.8%） | 4.667（23.1%） | 24.520（12.4%） | 0.08 | 0.19 | 0.45 |
+
+### 空间（`--space`，每容器 fork 独立子进程，RSS 增量；`sizeof` 为容器对象）
+
+| n | boost RSS / sizeof | flat RSS / sizeof | std RSS / sizeof |
+|---|---|---|---|
+| 1 000 | 256 KB / 48 B | 768 KB / 56 B | 384 KB / 56 B |
+| 10 000 | 512 KB / 48 B | 896 KB / 56 B | 640 KB / 56 B |
+| 100 000 | 2.30 MB / 48 B | 2.82 MB / 56 B | 4.22 MB / 56 B |
+| 1 000 000 | **33.0 MB** / 48 B | 35.5 MB / 56 B | 39.7 MB / 56 B |
+
+- 1k/10k 的 RSS 受 allocator arena 粒度影响（1k 表不可能 768 KB），**以 100k/1M 为准**；
+- 1M 每元素：Boost ≈ 33 B（node 24 B + 桶 9.1 B），自研 flat ≈ 35.5 B（2 的幂槽位 2 M × 16 B
+  + ctrl），std ≈ 40 B（node 32 B + 桶 8 B）。**Boost 空间不劣于自研，且更省**。
+
+### 判定
+
+1. **公平口径 100k/1M：boost/std = 0.87× / 0.68× ≤ 1.1× → 满足「直接采用工业实现」判据**；
+   boost/flat = 0.57× / 0.87×（快 **1.75× / 1.15×**）。1k/10k 也 ≤1.0×（0.99/0.93），
+   Boost 四档全面不慢于自研 flat。
+2. **顺序口径 100k/1M = 1.29× / 2.59×，不满足 1.1×**，但这不是 Boost 慢：std 1M 顺序 4.93 ns
+   vs 公平 19.06 ns（**3.9× 顺序预取红利**，节点按插入序分配且查找序 = 分配序）；Boost 两口径
+   只差 1.05 ns（1.02×），自研 flat 的顺序 2.13×/2.56× 是同一 artifact。**顺序口径不能作为
+   「工业界 FCA 也输」的证据**。
+3. 结论：**采用 Boost 作为后端**（`fca_map`），删除「自研大表路径」的决策成立；落地形式为
+   `boost_backend.hpp` 薄封装（唯一切换点），小表同样更快（1k/10k 0.90×/0.89×，差异在 CV 附近）。
+
+### 薄封装与变异
+
+- `include/go2cpp/container/boost_backend.hpp`：`fca_map<K,V,Hash,Eq>` = `boost_flat_map` =
+  `boost::unordered_flat_map`；注释含 FCA 布局、接口差异（`pair<const K,V>`、默认 `boost::hash`）、
+  本 A/B 数据摘要。
+- `tests/container/boost_backend_selftest.cpp`：3 条 `static_assert` 锁死「必须指向 Boost FCA」+
+  **checks=36 856 failures=0**（空表/插入/重复/operator[]/迭代/erase/clear/reserve/100k 模型对照）。
+- 变异（只改薄封装，不动 Boost 容器本身）：
+  - `fca_map` → `std::unordered_map`：编译**红**（`static_assert` ×2 失败）；
+  - `fca_map` → `std::map`：编译**红**（`static_assert` ×2 + 无 `reserve`）；
+  - 还原 → **checks=36 856 failures=0**（绿）。
+- 复跑：`bash tests/container/run_boost_backend_selftest.sh`。
+
+### 未做 / 风险
+
+- **未删除自研 `flat_map` 的大表路径**：`include/go2cpp/container/flat_map.hpp` 不在本任务文件
+  所有权内，且 30 分钟内刚被并行 agent 改动（`f725a04` 的 `adaptive_map` 依赖它），删除会与
+  `unified_map.hpp` 的 `small_map` 及 `flat_map_selftest` 冲突。迁移路径已就绪：调用点把
+  `flat_map` 换 `fca_map` 即可；删除动作待 `flat_map.hpp` 所有权释放后单独提交。
+- **风险**：Boost 是系统头（1.83），未 vendor；无 Boost 的环境需回退 `flat_map.hpp`
+  （`boost_backend.hpp` 是唯一切换点）。
