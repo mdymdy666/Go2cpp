@@ -31,20 +31,21 @@
  *   `value_type&`（`pair<const K, V>&`），`operator->` 返回 `value_type*`；
  * - **遍历顺序无序**：由哈希与桶布局决定，与插入顺序无关（与 `std::unordered_map` 相同的
  *   「无序」承诺，但具体顺序不同，不可依赖）；
- * - **失效规则（与 std 的差异，重点）**：
+ * - **失效规则（与 std 的差异，重点；以 Boost 1.83 实现 + ASan 实测为准）**：
  *
- *   | 操作 | Boost FCA（本封装） | `std::unordered_map` |
+ *   | 操作 | Boost FOA（本封装） | `std::unordered_map` |
  *   |---|---|---|
- *   | `insert` / `try_emplace` / `operator[]`（不触发 rehash） | **不失效**任何迭代器 | 不失效 |
- *   | `insert` / `try_emplace`（触发 rehash） | **不失效**任何迭代器（节点独立分配） | **全部失效** |
- *   | `erase(key)` / `erase(it)` | 只失效被删元素的迭代器，**其余迭代器保持有效** | 只失效被删元素 |
- *   | `rehash(n)` / `reserve(n)` | **不失效**迭代器，元素的引用/指针保持有效 | **全部失效** |
+ *   | `insert` / `try_emplace` / `operator[]`（不触发 rehash） | 不失效任何迭代器/引用 | 不失效 |
+ *   | `insert` / `try_emplace`（触发 rehash） | **迭代器与引用全部失效** | 迭代器失效，**引用/指针仍有效** |
+ *   | `erase(key)` / `erase(it)` | 只失效被删元素（`recover_slot` 不搬移），**返回后继迭代器** | 只失效被删元素 |
+ *   | `rehash(n)` / `reserve(n)` | **迭代器与引用全部失效**（elements 数组整体重分配） | 迭代器失效，**引用/指针仍有效** |
  *   | `clear()` | 失效全部 | 失效全部 |
  *   | `swap` | 迭代器跟随元素（与原容器绑定），不失效 | 不失效 |
  *
- *   **结论：Boost FCA 的迭代器稳定性严格强于 `std::unordered_map`**（insert/rehash 不失效），
- *   因此按 std 语义写的调用方代码在迁移后不会变坏；反向依赖「rehash 后迭代器失效」的代码
- *   在本封装下也不会得到失效（更安全，但不能依赖它来检测 rehash）。
+ *   **结论：FOA 在「rehash 后引用稳定性」上弱于 `std::unordered_map`**（std 是 node-based，
+ *   rehash 只换桶、不动节点；FOA 的 `elements` 是连续数组，rehash 会搬移元素并释放旧数组，
+ *   ASan 实测旧引用 heap-use-after-free）。依赖「rehash 后引用稳定」的 std 代码迁移到本封装
+ *   会 UB——**必须提前 `reserve(n)`**，或在可能 rehash 的操作后重新取引用。
  * - `erase(it)` 返回**后继迭代器**（Boost 的 `erase(const_iterator) -> iterator`），
  *   可直接 `it = map.erase(it)` 遍历删除；`erase(end())` 是未定义行为（本封装显式返回 `end()`）。
  * - 编译期锚点（selftest 锁定）：`iterator` / `const_iterator` 与 Boost 类型**同一类型**

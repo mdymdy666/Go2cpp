@@ -958,3 +958,79 @@ CV（unified/std/flat/fca）：1k 2.9/3.7/2.7/2.6%、10k 2.6/1.2/0.5/0.1%、100k
   必须给 `find/end` 加该属性（双后端时代实测不加时 1M 23.3 ns vs 14.8 ns）；
 - Boost 是系统头（1.83）未 vendor，无 Boost 环境需回退（`boost_backend.hpp` 唯一切换点）；
 - 只测 `uint64_t → uint64_t` 与 `int → int`；字符串 key 只做功能自测，未做四档 A/B。
+
+
+## 五维对标 std（2026-11-30，`55aa26e` + 本 commit）
+
+> 口径：WSL2 / AMD Ryzen 9 8945HX、g++ 13.3、`-std=c++17 -O2 -DNDEBUG`、`taskset -c 2`；5 轮，
+> 每轮前 `cat /proc/loadavg`（**1.06 / 1.06 / 1.06 / 1.06 / 1.06**，均 <1.5；宿主有 beam.smp
+> 常驻，部分档 CV>10% 已如实标注）；键型 `int → int`，四档 1k/10k/100k/1M。
+> 复跑：`bash bench/container/run_5dim.sh`（日志 `.build-5dim/5dim.log`，汇总 `bench/container/summarize_5dim.py`）。
+> 每格 = 5 轮中位比值 **UnifiedMap ÷ std**（括号 = 两容器 5 轮 CV）；**>1.1× 标红并归因**。
+
+| 维度 | 1k | 10k | 100k | 1M |
+|---|---|---|---|---|
+| find 命中（findshuf） | 1.03× (5.1/4.6%) | 0.98× (3.8/4.1%) | 0.69× (5.0/4.8%) | 0.32× (16.0/1.7%) |
+| find 未命中 | 0.38× (5.8/5.3%) | 0.38× (3.0/4.2%) | 0.29× (5.2/6.4%) | 0.09× (5.1/6.9%) |
+| insert（reserve） | 0.36× (7.0/3.5%) | 0.85× (18.8/69.6%) | 0.90× (2.9/5.1%) | 1.09× (9.3/34.3%) |
+| insert（不 reserve，含扩容） | 0.78× (7.2/4.7%) | **1.27× ❌** (9.4/5.3%) | 0.47× (3.7/9.6%) | 0.34× (9.4/23.5%) |
+| erase(key) | 0.22× (9.6/17.3%) | 0.16× (10.0/10.1%) | 0.12× (9.8/30.9%) | 0.07× (20.2/2.9%) |
+| erase(iterator) | 0.22× (6.1/18.4%) | 0.17× (3.2/3.5%) | 0.12× (6.5/4.2%) | 0.12× (10.3/15.7%) |
+| iterate（ns/元素） | **1.16× ❌** (5.9/3.2%) | 1.00× (3.4/4.0%) | 0.84× (4.9/4.3%) | 1.08× (4.1/2.0%) |
+| 空间（RSS B/元素） | 1.00× | 0.67× | 0.33× | 0.45× |
+
+绝对中位（ns/op）：find 命中 1.418/1.513/1.863/5.477 vs std 1.383/1.548/2.685/16.888；
+find 未命中 1.002/1.070/1.194/1.882 vs 2.652/2.852/4.071/21.787；erase(it) 1.387/1.095/0.922/1.134
+vs 6.429/6.571/7.555/9.751；iterate 0.944/0.853/0.721/1.065 vs 0.812/0.853/0.855/0.989 ns/元素。
+空间：RSS 1k 256/256 KB（页粒度不可分辨，按 heap 统计 **17 vs 40 B/元素**）、10k 512/768 KB、
+100k 1408/4224 KB、1M 17664/39680 KB（18 vs 40 B/元素）。
+
+**两个 >1.1× 的归因（如实标红）**：
+
+1. **10k insert 不 reserve 1.27×**（21.4 vs 16.9 ns/次）：FOA 扩容要把全部元素**搬移**到新
+   `elements` buffer 并重建 groups（10k 档 3–4 次 rehash），std 节点式 rehash 只重链接节点；
+   1k 档扩容次数少（0.78×），100k/1M 档搬移的带宽优势显现（0.47×/0.34×）。
+2. **1k iterate 1.16×**（0.944 vs 0.812 ns/元素）：FOA 迭代按 group 控制字（15 槽/组）扫描空槽
+   再前进，1k 表仅 ~2 个 group，固定扫描开销占比高；std 节点链在 1k 时全在 L1/L2 且 `next`
+   顺序访问。10k 持平、100k 0.84×、1M 1.08×（大表连续存储的预取优势抵消扫描开销）。
+
+其余维度全部 ≤1.1×：find 命中 1k/10k 与 std 持平、100k/1M 0.69/0.32；find 未命中 0.38–0.09；
+erase 全档 0.07–0.22（FOA 的 `recover_slot` 无指针链维护）。**find 1M 0.32× 高于历史 0.63×**：
+同窗口重跑 `bench_unified` 得 1M findshuf 7.99 vs 18.06 ns（0.44×），历史 0.63× 是 11 月底窗口
+（当时 unified 13.3 ns），本轮数据与同窗口对照一致，非口径变化。
+
+## 迭代器语义（2026-11-30，`55aa26e` + 本 commit）
+
+> 结论以 **Boost 1.83 实现**（`/usr/include/boost/unordered/detail/foa/core.hpp`）+ ASan 实测为准。
+> 55aa26e 的 `unified_map.hpp` / `boost_backend.hpp` 注释把实现当成旧 `detail/fca.hpp`（每桶链表 +
+> 独立节点），**本轮已按实测修正注释**（仅注释，行为未变）。
+
+- `iterator` / `const_iterator` **直接是** `fca_map` 的迭代器（零包装、无 bool 分支）；`begin/end/
+  cbegin/cend`、前置/后置 `++`、`operator*` 返回 `pair<const K,V>&`、`operator->` 返回 `pair<const K,V>*`；
+  遍历顺序无序（由 group 布局与哈希决定，不可依赖）；`erase(it)` 返回后继
+  （`table_erase_return_type` 在转 iterator 时执行 `it.increment()`，即使 `*it` 已删）。
+- 失效规则（逐条对比）：
+
+| 操作 | `std::unordered_map` | UnifiedMap（FOA） |
+|---|---|---|
+| `insert` 不触发 rehash | 引用/迭代器均有效 | 引用/迭代器均有效 |
+| `insert` 触发 rehash | **引用/指针有效**，迭代器失效 | **引用/迭代器全部失效** |
+| `rehash()` / `reserve()` | **引用/指针有效**，迭代器失效 | **引用/迭代器全部失效** |
+| `erase(it)` | 只失效被删元素，返回后继 | 同（`recover_slot` 不搬移其他元素） |
+| `erase(key)` | 只失效被删元素 | 同 |
+| `reserve` 后 | — | **引用稳定**（必须提前 reserve） |
+
+- **这是 FOA 相对 std 的已知弱点**：std 是 node-based，rehash 只换桶、不动节点；FOA 的 `elements`
+  是连续数组，rehash 搬移元素并释放旧 buffer。ASan 实测（`-O0 -g -fsanitize=address`）：
+  插入 10 万元素触发 rehash 后读旧 `&it->second` → **heap-use-after-free**（freed by
+  `table_arrays::delete_` ← `unchecked_rehash`）。性能四档 find 0.95/0.96/0.86/0.63（复测
+  1.03/0.98/0.69/0.32）正是以 FOA 布局换来的。
+- selftest：`tests/container/unified_map_selftest.cpp::TestIteratorSemantics`（新增 25 checks）；
+  **只断言可断言部分**：不触发 rehash 的 insert 后迭代器/引用有效、`erase(it)` 返回后继且不
+  影响其他元素、`erase(key)` 后其他迭代器有效、`reserve` 后引用稳定、空表 `begin==end`、
+  `std::distance`、range-for、const 遍历、前置/后置 `++`、`operator*` 类型锚点；**解引用失效
+  迭代器是 UB，测试里不做**。
+- 变异：`erase(iterator)` 的返回从后继改成 `end()` → selftest **4 failures 红**
+  （`it erase(it) returns successor`、`it erase(it) removes exactly one`、
+  `it erase(it) loop erases all`、`erase all via iterator`）→ 还原 **181,627 checks / 0**（Release
+  与 ASan+UBSan 两档均 0 failures、sanitizer 干净），文件 sha256 与变异前一致。

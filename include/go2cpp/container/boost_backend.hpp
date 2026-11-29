@@ -10,18 +10,20 @@
  * 的决策，四档 A/B 了 Boost 的 FCA 实现；本文件是**唯一后端切换点**：业务/测试
  * 只 include 本头文件并用 `fca_map`，将来换实现只改这里的 `using` 一行。
  *
- * ## FCA 布局要点（Boost 1.83，`/usr/include/boost/unordered/detail/fca.hpp`）
+ * ## FOA 布局要点（Boost 1.83，`/usr/include/boost/unordered/detail/foa/core.hpp`）
  *
- * - **buckets 连续数组**：每桶 8 B（`node_pointer next`），长度 `size_+1`；节点单独
- *   分配（`node` 含 `pair<const K,V>` + `next`），所以 find 是「1 次桶数组访问 +
- *   链遍历」，不是开放寻址的探测；
- * - **bucket_group**：每 64 桶一组，`{bucket_pointer buckets; size_t bitmask; next; prev;}`
- *   = 32 B；`bitmask` 每 bit 标记对应桶非空（`fca.hpp:181-187`），非空 group 用
- *   双向链表串联；
- * - **迭代**：`ctz(bitmask & reset_first_bits(offset+1))` 直接跳下一个非空桶
- *   （`fca.hpp:279-292`），空 group 整段跳过 —— 迭代成本只与元素数相关；
- * - **find**：`position(hash) = hash & (size_-1)`（`fca.hpp:723`），命中即
- *   `buckets[pos].next` 链头，无需 ctrl 字节二次筛选。
+ * Boost 1.83 的 `unordered_flat_map` 是 **FOA（Fast Open Addressing）**，不是旧
+ * `detail/fca.hpp` 的「每桶链表 + 独立节点」实现：
+ *
+ * - **elements 连续数组**：所有 `pair<const K,V>` 直接存在一块连续 buffer 里（没有
+ *   `next` 指针、不是独立节点）；rehash 会把元素搬移到新 buffer 并释放旧 buffer；
+ * - **groups 控制字**：每 15 个槽一组（`group15`，SIMD 控制字 + 哨兵），groups 与
+ *   elements 在**同一块分配**（`table_arrays::new_`）；find 在 group 内做 SIMD
+ *   `match(hash)`，命中后取 `elements[pos*N + i]`；
+ * - **迭代**：`table_iterator` 指向 elements 数组内的元素，`++` 顺序前进并借助 group
+ *   控制字跳过空槽；
+ * - **删除**：`destroy_element + recover_slot`，**不搬移其他元素**（其他迭代器/引用
+ *   保持有效）；`rehash` 则整体搬移（**迭代器与引用全部失效**）。
  *
  * ## 与自研 `flat_map` 的接口差异（迁移必读）
  *
@@ -47,7 +49,8 @@
  * - Boost 头文件必须存在（`/usr/include/boost/unordered/unordered_flat_map.hpp`，1.81+）；
  *   本项目**不 vendor** Boost，若目标环境没有 Boost 需回退到 `flat_map.hpp`；
  * - `fca_map` 的迭代顺序由哈希与桶布局决定，**不保证**与插入顺序一致（与 Boost 一致）；
- * - 删除 `fca_map` 元素的迭代器失效，其余元素迭代器在 Boost FCA 下**不失效**（链式语义）。
+ * - 删除只失效被删元素（不搬移）；`rehash`/`reserve` 使**全部迭代器与引用失效**
+ *   （FOA 连续数组搬移，弱于 `std::unordered_map` 的「rehash 后引用有效」）。
  */
 #pragma once
 

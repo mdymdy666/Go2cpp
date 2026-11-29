@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <random>
 #include <string>
 #include <type_traits>
@@ -45,7 +46,7 @@ using U64Map = go2cpp::container::UnifiedMap<std::uint64_t, std::uint64_t>;
 
 // —— 变异锚点 1：单后端必须是 Boost FCA（改回 flat_map/robin/std 即编译失败）。
 static_assert(
-    std::is_same_v<IntMap,
+    std::is_same_v<IntMap::map_type,
                    boost::unordered_flat_map<int, int, std::hash<int>,
                                              std::equal_to<int>>>,
     "UnifiedMap must alias boost::unordered_flat_map (Boost FCA)");
@@ -76,7 +77,7 @@ void TestBasics() {
     Check(m.size() == 1000, "size 1000");
     Check(m.load_factor() > 0.0F, "load factor");
     Check(m.max_load_factor() > 0.0F, "max load factor");
-    Check(m.bucket_count() >= 1000, "bucket count");
+    Check(m.capacity() >= 1000, "bucket count");
 
     auto dup = m.insert({5, 999});
     Check(!dup.second && dup.first->second == 10, "duplicate keeps old");
@@ -131,7 +132,7 @@ void TestBasics() {
     // reserve / rehash / clear。
     IntMap r;
     r.reserve(100000);
-    Check(r.bucket_count() >= 100000, "reserve bucket_count");
+    Check(r.capacity() >= 100000, "reserve bucket_count");
     for (int i = 0; i < 100000; ++i) r.insert({i, i});
     Check(r.size() == 100000, "reserve insert size");
     Check(r.load_factor() <= r.max_load_factor(), "load within max");
@@ -149,7 +150,7 @@ void TestLargeMode100k() {
     }
     Check(m.size() == 100000, "100k size");
     Check(m.load_factor() <= m.max_load_factor(), "100k load factor");
-    Check(m.bucket_count() >= m.size(), "100k bucket count");
+    Check(m.capacity() >= m.size(), "100k bucket count");
 
     std::uint64_t sum = 0;
     std::size_t count = 0;
@@ -201,6 +202,166 @@ void TestConstView() {
     auto wit = m.find(2);
     wit->second = 21;
     Check(m.find(2)->second == 21, "writable value");
+}
+
+// 迭代器语义（任务「迭代器语义验证」）：类型锚点 + begin/end/cbegin/cend +
+// 前置/后置 ++ + operator* 的 pair<const K,V>& + 失效规则。
+//
+// 失效规则以 Boost 1.83 **实现**为准（ASan 实测，详见 container.md「迭代器语义」）：
+//   - insert **不触发 rehash**：迭代器/引用均有效（本用例断言）；
+//   - insert 触发 rehash / `rehash()` / `reserve()`：**迭代器与引用全部失效**
+//     （FOA elements 连续数组，rehash 搬移元素并释放旧数组；解引用是 UB，
+//      故本用例只在 reserve 足够大的安全路径上断言有效，不做失效后仍可读的断言）；
+//   - `erase(it)` / `erase(key)`：实现为 `destroy_element + recover_slot`，不搬移
+//     其他元素 → 只失效被删元素，其余迭代器/引用有效（本用例断言）；
+//   - `clear()`：全部失效。
+//
+// 与 `std::unordered_map` 的差异（逐条）：
+//   | 操作 | Boost FOA（本封装） | std::unordered_map |
+//   |---|---|---|
+//   | insert 不触发 rehash | 不失效 | 不失效 |
+//   | insert 触发 rehash | **迭代器 + 引用都失效** | 迭代器失效，**引用/指针有效** |
+//   | rehash()/reserve() | **迭代器 + 引用都失效** | 迭代器失效，**引用/指针有效** |
+//   | erase(it)/erase(key) | 只失效被删元素（返回后继） | 只失效被删元素（返回后继） |
+//   故 FOA 在「rehash 后引用稳定性」上**弱于 std**：依赖该保证的 std 代码迁移到
+//   本封装会 UB，必须提前 `reserve(n)` 或 rehash 后重新取引用。
+void TestIteratorSemantics() {
+    // ---- 编译期锚点：迭代器直接是 Boost 类型；*it 是 pair<const K,V>&；++ 返回引用 ----
+    static_assert(std::is_same_v<IntMap::iterator, IntMap::map_type::iterator>,
+                  "iterator must be the Boost iterator");
+    static_assert(std::is_same_v<IntMap::const_iterator,
+                                 IntMap::map_type::const_iterator>,
+                  "const_iterator must be the Boost const_iterator");
+    static_assert(
+        std::is_same_v<decltype(*std::declval<IntMap::iterator>()),
+                       std::pair<const int, int>&>,
+        "operator* must return pair<const K,V>&");
+    static_assert(
+        std::is_same_v<decltype(*std::declval<IntMap::const_iterator>()),
+                       const std::pair<const int, int>&>,
+        "const operator* must return const pair<const K,V>&");
+    static_assert(
+        std::is_same_v<decltype(++std::declval<IntMap::iterator&>()),
+                       IntMap::iterator&>,
+        "pre-increment must return iterator&");
+    static_assert(
+        std::is_same_v<decltype(std::declval<IntMap::iterator&>()++),
+                       IntMap::iterator>,
+        "post-increment must return iterator");
+    static_assert(
+        std::is_same_v<decltype(++std::declval<IntMap::const_iterator&>()),
+                       IntMap::const_iterator&>,
+        "const pre-increment must return const_iterator&");
+    static_assert(
+        std::is_same_v<decltype(std::declval<IntMap::const_iterator&>()++),
+                       IntMap::const_iterator>,
+        "const post-increment must return const_iterator");
+
+    // ---- 空表：begin==end / cbegin==cend / distance 0 ----
+    IntMap empty_map;
+    Check(empty_map.begin() == empty_map.end(), "it empty begin==end");
+    Check(empty_map.cbegin() == empty_map.cend(), "it empty cbegin==cend");
+    const IntMap& cempty = empty_map;
+    Check(cempty.begin() == cempty.end(), "it empty const begin==end");
+    Check(std::distance(empty_map.begin(), empty_map.end()) == 0,
+          "it empty distance 0");
+
+    // ---- 遍历累加：手写循环 / range-for / const 遍历 / distance ----
+    IntMap m;
+    for (int i = 0; i < 100; ++i) m.insert({i, i * 10});
+    Check(std::distance(m.begin(), m.end()) == 100, "it distance 100");
+    Check(std::distance(m.cbegin(), m.cend()) == 100, "it cbegin distance 100");
+    long long sum = 0;
+    for (auto it = m.begin(); it != m.end(); ++it) sum += it->second;
+    Check(sum == 49500, "it manual loop sum");
+    long long range_sum = 0;
+    for (const auto& kv : m) range_sum += kv.second;
+    Check(range_sum == sum, "it range-for sum");
+    const IntMap& cm = m;
+    long long const_sum = 0;
+    for (auto it = cm.cbegin(); it != cm.cend(); ++it) const_sum += it->second;
+    Check(const_sum == sum, "it const loop sum");
+
+    // ---- 前置/后置 ++ 与 operator* 的引用稳定 ----
+    auto first = m.begin();
+    auto second = first;
+    ++second;
+    Check(first != second, "it pre++ advances");
+    auto old = first++;
+    Check(old == m.begin() && first == second, "it post++ returns old value");
+    Check(&old->second == &m.begin()->second, "it operator* stable pair ref");
+    Check(&(*first).second == &first->second, "it operator-> matches operator*");
+
+    // ---- erase(it)：返回后继、只失效被删元素、其余迭代器/引用有效 ----
+    {
+        IntMap h;
+        for (int i = 0; i < 50; ++i) h.insert({i, i});
+        auto pos = h.find(10);
+        Check(pos != h.end(), "it erase(it) find");
+        auto expect_next = pos;
+        ++expect_next;
+        auto survivor = h.find(40);
+        int* survivor_ref = &survivor->second;
+        auto next = h.erase(pos);
+        Check(next == expect_next, "it erase(it) returns successor");
+        Check(h.size() == 49 && h.find(10) == h.end(),
+              "it erase(it) removes exactly one");
+        Check(survivor->first == 40 && *survivor_ref == 40,
+              "it erase(it) keeps other iterator/ref");
+        Check(h.CheckInvariants(), "it erase(it) invariants");
+    }
+
+    // ---- erase(key)：其他迭代器有效；std 对照（两者都只失效被删元素）----
+    {
+        IntMap h;
+        std::unordered_map<int, int> s;
+        for (int i = 0; i < 50; ++i) {
+            h.insert({i, i});
+            s.insert({i, i});
+        }
+        auto h_keep = h.find(20);
+        auto s_keep = s.find(20);
+        Check(h.erase(10) == 1 && s.erase(10) == 1, "it erase(key) both hit");
+        Check(h_keep->second == 20 && s_keep->second == 20,
+              "it erase(key) keeps other iterators");
+    }
+
+    // ---- insert 不触发 rehash：迭代器/引用不失效（reserve 足够大）----
+    {
+        IntMap h;
+        h.reserve(100000);
+        for (int i = 0; i < 100; ++i) h.insert({i, i});
+        auto it = h.find(7);
+        int* ref = &it->second;
+        for (int i = 1000; i < 50000; ++i) h.insert({i, i});
+        Check(it->first == 7 && it->second == 7,
+              "it insert w/o rehash keeps iterator");
+        Check(ref == &h.find(7)->second, "it insert w/o rehash keeps ref");
+        Check(h.CheckInvariants(), "it insert w/o rehash invariants");
+    }
+
+    // ---- std 对照：rehash 后引用/指针仍有效（node-based 的保证；FOA 无此保证）----
+    {
+        std::unordered_map<int, int> s;
+        s.reserve(1000);
+        for (int i = 0; i < 100; ++i) s.insert({i, i});
+        auto it = s.find(7);
+        int* ref = &it->second;
+        s.rehash(100000);
+        Check(*ref == 7, "std rehash keeps ref (FOA does not)");
+    }
+
+    // ---- erase(it) 循环删全表：返回值必须推进，否则提前退出（变异靶）----
+    {
+        IntMap h;
+        for (int i = 0; i < 1000; ++i) h.insert({i, i});
+        std::size_t n = 0;
+        for (auto it = h.begin(); it != h.end();) {
+            it = h.erase(it);
+            ++n;
+        }
+        Check(n == 1000 && h.empty(), "it erase(it) loop erases all");
+    }
 }
 
 void TestString() {
@@ -281,6 +442,7 @@ int main() {
     TestBasics();
     TestLargeMode100k();
     TestConstView();
+    TestIteratorSemantics();
     TestString();
     TestRandomAgainstStd();
     std::printf("[unified] checks=%d failures=%d\n", g_checks, g_fail);
