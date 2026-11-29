@@ -1,8 +1,15 @@
 // find 分档 A/B：Robin Hood（同槽 key+value，1 次访存）vs SwissTable flat_map
 // （ctrl+slot 分离，2 次访存）vs std::unordered_map（链式，1 次节点访存）。
-// 四档 1k/10k/100k/1M；每档固定 20M 次 find + 20M 次 miss，keys 洗牌 seed 固定。
+// 四档 1k/10k/100k/1M；每档固定 20M 次 find + 20M 次 miss + 20M 次乱序 find。
+//
+// 两种查找顺序口径（关键）：
+// - `find`：使用与插入顺序相同的 keys 数组。std::unordered_map 的节点按插入顺序分配，
+//   因此该口径下节点访问是**顺序流**（硬件预取命中），std 被系统性优待；
+// - `findshuf`：使用另一套固定洗牌排列，查找顺序与插入/分配顺序无关，节点访问变成
+//   真随机。该口径消除「分配序 = 访问序」的预取红利，是公平对比。
+//
 // 可复跑：bash bench/container/run_robin_hood.sh
-// 输出：每轮 ROUND/loadavg + `RESULT <tag>_<n>_<find|miss> <ns>` + PROBE 分布行。
+// 输出：每轮 ROUND/loadavg + `RESULT <tag>_<n>_<find|miss|findshuf> <ns>` + PROBE 分布行。
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -38,6 +45,16 @@ const std::vector<int>& KeysFor(int n) {
     return keys;
 }
 
+// 与 KeysFor 不同的排列：消除「查找顺序 = 插入顺序」的顺序预取红利。
+const std::vector<int>& ShufKeysFor(int n) {
+    static std::vector<int> keys;
+    keys.resize(static_cast<std::size_t>(n));
+    std::iota(keys.begin(), keys.end(), 0);
+    std::mt19937 rng(20261201U);
+    std::shuffle(keys.begin(), keys.end(), rng);
+    return keys;
+}
+
 const std::vector<int>& MissKeysFor(int n) {
     static std::vector<int> keys;
     keys.resize(static_cast<std::size_t>(n));
@@ -50,6 +67,7 @@ const std::vector<int>& MissKeysFor(int n) {
 template <typename Map>
 void RunOne(const char* tag, int n) {
     const std::vector<int>& keys = KeysFor(n);
+    const std::vector<int>& shuf = ShufKeysFor(n);
     const std::vector<int>& miss = MissKeysFor(n);
     Map map;
     map.reserve(static_cast<std::size_t>(n));
@@ -85,8 +103,22 @@ void RunOne(const char* tag, int n) {
     });
     g_sink += msum;
 
+    std::uint64_t ssum = 0;
+    const double shuf_ns = NsPerOp(reps * n, [&] {
+        for (long long r = 0; r < reps; ++r) {
+            for (int k : shuf) {
+                auto it = map.find(k);
+                if (it != map.end()) {
+                    ssum += static_cast<std::uint64_t>(it->second);
+                }
+            }
+        }
+    });
+    g_sink += ssum;
+
     std::printf("RESULT %s_%d_find %.3f\n", tag, n, find_ns);
     std::printf("RESULT %s_%d_miss %.3f\n", tag, n, miss_ns);
+    std::printf("RESULT %s_%d_findshuf %.3f\n", tag, n, shuf_ns);
     std::fflush(stdout);
 }
 
