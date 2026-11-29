@@ -468,6 +468,22 @@ if (GO2CPP_BUILD_TESTS)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_debug_platform_test COMMAND go2cpp_debug_platform_test)
     set_tests_properties(go2cpp_debug_platform_test PROPERTIES TIMEOUT 120)
+    # 资源表 owner/泄漏/TLS 版本缓存：三个自带 main 的独立测试（九阶段重滚 2026-11-29）。
+    # 资源表 owner/泄漏/TLS 版本缓存测试依赖 GO2CPP_DEBUG_DUMP 构建（owner 检查
+    # 与 EventRing 链接在该选项下才启用）；关闭时不注册，避免「测试跑但检查恒 0」。
+    if (GO2CPP_DEBUG_DUMP)
+    foreach(_dbg_test owner leak cache)
+        add_executable(go2cpp_debug_${_dbg_test}_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_${_dbg_test}.cpp)
+        target_link_libraries(go2cpp_debug_${_dbg_test}_test PRIVATE go2cpp_runtime)
+        target_include_directories(go2cpp_debug_${_dbg_test}_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+        target_compile_options(go2cpp_debug_${_dbg_test}_test PRIVATE
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+        add_test(NAME go2cpp_debug_${_dbg_test}_test COMMAND go2cpp_debug_${_dbg_test}_test)
+        set_tests_properties(go2cpp_debug_${_dbg_test}_test PROPERTIES TIMEOUT 120)
+    endforeach()
+    endif()
     # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
     # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
     # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
