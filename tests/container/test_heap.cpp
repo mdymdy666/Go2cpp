@@ -473,6 +473,35 @@ void TestBoundaries() {
 }
 
 /**
+ * @brief D7 回归：Init 的左值/右值重载都可用，右值接管缓冲区、左值复制。
+ */
+void TestInitOverloads() {
+    go2cpp_container_test::Announce("heap: Init lvalue/rvalue overloads (D7)");
+    std::vector<int> source{5, 1, 4, 2, 3};
+    container::Heap<int> lvalue_heap;
+    lvalue_heap.Init(source);  // 左值绑定 const&，复制一次
+    CONTAINER_CHECK(source.size() == 5);
+    CONTAINER_CHECK(source[0] == 5);
+    CONTAINER_CHECK(lvalue_heap.Size() == 5);
+    CONTAINER_CHECK(lvalue_heap.Top() == 1);
+
+    container::Heap<int> rvalue_heap;
+    rvalue_heap.Init(std::move(source));  // 右值绑定 &&，接管缓冲区
+    CONTAINER_CHECK(rvalue_heap.Size() == 5);
+    CONTAINER_CHECK(rvalue_heap.Top() == 1);
+    for (int expected = 1; expected <= 5; ++expected) {
+        CONTAINER_CHECK(rvalue_heap.Pop() == expected);
+    }
+    CONTAINER_CHECK(rvalue_heap.Empty());
+
+    // 临时 vector 也走右值重载。
+    container::Heap<int> temp_heap;
+    temp_heap.Init(std::vector<int>{9, 7, 8});
+    CONTAINER_CHECK(temp_heap.Top() == 7);
+    CONTAINER_CHECK(temp_heap.Size() == 3);
+}
+
+/**
  * @brief 覆盖 const 重载 Top()：在 const Heap& 上直接调用。
  * @details 非 const Top()（可写引用）已覆盖；const 版本此前无直接调用点。
  */
@@ -509,4 +538,5 @@ void RunHeapTests() {
     TestTemplateMoveOnly();
     TestBoundaries();
     TestConstTop();
+    TestInitOverloads();
 }

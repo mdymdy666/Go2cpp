@@ -264,11 +264,21 @@ class Heap {
 
     /**
      * @brief 用一批乱序元素重建堆，O(n)（对应 Go `heap.Init` 的批量场景）。
-     * @details 直接调用 `std::make_heap`；原有元素被丢弃。
+     * @details 直接调用 `std::make_heap`；原有元素被丢弃。右值重载**接管**
+     *          `values` 的缓冲区（零拷贝，调用方已预留的 capacity 被复用）。
      */
-    void Init(std::vector<T> values) {
+    void Init(std::vector<T>&& values) {
         m_data = std::move(values);
         std::make_heap(m_data.begin(), m_data.end(), Inverted(&m_less));
+    }
+
+    /**
+     * @brief 从左值批量重建（复制一次后转调右值重载）。
+     * @details 右值重载解决旧实现「左值多一次 O(n) 拷贝、且无法复用调用方
+     *          容量」的问题（D7）；左值调用方语义不变，`values` 不被修改。
+     */
+    void Init(const std::vector<T>& values) {
+        Init(std::vector<T>(values));
     }
 
     /** @brief 插入一个元素（左值拷贝），O(log n)。 */
