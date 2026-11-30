@@ -27,6 +27,8 @@ type listPackage struct {
 	SFiles     []string
 	Imports    []string
 	Standard   bool
+	DepOnly    bool
+	ImportMap  map[string]string
 	Module     *struct {
 		Path string
 	}
