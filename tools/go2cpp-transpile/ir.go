@@ -99,6 +99,13 @@ type Ident struct {
 	Obj  types.Object
 }
 
+// SelectorExpr 是跨包函数引用（pkg.Func）；Phase B 只支持包级函数。
+type SelectorExpr struct {
+	ExprBase
+	PkgPath string // 目标包的 import path
+	Sel     string // 目标函数名
+}
+
 type BasicLit struct {
 	ExprBase
 	Kind  token.Token
@@ -906,7 +913,7 @@ func (b *irBuilder) expr(e ast.Expr) (Expr, error) {
 	case *ast.FuncLit:
 		return nil, unsupported(at, "函数字面量只能出现在 go 语句中（P1）")
 	case *ast.SelectorExpr:
-		return nil, unsupported(at, "selector/方法调用（P1 无方法/stdlib 映射）")
+		return b.selectorExpr(x)
 	case *ast.IndexExpr, *ast.IndexListExpr:
 		return nil, unsupported(at, "索引/泛型实例化（P1 未实现）")
 	case *ast.CompositeLit:
@@ -920,6 +927,20 @@ func (b *irBuilder) expr(e ast.Expr) (Expr, error) {
 	default:
 		return nil, unsupported(at, "表达式 %T", e)
 	}
+}
+
+// selectorExpr 只支持跨包函数（pkg.Func）；方法、字段与同包 selector 仍拒绝。
+func (b *irBuilder) selectorExpr(x *ast.SelectorExpr) (Expr, error) {
+	at := b.pos(x.Pos())
+	typ := b.info.TypeOf(x)
+	fn, ok := b.info.Uses[x.Sel].(*types.Func)
+	if !ok {
+		return nil, unsupported(at, "selector %s（Phase B 只支持跨包包级函数）", x.Sel.Name)
+	}
+	if fn.Pkg() == nil || fn.Pkg().Path() == b.pkg.ImportPath {
+		return nil, unsupported(at, "同包 selector/方法调用（Phase B 未实现）")
+	}
+	return &SelectorExpr{ExprBase: ExprBase{At: at, Typ: typ}, PkgPath: fn.Pkg().Path(), Sel: x.Sel.Name}, nil
 }
 
 func (b *irBuilder) callExpr(e *ast.CallExpr) (Expr, error) {

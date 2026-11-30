@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "description": "Go 标准库包 -> Go2Cpp 运行时头文件映射表（Phase B 登记，Phase D 补 API 级签名与 CMake target）。",
+  "status_values": [
+    "interface",
+    "partial",
+    "missing"
+  ],
+  "packages": {
+    "fmt": {
+      "go2cpp_headers": [
+        "go2cpp/fmt.hpp"
+      ],
+      "cmake_target": null,
+      "status": "missing",
+      "note": "Printf/Sprintf 等 API 级映射待 Phase D"
+    },
+    "errors": {
+      "go2cpp_headers": [
+        "go2cpp/go/error.go.hpp"
+      ],
+      "cmake_target": null,
+      "status": "missing",
+      "note": "New/Wrap/Is/As 语义需对照 Error 链"
+    },
+    "strings": {
+      "go2cpp_headers": [
+        "go2cpp/strings.hpp"
+      ],
+      "cmake_target": null,
+      "status": "missing",
+      "note": "Builder/Split/Replace 等"
+    },
+    "sync": {
+      "go2cpp_headers": [
+        "go2cpp/go/sync.go.hpp"
+      ],
+      "cmake_target": null,
+      "status": "interface",
+      "note": "Mutex/RWMutex/WaitGroup/Once/Cond 已就位（Phase C）"
+    },
+    "context": {
+      "go2cpp_headers": [
+        "go2cpp/go/context.go.hpp"
+      ],
+      "cmake_target": null,
+      "status": "interface",
+      "note": "WithCancel/WithTimeout/Done/Err（Phase C）"
+    },
+    "time": {
+      "go2cpp_headers": [
+        "go2cpp/go/time.go.hpp"
+      ],
+      "cmake_target": null,
+      "status": "interface",
+      "note": "Sleep/After/Tick（Phase C）"
+    },
+    "net": {
+      "go2cpp_headers": [
+        "go2cpp/go/net.go.hpp"
+      ],
+      "cmake_target": null,
+      "status": "interface",
+      "note": "Dial/Listen/Conn（Phase D）"
+    },
+    "net/http": {
+      "go2cpp_headers": [
+        "go2cpp/http.hpp"
+      ],
+      "cmake_target": null,
+      "status": "interface",
+      "note": "Get/Post/HandleFunc/ListenAndServe -> bento（Phase D）"
+    },
+    "encoding/json": {
+      "go2cpp_headers": [
+        "go2cpp/json.hpp"
+      ],
+      "cmake_target": null,
+      "status": "missing",
+      "note": "结构体 tag/反射受限，Phase D 再评估"
+    },
+    "os": {
+      "go2cpp_headers": [
+        "go2cpp/os/"
+      ],
+      "cmake_target": null,
+      "status": "missing",
+      "note": "文件/环境变量 API 待登记"
+    }
+  }
+}

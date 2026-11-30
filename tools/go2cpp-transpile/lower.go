@@ -30,6 +30,8 @@ type CppPackage struct {
 	FileBase   string
 	ImportPath string
 	SrcDir     string
+	Module     string
+	Deps       []string
 	Funcs      []*CppFunc
 	HasMain    bool
 	HasGo      bool
@@ -38,10 +40,10 @@ type CppPackage struct {
 // LowerPackage 把 Typed IR 转成 C++ 函数体。本轮包含两条 lowering：
 //  1. go func(){...}()  ->  detail::go_spawn([捕获]() mutable {...});
 //  2. make/close/send/recv/range-over-chan -> go::Chan<T> 的 Make/Close/Send/Recv。
-func LowerPackage(pkg *Package) (*CppPackage, error) {
+func LowerPackage(pkg *Package, namespaces map[string]string) (*CppPackage, error) {
 	cpp := &CppPackage{
 		Name:       pkg.Name,
-		Namespace:  "g2c_" + sanitizeIdent(pkg.Name),
+		Namespace:  chooseNamespace(pkg, namespaces),
 		FileBase:   pkg.Name,
 		ImportPath: pkg.ImportPath,
 		HasMain:    pkg.HasMain,
@@ -54,7 +56,7 @@ func LowerPackage(pkg *Package) (*CppPackage, error) {
 		cpp.FileBase = "main"
 	}
 	for _, fn := range pkg.Funcs {
-		f, err := lowerFunc(pkg, fn)
+		f, err := lowerFunc(pkg, fn, namespaces)
 		if err != nil {
 			return nil, err
 		}
@@ -63,15 +65,24 @@ func LowerPackage(pkg *Package) (*CppPackage, error) {
 	return cpp, nil
 }
 
-type lowerer struct {
-	pkg    *Package
-	lines  []string
-	indent int
-	tmp    int
+// chooseNamespace 返回包在整组包内统一计算出的 C++ 命名空间；缺失时回退旧规则。
+func chooseNamespace(pkg *Package, namespaces map[string]string) string {
+	if ns, ok := namespaces[pkg.ImportPath]; ok && ns != "" {
+		return ns
+	}
+	return "g2c_" + sanitizeIdent(pkg.Name)
 }
 
-func lowerFunc(pkg *Package, fn *Func) (*CppFunc, error) {
-	l := &lowerer{pkg: pkg}
+type lowerer struct {
+	pkg        *Package
+	namespaces map[string]string // importPath -> C++ 命名空间
+	lines      []string
+	indent     int
+	tmp        int
+}
+
+func lowerFunc(pkg *Package, fn *Func, namespaces map[string]string) (*CppFunc, error) {
+	l := &lowerer{pkg: pkg, namespaces: namespaces}
 	out := &CppFunc{}
 	if fn.IsMain {
 		out.Name = "go_main"
@@ -690,6 +701,12 @@ func (l *lowerer) expr(e Expr) (string, error) {
 			return "", unsupported(x.Pos(), "空白标识符 _ 不能作为值")
 		}
 		return cppIdent(x.Name), nil
+	case *SelectorExpr:
+		ns, ok := l.namespaces[x.PkgPath]
+		if !ok {
+			return "", unsupported(x.Pos(), "跨包引用 %s.%s 缺少命名空间映射", x.PkgPath, x.Sel)
+		}
+		return ns + "::" + cppIdent(x.Sel), nil
 	case *BasicLit:
 		switch x.Kind {
 		case token.INT, token.FLOAT:

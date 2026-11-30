@@ -1,10 +1,10 @@
-// Command go2cpp-transpile 把单个 Go 包转译为 Go2Cpp 运行时上的 C++20 代码。
+// Command go2cpp-transpile 把 Go 包（单包或多包）转译为 Go2Cpp 运行时上的 C++20 代码。
 //
 // 用法：
 //
 //	go2cpp-transpile <src-dir> -o <out-dir>
 //
-// 本轮（P1 第一刀）只支持单包、无 import、无泛型/反射/cgo 的输入；
+// 输入必须是 module（含 go.mod）；Phase B 支持多包与项目内 import，
 // 遇到范围外语法时输出 `<file>:<line>: unsupported: <feature>` 并以非 0 退出，
 // 不落盘任何半成品。
 package main
@@ -53,28 +53,52 @@ func run(args []string) error {
 		outDir = "go2cpp-out"
 	}
 
-	project, err := LoadProject(srcDir)
+	set, err := LoadProjectSet(srcDir)
 	if err != nil {
 		return err
 	}
-	pkg, err := BuildIR(project)
-	if err != nil {
+
+	// 命名空间在整组包内统一计算：module 路径 + 包相对路径。
+	namespaces := make(map[string]string, len(set.Order))
+	seenNS := make(map[string]string, len(set.Order))
+	for _, path := range set.Order {
+		ns := Namespace(set.Module, path)
+		if ns == "" {
+			ns = "g2c_" + sanitizeIdent(path)
+		}
+		if prev, ok := seenNS[ns]; ok {
+			return fmt.Errorf("包 %s 与 %s 映射到同一 C++ 命名空间 %s（Phase B 限制）", prev, path, ns)
+		}
+		seenNS[ns] = path
+		namespaces[path] = ns
+	}
+
+	cpps := make([]*CppPackage, 0, len(set.Order))
+	funcCount := 0
+	for _, path := range set.Order {
+		pkg, err := BuildIR(set.Pkgs[path])
+		if err != nil {
+			return err
+		}
+		cpp, err := LowerPackage(pkg, namespaces)
+		if err != nil {
+			return err
+		}
+		cpp.Module = set.Module
+		cpp.Deps = set.Deps[path]
+		funcCount += len(cpp.Funcs)
+		cpps = append(cpps, cpp)
+	}
+
+	if err := EmitProject(cpps, set.Module, outDir); err != nil {
 		return err
 	}
-	cpp, err := LowerPackage(pkg)
-	if err != nil {
-		return err
-	}
-	cpp.SrcDir = project.SrcDir
-	if err := EmitPackage(cpp, outDir); err != nil {
-		return err
-	}
-	fmt.Printf("go2cpp-transpile: %s -> %s（包 %s，%d 个函数，%d 个输出文件）\n",
-		srcDir, outDir, cpp.Name, len(cpp.Funcs), 3)
+	fmt.Printf("go2cpp-transpile: %s -> %s（包 %d，函数 %d，输出文件 %d）\n",
+		srcDir, outDir, len(cpps), funcCount, len(cpps)*2+1)
 	return nil
 }
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "用法: go2cpp-transpile <src-dir> -o <out-dir>")
-	fmt.Fprintln(os.Stderr, "示例: go2cpp-transpile /tmp/go-transpile/mvp -o /tmp/go-transpile/out")
+	fmt.Fprintln(os.Stderr, "示例: go2cpp-transpile testdata/multipkg -o /tmp/go2cpp-transpile-golden/multipkg/gen")
 }

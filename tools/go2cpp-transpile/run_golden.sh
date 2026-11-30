@@ -109,11 +109,35 @@ negative() {
 positive mvp
 positive chan2
 positive select_doc
+positive multipkg
 negative neg_reflect "main.go:3"
 negative neg_cgo "main.go:1"
 negative neg_select "main.go:4"
 negative neg_time_after 'import "time"'
 negative neg_asm "main.s:1"
+
+# Phase B：多包产物检查（两个包文件、CMake 依赖、命名空间、跨包调用）。
+MP="$OUT/multipkg/gen"
+if [ -f "$MP/util.hpp" ] && [ -f "$MP/util.cpp" ]; then
+  pass "multipkg two-package files"
+else
+  fail "multipkg two-package files"
+fi
+if grep -q "target_link_libraries" "$MP/CMakeLists.txt" 2>/dev/null; then
+  pass "multipkg cmake link"
+else
+  fail "multipkg cmake link"
+fi
+if grep -q "namespace example::com::multipkg::util" "$MP/util.hpp" 2>/dev/null; then
+  pass "multipkg namespace"
+else
+  fail "multipkg namespace"
+fi
+if grep -q "example::com::multipkg::util::" "$MP/main.cpp" 2>/dev/null; then
+  pass "multipkg cross-package call"
+else
+  fail "multipkg cross-package call"
+fi
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then

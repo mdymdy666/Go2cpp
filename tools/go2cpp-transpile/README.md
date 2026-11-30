@@ -163,3 +163,29 @@ drained false
 5. **struct/方法/接口**：先做无嵌入 struct + 值/指针 receiver；
 6. **多包**：`go list` 包图 + import 解析 + 循环依赖报错（loader 已保留 `Imports` 字段）；
 7. **API 冻结**：把 `Scheduler::spawn`、`Chan<T>`、`Select/SelectCase/SelectResult`、`defer`、`ErrorPtr` 写进编译门禁清单，防 README 式 API 漂移（P0 §5 风险 1）。
+
+## 多包（Phase B）
+
+Phase B 起支持一个 module 内的多包工程，示例见 `testdata/multipkg`。
+
+- 输入：`go.mod` + 任意数量的项目内包（`go list -json -deps ./...` 中 `Standard=false` 且位于源目录下）；
+- `module` 路径 + 包相对路径 → C++ 命名空间：`example.com/multipkg/util` → `example::com::multipkg::util`；
+- 跨包函数调用 `util.Add(2, 3)` → `example::com::multipkg::util::Add(2, 3)`；
+- 输出：每包 `<pkg>.hpp` + `<pkg>.cpp`，外加顶层 `CMakeLists.txt`（main 包 → executable，其余 → STATIC library，`target_link_libraries` 按拓扑序串联）。
+
+构建与运行：
+
+```bash
+cmake -S <out> -B <out>/build -G Ninja \
+  -DGO2CPP_ROOT=/UserData/CodexWorkSpace/Go2cpp \
+  -DGO2CPP_BUILD_DIR=/UserData/CodexWorkSpace/Go2cpp/.build-t267
+cmake --build <out>/build
+./<out>/build/go2cpp_pkg_root
+```
+
+Phase B 明确不做的：
+
+- 标准库/第三方 import 仍拒绝（见 `stdlib_map.json` 的登记表，Phase D 补 API 级映射）；
+- 每包的 `detail::g_sched` 互相独立，跨包 goroutine 尚未共享调度器（Phase C 统一）；
+- 不同路径的同名包会因输出文件同名被拒绝；
+- 方法、字段、包级变量/常量/类型尚不支持（IR 只覆盖函数与 chan/select）。

@@ -8,14 +8,23 @@ import (
 	"strings"
 )
 
-// EmitPackage 生成每包一个 .hpp/.cpp 与 CMakeLists.txt 模板。
-// 只有全部内容准备成功后才创建目录并落盘，负向用例不会留下半成品。
-func EmitPackage(pkg *CppPackage, outDir string) error {
-	files := map[string]string{
-		pkg.FileBase + ".hpp": pkg.buildHeader(),
-		pkg.FileBase + ".cpp": pkg.buildSource(),
-		"CMakeLists.txt":      pkg.buildCMake(),
+// EmitProject 生成多包 C++ 工程：每包一个 .hpp/.cpp，加上一个顶层 CMakeLists.txt。
+// 全部内容准备成功后才创建目录并落盘，负向用例不会留下半成品。
+func EmitProject(pkgs []*CppPackage, module, outDir string) error {
+	if len(pkgs) == 0 {
+		return fmt.Errorf("没有可输出的包")
 	}
+	depFiles := make(map[string]string, len(pkgs))
+	for _, p := range pkgs {
+		depFiles[p.ImportPath] = p.FileBase
+	}
+	files := make(map[string]string, len(pkgs)*2+1)
+	for _, p := range pkgs {
+		files[p.FileBase+".hpp"] = p.buildHeader(depFiles)
+		files[p.FileBase+".cpp"] = p.buildSource()
+	}
+	files["CMakeLists.txt"] = buildProjectCMake(pkgs, module)
+
 	names := make([]string, 0, len(files))
 	for name := range files {
 		names = append(names, name)
@@ -34,7 +43,7 @@ func EmitPackage(pkg *CppPackage, outDir string) error {
 	return nil
 }
 
-func (p *CppPackage) buildHeader() string {
+func (p *CppPackage) buildHeader(depFiles map[string]string) string {
 	var b strings.Builder
 	guard := "GO2CPP_GENERATED_" + strings.ToUpper(sanitizeIdent(p.FileBase)) + "_HPP"
 	fmt.Fprintf(&b, "// 由 tools/go2cpp-transpile 生成，请勿手改。\n")
@@ -43,6 +52,18 @@ func (p *CppPackage) buildHeader() string {
 	fmt.Fprintf(&b, "#ifndef %s\n#define %s\n\n", guard, guard)
 	fmt.Fprintf(&b, "#include \"go2cpp/go/chan.go.hpp\"\n")
 	fmt.Fprintf(&b, "#include \"go2cpp/scheduler.hpp\"\n\n")
+	seen := make(map[string]bool, len(p.Deps))
+	for _, dep := range p.Deps {
+		base, ok := depFiles[dep]
+		if !ok || base == p.FileBase || seen[base] {
+			continue
+		}
+		seen[base] = true
+		fmt.Fprintf(&b, "#include \"%s.hpp\"\n", base)
+	}
+	if len(seen) > 0 {
+		fmt.Fprintf(&b, "\n")
+	}
 	fmt.Fprintf(&b, "#include <cstddef>\n#include <cstdint>\n#include <string>\n#include <tuple>\n\n")
 	fmt.Fprintf(&b, "namespace %s {\n", p.Namespace)
 	fmt.Fprintf(&b, "namespace go = go2cpp::go;\n\n")
@@ -95,29 +116,49 @@ func (p *CppPackage) buildSource() string {
 	return b.String()
 }
 
-func (p *CppPackage) buildCMake() string {
+// buildProjectCMake 生成顶层 CMakeLists.txt：每个 Go 包一个 target（依赖在前），
+// main 包生成可执行文件，其余生成静态库；依赖通过 target_link_libraries 串联。
+func buildProjectCMake(pkgs []*CppPackage, module string) string {
 	var b strings.Builder
-	target := "go2cpp_generated_" + sanitizeIdent(p.FileBase)
 	fmt.Fprintf(&b, "# 由 tools/go2cpp-transpile 生成（CMake >= 3.20）。\n")
 	fmt.Fprintf(&b, "cmake_minimum_required(VERSION 3.20)\n")
-	fmt.Fprintf(&b, "project(%s LANGUAGES CXX)\n\n", target)
+	fmt.Fprintf(&b, "project(go2cpp_generated LANGUAGES CXX)\n\n")
 	fmt.Fprintf(&b, "set(CMAKE_CXX_STANDARD 20)\nset(CMAKE_CXX_STANDARD_REQUIRED ON)\n")
 	fmt.Fprintf(&b, "set(CMAKE_CXX_EXTENSIONS OFF)\n\n")
 	fmt.Fprintf(&b, "set(GO2CPP_ROOT \"$ENV{GO2CPP_ROOT}\" CACHE PATH \"Go2Cpp 仓库根目录（含 include/go2cpp）\")\n")
-	fmt.Fprintf(&b, "set(GO2CPP_BUILD_DIR \"$ENV{GO2CPP_BUILD_DIR}\" CACHE PATH \"可选：含 libgo2cpp_*.so 的构建目录，设置后链接运行时\")\n\n")
-	if p.HasMain {
-		fmt.Fprintf(&b, "add_executable(%s %s.cpp)\n", target, p.FileBase)
-	} else {
-		fmt.Fprintf(&b, "add_library(%s STATIC %s.cpp)\n", target, p.FileBase)
+	fmt.Fprintf(&b, "set(GO2CPP_BUILD_DIR \"$ENV{GO2CPP_BUILD_DIR}\" CACHE PATH \"可选：含 libgo2cpp_*.so 的构建目录\")\n\n")
+
+	targets := make([]string, 0, len(pkgs))
+	for _, p := range pkgs {
+		target := CMakeTargetName(module, p.ImportPath)
+		targets = append(targets, target)
+		fmt.Fprintf(&b, "# 包 %s（%s）\n", p.ImportPath, p.Namespace)
+		if p.HasMain {
+			fmt.Fprintf(&b, "add_executable(%s %s.cpp)\n", target, p.FileBase)
+		} else {
+			fmt.Fprintf(&b, "add_library(%s STATIC %s.cpp)\n", target, p.FileBase)
+		}
+		fmt.Fprintf(&b, "target_include_directories(%s PRIVATE\n", target)
+		fmt.Fprintf(&b, "  \"${CMAKE_CURRENT_SOURCE_DIR}\"\n  \"${GO2CPP_ROOT}/include\")\n")
+		if len(p.Deps) > 0 {
+			deps := make([]string, 0, len(p.Deps))
+			for _, dep := range p.Deps {
+				deps = append(deps, CMakeTargetName(module, dep))
+			}
+			fmt.Fprintf(&b, "target_link_libraries(%s PRIVATE %s)\n", target, strings.Join(deps, " "))
+		}
+		fmt.Fprintf(&b, "\n")
 	}
-	fmt.Fprintf(&b, "target_include_directories(%s PRIVATE \"${GO2CPP_ROOT}/include\")\n\n", target)
+
 	fmt.Fprintf(&b, "if(GO2CPP_BUILD_DIR)\n")
-	fmt.Fprintf(&b, "  target_link_directories(%s PRIVATE \"${GO2CPP_BUILD_DIR}\")\n", target)
 	fmt.Fprintf(&b, "  file(GLOB GO2CPP_RUNTIME_LIBS \"${GO2CPP_BUILD_DIR}/libgo2cpp_*.so\")\n")
-	fmt.Fprintf(&b, "  target_link_libraries(%s PRIVATE ${GO2CPP_RUNTIME_LIBS})\n", target)
-	fmt.Fprintf(&b, "  set_target_properties(%s PROPERTIES\n", target)
-	fmt.Fprintf(&b, "    BUILD_RPATH \"${GO2CPP_BUILD_DIR}\"\n")
-	fmt.Fprintf(&b, "    INSTALL_RPATH \"${GO2CPP_BUILD_DIR}\")\n")
+	fmt.Fprintf(&b, "  foreach(TGT %s)\n", strings.Join(targets, " "))
+	fmt.Fprintf(&b, "    target_link_directories(${TGT} PRIVATE \"${GO2CPP_BUILD_DIR}\")\n")
+	fmt.Fprintf(&b, "    target_link_libraries(${TGT} PRIVATE ${GO2CPP_RUNTIME_LIBS})\n")
+	fmt.Fprintf(&b, "    set_target_properties(${TGT} PROPERTIES\n")
+	fmt.Fprintf(&b, "      BUILD_RPATH \"${GO2CPP_BUILD_DIR}\"\n")
+	fmt.Fprintf(&b, "      INSTALL_RPATH \"${GO2CPP_BUILD_DIR}\")\n")
+	fmt.Fprintf(&b, "  endforeach()\n")
 	fmt.Fprintf(&b, "endif()\n")
 	return b.String()
 }
