@@ -1,0 +1,879 @@
+package main
+
+import (
+	"fmt"
+	"go/token"
+	"go/types"
+	"strconv"
+	"strings"
+)
+
+// CppParam 是生成 C++ 函数签名里的一个参数/返回值。
+type CppParam struct {
+	Name string
+	Type string
+}
+
+// CppFunc 是一个已 lowering 的 C++ 函数；Body 是带缩进的行。
+type CppFunc struct {
+	Name       string
+	Params     []CppParam
+	Results    []CppParam
+	ReturnType string
+	Body       []string
+}
+
+// CppPackage 是 emit.go 的输入。
+type CppPackage struct {
+	Name       string
+	Namespace  string
+	FileBase   string
+	ImportPath string
+	SrcDir     string
+	Funcs      []*CppFunc
+	HasMain    bool
+	HasGo      bool
+}
+
+// LowerPackage 把 Typed IR 转成 C++ 函数体。本轮包含两条 lowering：
+//  1. go func(){...}()  ->  detail::go_spawn([捕获]() mutable {...});
+//  2. make/close/send/recv/range-over-chan -> go::Chan<T> 的 Make/Close/Send/Recv。
+func LowerPackage(pkg *Package) (*CppPackage, error) {
+	cpp := &CppPackage{
+		Name:       pkg.Name,
+		Namespace:  "g2c_" + sanitizeIdent(pkg.Name),
+		FileBase:   pkg.Name,
+		ImportPath: pkg.ImportPath,
+		HasMain:    pkg.HasMain,
+		HasGo:      pkg.HasGo,
+	}
+	if cpp.FileBase == "" {
+		cpp.FileBase = "go2cpp_pkg"
+	}
+	if pkg.Name == "main" {
+		cpp.FileBase = "main"
+	}
+	for _, fn := range pkg.Funcs {
+		f, err := lowerFunc(pkg, fn)
+		if err != nil {
+			return nil, err
+		}
+		cpp.Funcs = append(cpp.Funcs, f)
+	}
+	return cpp, nil
+}
+
+type lowerer struct {
+	pkg    *Package
+	lines  []string
+	indent int
+	tmp    int
+}
+
+func lowerFunc(pkg *Package, fn *Func) (*CppFunc, error) {
+	l := &lowerer{pkg: pkg}
+	out := &CppFunc{}
+	if fn.IsMain {
+		out.Name = "go_main"
+	} else {
+		out.Name = cppIdent(fn.Name)
+	}
+	for i, p := range fn.Params {
+		name := p.Name
+		if name == "" || name == "_" {
+			name = fmt.Sprintf("arg%d", i)
+		}
+		typ, err := cppType(p.Type, p.Pos)
+		if err != nil {
+			return nil, err
+		}
+		out.Params = append(out.Params, CppParam{Name: cppIdent(name), Type: typ})
+	}
+	for i, p := range fn.Results {
+		typ, err := cppType(p.Type, p.Pos)
+		if err != nil {
+			return nil, err
+		}
+		name := p.Name
+		if name == "" {
+			name = fmt.Sprintf("res%d", i)
+		}
+		out.Results = append(out.Results, CppParam{Name: name, Type: typ})
+	}
+	switch len(out.Results) {
+	case 0:
+		out.ReturnType = "void"
+	case 1:
+		out.ReturnType = out.Results[0].Type
+	default:
+		parts := make([]string, 0, len(out.Results))
+		for _, r := range out.Results {
+			parts = append(parts, r.Type)
+		}
+		out.ReturnType = "std::tuple<" + strings.Join(parts, ", ") + ">"
+	}
+	l.indent++
+	if err := l.blockBody(fn.Body); err != nil {
+		return nil, err
+	}
+	l.indent--
+	out.Body = l.lines
+	return out, nil
+}
+
+func (l *lowerer) emit(format string, args ...any) {
+	l.lines = append(l.lines, strings.Repeat("  ", l.indent)+fmt.Sprintf(format, args...))
+}
+
+func (l *lowerer) newTmp(prefix string) string {
+	l.tmp++
+	return fmt.Sprintf("%s%d", prefix, l.tmp)
+}
+
+func (l *lowerer) block(b *BlockStmt) error {
+	l.emit("{")
+	l.indent++
+	if err := l.blockBody(b); err != nil {
+		return err
+	}
+	l.indent--
+	l.emit("}")
+	return nil
+}
+
+func (l *lowerer) blockBody(b *BlockStmt) error {
+	for _, s := range b.Stmts {
+		if err := l.stmt(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *lowerer) stmt(s Stmt) error {
+	switch st := s.(type) {
+	case *BlockStmt:
+		return l.block(st)
+	case *ExprStmt:
+		return l.exprStmt(st)
+	case *AssignStmt:
+		return l.assign(st)
+	case *VarDeclStmt:
+		return l.varDecl(st)
+	case *IncDecStmt:
+		x, err := l.expr(st.X)
+		if err != nil {
+			return err
+		}
+		l.emit("%s%s;", x, st.Tok.String())
+		return nil
+	case *IfStmt:
+		return l.ifStmt(st)
+	case *ForStmt:
+		return l.forStmt(st)
+	case *RangeStmt:
+		return l.rangeStmt(st)
+	case *ReturnStmt:
+		return l.returnStmt(st)
+	case *GoStmt:
+		return l.goStmt(st)
+	case *SendStmt:
+		ch, err := l.expr(st.Chan)
+		if err != nil {
+			return err
+		}
+		v, err := l.expr(st.Value)
+		if err != nil {
+			return err
+		}
+		l.emit("(%s).Send(%s);", ch, v)
+		return nil
+	case *BranchStmt:
+		switch st.Tok {
+		case token.BREAK:
+			l.emit("break;")
+		case token.CONTINUE:
+			l.emit("continue;")
+		default:
+			return unsupported(st.Pos(), "%s", st.Tok)
+		}
+		return nil
+	case *EmptyStmt:
+		return nil
+	default:
+		return unsupported(s.Pos(), "lowering 未覆盖的语句 %T", s)
+	}
+}
+
+func (l *lowerer) exprStmt(s *ExprStmt) error {
+	if call, ok := s.X.(*CallExpr); ok {
+		switch call.Builtin {
+		case "close":
+			ch, err := l.expr(call.Args[0])
+			if err != nil {
+				return err
+			}
+			l.emit("(%s).Close();", ch)
+			return nil
+		case "println", "print":
+			return l.printCall(call)
+		case "make":
+			// make 只会出现在表达式位置；作为语句没有任何效果。
+			return unsupported(s.Pos(), "make 作为独立语句")
+		}
+	}
+	if recv, ok := s.X.(*RecvExpr); ok {
+		ch, err := l.expr(recv.Chan)
+		if err != nil {
+			return err
+		}
+		l.emit("(void)(%s).Recv();", ch)
+		return nil
+	}
+	e, err := l.expr(s.X)
+	if err != nil {
+		return err
+	}
+	l.emit("%s;", e)
+	return nil
+}
+
+func (l *lowerer) printCall(call *CallExpr) error {
+	parts := []string{"std::cerr", "<< std::boolalpha"}
+	for i, arg := range call.Args {
+		e, err := l.expr(arg)
+		if err != nil {
+			return err
+		}
+		parts = append(parts, "<< "+e)
+		if i != len(call.Args)-1 {
+			parts = append(parts, "<< ' '")
+		}
+	}
+	if call.Builtin == "println" {
+		parts = append(parts, `<< '\n'`)
+	}
+	l.emit("%s;", strings.Join(parts, " "))
+	return nil
+}
+
+func (l *lowerer) assign(s *AssignStmt) error {
+	// v, ok := <-ch / v := <-ch 走单独路径，保证只 Recv 一次。
+	if len(s.Rhs) == 1 {
+		if recv, ok := s.Rhs[0].(*RecvExpr); ok {
+			ch, err := l.expr(recv.Chan)
+			if err != nil {
+				return err
+			}
+			tmp := l.newTmp("__recv")
+			l.emit("auto %s = (%s).Recv();", tmp, ch)
+			for i, lhs := range s.Lhs {
+				id, ok := lhs.(*Ident)
+				if !ok {
+					return unsupported(lhs.Pos(), "接收赋值左侧不是标识符")
+				}
+				if id.Name == "_" {
+					continue
+				}
+				field := "first"
+				if i == 1 {
+					field = "second"
+				}
+				if s.Define {
+					typ, err := cppType(lhs.Type(), lhs.Pos())
+					if err != nil {
+						return err
+					}
+					l.emit("%s %s = %s.%s;", typ, cppIdent(id.Name), tmp, field)
+				} else {
+					l.emit("%s = %s.%s;", cppIdent(id.Name), tmp, field)
+				}
+			}
+			return nil
+		}
+	}
+
+	if len(s.Lhs) == 1 && isBlank(s.Lhs[0]) && len(s.Rhs) == 1 {
+		e, err := l.expr(s.Rhs[0])
+		if err != nil {
+			return err
+		}
+		l.emit("(void)(%s);", e)
+		return nil
+	}
+
+	// 多返回值：auto [a, b] = f();
+	if len(s.Rhs) == 1 && len(s.Lhs) > 1 {
+		if !s.Define {
+			return unsupported(s.Pos(), "多返回值赋值给已有变量（P1 未实现）")
+		}
+		rhs, err := l.expr(s.Rhs[0])
+		if err != nil {
+			return err
+		}
+		names := make([]string, 0, len(s.Lhs))
+		for _, lhs := range s.Lhs {
+			id, ok := lhs.(*Ident)
+			if !ok {
+				return unsupported(lhs.Pos(), "多返回值左侧不是标识符")
+			}
+			names = append(names, cppIdent(id.Name))
+		}
+		l.emit("auto [%s] = %s;", strings.Join(names, ", "), rhs)
+		return nil
+	}
+
+	if len(s.Lhs) != len(s.Rhs) {
+		return unsupported(s.Pos(), "赋值两侧数量不匹配")
+	}
+
+	if s.Define {
+		for i := range s.Lhs {
+			id, ok := s.Lhs[i].(*Ident)
+			if !ok {
+				return unsupported(s.Lhs[i].Pos(), ":= 左侧不是标识符")
+			}
+			rhs, err := l.expr(s.Rhs[i])
+			if err != nil {
+				return err
+			}
+			if id.Name == "_" {
+				l.emit("(void)(%s);", rhs)
+				continue
+			}
+			typ, err := cppType(s.Lhs[i].Type(), s.Lhs[i].Pos())
+			if err != nil {
+				return err
+			}
+			l.emit("%s %s = %s;", typ, cppIdent(id.Name), rhs)
+		}
+		return nil
+	}
+
+	if len(s.Lhs) == 1 {
+		lhs, err := l.expr(s.Lhs[0])
+		if err != nil {
+			return err
+		}
+		rhs, err := l.expr(s.Rhs[0])
+		if err != nil {
+			return err
+		}
+		l.emit("%s %s %s;", lhs, s.Tok.String(), rhs)
+		return nil
+	}
+
+	lhsParts := make([]string, 0, len(s.Lhs))
+	for _, e := range s.Lhs {
+		x, err := l.expr(e)
+		if err != nil {
+			return err
+		}
+		lhsParts = append(lhsParts, x)
+	}
+	rhsParts := make([]string, 0, len(s.Rhs))
+	for _, e := range s.Rhs {
+		x, err := l.expr(e)
+		if err != nil {
+			return err
+		}
+		rhsParts = append(rhsParts, x)
+	}
+	l.emit("std::tie(%s) = std::make_tuple(%s);", strings.Join(lhsParts, ", "), strings.Join(rhsParts, ", "))
+	return nil
+}
+
+func (l *lowerer) varDecl(s *VarDeclStmt) error {
+	if len(s.Values) == 0 {
+		for i, name := range s.Names {
+			if name == "_" {
+				continue
+			}
+			typ, err := cppType(s.Types[i], s.Pos())
+			if err != nil {
+				return err
+			}
+			l.emit("%s %s{};", typ, cppIdent(name))
+		}
+		return nil
+	}
+	if len(s.Values) == 1 && len(s.Names) > 1 {
+		rhs, err := l.expr(s.Values[0])
+		if err != nil {
+			return err
+		}
+		names := make([]string, 0, len(s.Names))
+		for _, n := range s.Names {
+			names = append(names, cppIdent(n))
+		}
+		l.emit("auto [%s] = %s;", strings.Join(names, ", "), rhs)
+		return nil
+	}
+	if len(s.Values) != len(s.Names) {
+		return unsupported(s.Pos(), "var 声明名值数量不匹配")
+	}
+	for i, name := range s.Names {
+		rhs, err := l.expr(s.Values[i])
+		if err != nil {
+			return err
+		}
+		if name == "_" {
+			l.emit("(void)(%s);", rhs)
+			continue
+		}
+		if s.Types[i] != nil {
+			typ, err := cppType(s.Types[i], s.Pos())
+			if err != nil {
+				return err
+			}
+			l.emit("%s %s = %s;", typ, cppIdent(name), rhs)
+		} else {
+			l.emit("auto %s = %s;", cppIdent(name), rhs)
+		}
+	}
+	return nil
+}
+
+func (l *lowerer) ifStmt(s *IfStmt) error {
+	if s.Init != nil {
+		l.emit("{")
+		l.indent++
+		if err := l.stmt(s.Init); err != nil {
+			return err
+		}
+	}
+	cond, err := l.expr(s.Cond)
+	if err != nil {
+		return err
+	}
+	l.emit("if (%s) {", cond)
+	l.indent++
+	if err := l.blockBody(s.Body); err != nil {
+		return err
+	}
+	l.indent--
+	if s.Else != nil {
+		l.emit("} else {")
+		l.indent++
+		if err := l.stmt(s.Else); err != nil {
+			return err
+		}
+		l.indent--
+		l.emit("}")
+	} else {
+		l.emit("}")
+	}
+	if s.Init != nil {
+		l.indent--
+		l.emit("}")
+	}
+	return nil
+}
+
+func (l *lowerer) forStmt(s *ForStmt) error {
+	if s.Init == nil && s.Post == nil && s.Cond == nil {
+		l.emit("for (;;) {")
+		l.indent++
+		if err := l.blockBody(s.Body); err != nil {
+			return err
+		}
+		l.indent--
+		l.emit("}")
+		return nil
+	}
+	l.emit("{")
+	l.indent++
+	if s.Init != nil {
+		if err := l.stmt(s.Init); err != nil {
+			return err
+		}
+	}
+	if s.Cond != nil {
+		cond, err := l.expr(s.Cond)
+		if err != nil {
+			return err
+		}
+		l.emit("while (%s) {", cond)
+	} else {
+		l.emit("for (;;) {")
+	}
+	l.indent++
+	if err := l.blockBody(s.Body); err != nil {
+		return err
+	}
+	if s.Post != nil {
+		if err := l.stmt(s.Post); err != nil {
+			return err
+		}
+	}
+	l.indent--
+	l.emit("}")
+	l.indent--
+	l.emit("}")
+	return nil
+}
+
+func (l *lowerer) rangeStmt(s *RangeStmt) error {
+	ch, err := l.expr(s.X)
+	if err != nil {
+		return err
+	}
+	tmp := l.newTmp("__recv")
+	l.emit("for (;;) {")
+	l.indent++
+	l.emit("auto %s = (%s).Recv();", tmp, ch)
+	l.emit("if (!%s.second) { break; }", tmp)
+	if s.Key != nil && s.Key.Name != "_" {
+		if s.Tok == token.DEFINE {
+			typ, err := cppType(s.Key.Type(), s.Key.Pos())
+			if err != nil {
+				return err
+			}
+			l.emit("%s %s = %s.first;", typ, cppIdent(s.Key.Name), tmp)
+		} else {
+			l.emit("%s = %s.first;", cppIdent(s.Key.Name), tmp)
+		}
+	}
+	if s.Value != nil && s.Value.Name != "_" {
+		if s.Tok == token.DEFINE {
+			l.emit("bool %s = %s.second;", cppIdent(s.Value.Name), tmp)
+		} else {
+			l.emit("%s = %s.second;", cppIdent(s.Value.Name), tmp)
+		}
+	}
+	if err := l.blockBody(s.Body); err != nil {
+		return err
+	}
+	l.indent--
+	l.emit("}")
+	return nil
+}
+
+func (l *lowerer) returnStmt(s *ReturnStmt) error {
+	if len(s.Results) == 0 {
+		l.emit("return;")
+		return nil
+	}
+	parts := make([]string, 0, len(s.Results))
+	for _, r := range s.Results {
+		x, err := l.expr(r)
+		if err != nil {
+			return err
+		}
+		parts = append(parts, x)
+	}
+	if len(parts) == 1 {
+		l.emit("return %s;", parts[0])
+	} else {
+		l.emit("return {%s};", strings.Join(parts, ", "))
+	}
+	return nil
+}
+
+func (l *lowerer) goStmt(s *GoStmt) error {
+	lit := s.Lit
+	caps := make([]string, 0, len(lit.Captures))
+	for _, c := range lit.Captures {
+		caps = append(caps, cppIdent(c))
+	}
+	l.emit("detail::go_spawn([%s]() mutable {", strings.Join(caps, ", "))
+	l.indent++
+	if err := l.blockBody(lit.Body); err != nil {
+		return err
+	}
+	l.indent--
+	l.emit("});")
+	return nil
+}
+
+func (l *lowerer) expr(e Expr) (string, error) {
+	switch x := e.(type) {
+	case *Ident:
+		if x.Name == "_" {
+			return "", unsupported(x.Pos(), "空白标识符 _ 不能作为值")
+		}
+		return cppIdent(x.Name), nil
+	case *BasicLit:
+		switch x.Kind {
+		case token.INT, token.FLOAT:
+			return goNumberLiteral(x.Value), nil
+		case token.STRING:
+			s, err := cppStringLiteral(x.Value)
+			if err != nil {
+				return "", unsupported(x.Pos(), "字符串字面量: %v", err)
+			}
+			return s, nil
+		case token.CHAR:
+			return x.Value, nil
+		default:
+			return "", unsupported(x.Pos(), "字面量类型 %s", x.Kind)
+		}
+	case *BinaryExpr:
+		left, err := l.expr(x.X)
+		if err != nil {
+			return "", err
+		}
+		right, err := l.expr(x.Y)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("(%s %s %s)", left, x.Op.String(), right), nil
+	case *UnaryExpr:
+		inner, err := l.expr(x.X)
+		if err != nil {
+			return "", err
+		}
+		op := x.Op.String()
+		if x.Op == token.XOR {
+			op = "~"
+		}
+		return fmt.Sprintf("(%s%s)", op, inner), nil
+	case *ParenExpr:
+		inner, err := l.expr(x.X)
+		if err != nil {
+			return "", err
+		}
+		return "(" + inner + ")", nil
+	case *RecvExpr:
+		ch, err := l.expr(x.Chan)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("(%s).Recv().first", ch), nil
+	case *CallExpr:
+		return l.call(x)
+	default:
+		return "", unsupported(e.Pos(), "lowering 未覆盖的表达式 %T", e)
+	}
+}
+
+func (l *lowerer) call(c *CallExpr) (string, error) {
+	switch c.Builtin {
+	case "make":
+		elem, err := cppType(c.ChanType.Elem(), c.Pos())
+		if err != nil {
+			return "", err
+		}
+		capacity := "0"
+		if len(c.Args) == 1 {
+			capacity, err = l.expr(c.Args[0])
+			if err != nil {
+				return "", err
+			}
+		}
+		return fmt.Sprintf("go::Chan<%s>::Make(static_cast<std::size_t>(%s))", elem, capacity), nil
+	case "len":
+		arg, err := l.expr(c.Args[0])
+		if err != nil {
+			return "", err
+		}
+		if b, ok := types.Unalias(c.Args[0].Type()).(*types.Basic); ok && b.Info()&types.IsString != 0 {
+			return fmt.Sprintf("(%s).size()", arg), nil
+		}
+		return fmt.Sprintf("(%s).Len()", arg), nil
+	case "cap":
+		arg, err := l.expr(c.Args[0])
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("(%s).Cap()", arg), nil
+	case "close", "println", "print":
+		return "", unsupported(c.Pos(), "%s 只能作为独立语句", c.Builtin)
+	}
+	if c.IsConversion {
+		target, err := cppType(c.Type(), c.Pos())
+		if err != nil {
+			return "", err
+		}
+		if !isNumericBasic(c.Type()) || !isNumericBasic(c.Args[0].Type()) {
+			return "", unsupported(c.Pos(), "非数值类型转换（P1 只支持数值互转）")
+		}
+		arg, err := l.expr(c.Args[0])
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("static_cast<%s>(%s)", target, arg), nil
+	}
+	fn, err := l.expr(c.Fun)
+	if err != nil {
+		return "", err
+	}
+	args := make([]string, 0, len(c.Args))
+	for _, a := range c.Args {
+		x, err := l.expr(a)
+		if err != nil {
+			return "", err
+		}
+		args = append(args, x)
+	}
+	return fmt.Sprintf("%s(%s)", fn, strings.Join(args, ", ")), nil
+}
+
+// ---------------------------------------------------------------------------
+// 类型 / 标识符 / 字面量
+// ---------------------------------------------------------------------------
+
+func cppType(t types.Type, at Pos) (string, error) {
+	if t == nil {
+		return "", unsupported(at, "无法确定表达式类型")
+	}
+	t = types.Unalias(t)
+	switch tt := t.(type) {
+	case *types.Chan:
+		elem, err := cppType(tt.Elem(), at)
+		if err != nil {
+			return "", err
+		}
+		return "go::Chan<" + elem + ">", nil
+	case *types.Basic:
+		switch tt.Kind() {
+		case types.Bool, types.UntypedBool:
+			return "bool", nil
+		case types.Int, types.UntypedInt, types.UntypedRune:
+			return "std::int64_t", nil
+		case types.Int8:
+			return "std::int8_t", nil
+		case types.Int16:
+			return "std::int16_t", nil
+		case types.Int32:
+			return "std::int32_t", nil
+		case types.Int64:
+			return "std::int64_t", nil
+		case types.Uint:
+			return "std::uint64_t", nil
+		case types.Uint8:
+			return "std::uint8_t", nil
+		case types.Uint16:
+			return "std::uint16_t", nil
+		case types.Uint32:
+			return "std::uint32_t", nil
+		case types.Uint64:
+			return "std::uint64_t", nil
+		case types.Uintptr, types.UnsafePointer:
+			return "", unsupported(at, "类型 %s（P1 不支持 uintptr/unsafe.Pointer）", tt.Name())
+		case types.Float32:
+			return "float", nil
+		case types.Float64, types.UntypedFloat:
+			return "double", nil
+		case types.Complex64, types.Complex128, types.UntypedComplex:
+			return "", unsupported(at, "复数类型 %s（P1 不支持）", tt.Name())
+		case types.String, types.UntypedString:
+			return "std::string", nil
+		case types.UntypedNil:
+			return "", unsupported(at, "nil 类型（P1 未实现）")
+		default:
+			return "", unsupported(at, "基本类型 %s（P1 不支持）", tt.Name())
+		}
+	default:
+		return "", unsupported(at, "类型 %s（P1 只支持基本类型与 chan）", typeName(t))
+	}
+}
+
+func isNumericBasic(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	b, ok := types.Unalias(t).(*types.Basic)
+	return ok && b.Info()&types.IsNumeric != 0
+}
+
+func isBlank(e Expr) bool {
+	id, ok := e.(*Ident)
+	return ok && id.Name == "_"
+}
+
+var cppKeywords = map[string]bool{
+	"alignas": true, "alignof": true, "and": true, "and_eq": true, "asm": true,
+	"auto": true, "bitand": true, "bitor": true, "bool": true, "break": true,
+	"case": true, "catch": true, "char": true, "char8_t": true, "char16_t": true,
+	"char32_t": true, "class": true, "compl": true, "concept": true, "const": true,
+	"consteval": true, "constexpr": true, "constinit": true, "const_cast": true,
+	"continue": true, "co_await": true, "co_return": true, "co_yield": true,
+	"decltype": true, "default": true, "delete": true, "do": true, "double": true,
+	"dynamic_cast": true, "else": true, "enum": true, "explicit": true, "export": true,
+	"extern": true, "false": true, "float": true, "for": true, "friend": true,
+	"goto": true, "if": true, "inline": true, "int": true, "long": true,
+	"mutable": true, "namespace": true, "new": true, "noexcept": true, "not": true,
+	"not_eq": true, "nullptr": true, "operator": true, "or": true, "or_eq": true,
+	"private": true, "protected": true, "public": true, "register": true,
+	"reinterpret_cast": true, "requires": true, "return": true, "short": true,
+	"signed": true, "sizeof": true, "static": true, "static_assert": true,
+	"static_cast": true, "struct": true, "switch": true, "template": true,
+	"this": true, "thread_local": true, "throw": true, "true": true, "try": true,
+	"typedef": true, "typeid": true, "typename": true, "union": true,
+	"unsigned": true, "using": true, "virtual": true, "void": true,
+	"volatile": true, "wchar_t": true, "while": true, "xor": true, "xor_eq": true,
+}
+
+var generatedNames = map[string]bool{
+	"detail": true, "go_spawn": true, "g_sched": true, "go_main": true,
+	"go": true, "sched": true,
+}
+
+func cppIdent(name string) string {
+	if name == "" {
+		return "unnamed"
+	}
+	needsEscape := cppKeywords[name] || generatedNames[name]
+	if strings.HasPrefix(name, "__") || (strings.HasPrefix(name, "_") && len(name) > 1 && name[1] >= 'A' && name[1] <= 'Z') {
+		needsEscape = true
+	}
+	if needsEscape {
+		return name + "_"
+	}
+	return name
+}
+
+func sanitizeIdent(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "pkg"
+	}
+	return b.String()
+}
+
+func goNumberLiteral(s string) string {
+	s = strings.ReplaceAll(s, "_", "")
+	if strings.HasPrefix(s, "0o") || strings.HasPrefix(s, "0O") {
+		return "0" + s[2:]
+	}
+	return s
+}
+
+func cppStringLiteral(goLit string) (string, error) {
+	s, err := strconv.Unquote(goLit)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\x%02x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String(), nil
+}
