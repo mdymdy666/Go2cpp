@@ -61,15 +61,22 @@ func run(args []string) error {
 	// Phase D：import net/http 的包走模式化转译（bento HttpServer），不经过通用 IR。
 	for _, path := range set.Order {
 		for _, imp := range set.StdImports[path] {
-			if imp != "net/http" {
-				continue
+			switch imp {
+			case "net/http":
+				routes, err := TranspileHTTPPackage(set.Pkgs[path], set.Module, outDir)
+				if err != nil {
+					return err
+				}
+				fmt.Printf("go2cpp-transpile: %s -> %s（net/http 模式，%d 路由）\n", srcDir, outDir, routes)
+				return nil
+			case "net":
+				port, err := TranspileTCPPackage(set.Pkgs[path], set.Module, outDir)
+				if err != nil {
+					return err
+				}
+				fmt.Printf("go2cpp-transpile: %s -> %s（net echo 模式，端口 %d）\n", srcDir, outDir, port)
+				return nil
 			}
-			routes, err := TranspileHTTPPackage(set.Pkgs[path], set.Module, outDir)
-			if err != nil {
-				return err
-			}
-			fmt.Printf("go2cpp-transpile: %s -> %s（net/http 模式，%d 路由）\n", srcDir, outDir, routes)
-			return nil
 		}
 	}
 

@@ -15,6 +15,7 @@ var allowedStdlib = map[string]bool{
 	"context":  true,
 	"time":     true,
 	"net/http": true,
+	"net":      true,
 	"fmt":      true,
 }
 

@@ -1,7 +1,11 @@
 {
   "schema_version": 1,
   "description": "Go net/http 与 net 的接口级映射（Phase D 起点）。键是 Go 签名，值是 Go2Cpp 侧签名与状态；未实现项显式标 missing，不假装等价。",
-  "status_values": ["mapped", "implemented-pattern", "missing"],
+  "status_values": [
+    "mapped",
+    "implemented-pattern",
+    "missing"
+  ],
   "packages": {
     "net/http": {
       "go2cpp_headers": [
@@ -42,22 +46,35 @@
     "net": {
       "go2cpp_headers": [
         "go2cpp/network/socket.hpp",
-        "go2cpp/network/tcp_server.hpp"
+        "go2cpp/network/address.hpp"
       ],
-      "status": "missing",
+      "status": "implemented-pattern",
       "api": {
-        "func Dial(network, address string) (Conn, error)": {
-          "go2cpp": "network::Socket::Connect / SocketStream",
-          "status": "missing",
-          "note": "Phase D 后续：需要 Conn 读写接口与超时语义映射"
-        },
         "func Listen(network, address string) (Listener, error)": {
-          "go2cpp": "network::TcpServer::Listen",
-          "status": "missing"
+          "go2cpp": "Socket::CreateTCP() + IPv4Address(INADDR_ANY, port) + bind() + listen()",
+          "status": "implemented-pattern",
+          "note": "只支持 tcp + \":port\"；生成固定 echo server（读一次写回）"
         },
-        "type Conn interface { Read, Write, Close, LocalAddr, RemoteAddr }": {
-          "go2cpp": "network::SocketStream / Socket::Ptr",
-          "status": "missing"
+        "func (l *TCPListener) Accept() (Conn, error)": {
+          "go2cpp": "Socket::accept()",
+          "status": "implemented-pattern"
+        },
+        "func (c *TCPConn) Read(b []byte) (int, error)": {
+          "go2cpp": "Socket::recv(void*, size)",
+          "status": "implemented-pattern"
+        },
+        "func (c *TCPConn) Write(b []byte) (int, error)": {
+          "go2cpp": "Socket::send(const void*, size)",
+          "status": "implemented-pattern"
+        },
+        "func (c *TCPConn) Close() error": {
+          "go2cpp": "Socket::close()",
+          "status": "implemented-pattern"
+        },
+        "func Dial(network, address string) (Conn, error)": {
+          "go2cpp": "Socket::CreateTCP() + Socket::connect(Address)",
+          "status": "missing",
+          "note": "Phase D 后续：客户端连接与读写映射"
         }
       }
     }

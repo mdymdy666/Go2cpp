@@ -113,6 +113,7 @@ positive multipkg
 positive concurrency
 positive nilchan
 positive http
+positive tcp
 negative neg_reflect "main.go:3"
 negative neg_cgo "main.go:1"
 negative neg_select "main.go:4"
@@ -245,6 +246,54 @@ if [ -f "$HTTP_LINK_DIR/libgo2cpp_bento_http.a" ]; then
   else
     fail "http link"
     head -5 "$HT/link.log" 2>/dev/null || true
+  fi
+fi
+
+
+TCP="$OUT/tcp/gen"
+if grep -q "go2cpp::net::Socket::CreateTCP" "$TCP/main.cpp" 2>/dev/null; then pass "tcp create socket"; else fail "tcp create socket"; fi
+if grep -q "IPv4Address addr(INADDR_ANY, 30012)" "$TCP/main.cpp" 2>/dev/null; then pass "tcp listen 30012"; else fail "tcp listen 30012"; fi
+if grep -q "listener->accept()" "$TCP/main.cpp" 2>/dev/null; then pass "tcp accept"; else fail "tcp accept"; fi
+
+TCP_BIN="$TCP/echobin"
+TCP_PID=""
+cleanup_tcp() {
+  if [ -n "$TCP_PID" ] && kill -0 "$TCP_PID" 2>/dev/null; then
+    kill -TERM "$TCP_PID" 2>/dev/null
+    sleep 0.3
+    kill -KILL "$TCP_PID" 2>/dev/null
+  fi
+}
+trap 'cleanup_http; cleanup_tcp' EXIT
+if [ -f "$HTTP_LINK_DIR/libgo2cpp_network.so" ]; then
+  if "$CXX" -std=c++20 -I"$ROOT/include" "$TCP/main.cpp" \
+      -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+      -lgo2cpp_network -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+      -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+      -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+      -lpthread -o "$TCP_BIN" 2>"$TCP/link.log"; then
+    pass "tcp link"
+    "$TCP_BIN" >"$TCP/server.log" 2>&1 &
+    TCP_PID=$!
+    ECHO=""
+    for _ in $(seq 1 30); do
+      ECHO=$(python3 -c 'import socket,sys
+try:
+    s=socket.create_connection(("127.0.0.1",30012),1)
+    s.sendall(b"ping-tcp")
+    print(s.recv(64).decode())
+    s.close()
+except Exception:
+    print("")' 2>/dev/null)
+      if [ "$ECHO" = "ping-tcp" ]; then break; fi
+      sleep 0.1
+    done
+    cleanup_tcp
+    TCP_PID=""
+    if [ "$ECHO" = "ping-tcp" ]; then pass "tcp echo"; else fail "tcp echo"; fi
+  else
+    fail "tcp link"
+    head -5 "$TCP/link.log" 2>/dev/null || true
   fi
 fi
 
