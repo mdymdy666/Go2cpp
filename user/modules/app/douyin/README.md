@@ -299,6 +299,11 @@ headless 验证（Playwright，`headless=True`）：上传页选 61 分钟文件
 显示「长视频」且按钮可用；Feed 与详情 `#/video/64` 均显示「长视频」徽标，
 console/page error 均为 0。
 
+全链路回归：`python3 scripts/e2e_flow.py` → `CONSOLE_ERRORS 0 /
+PAGE_ERRORS 0 / HTTP_ERRORS 0`（上传 8.4 秒素材仍归 `short`，发布/评论/收藏/
+通知链路不受影响）。变异验证：把上限临时改为 1 分钟后 61 秒视频返回 400
+`video_too_long`，还原 60 分钟后同一文件返回 202 + `kind="long"`。
+
 ## 已知限制
 
 - 上传/转码、发表评论、收藏、通知已读、编辑资料：**v2 已接线**（见文末「v2 补全」）；
