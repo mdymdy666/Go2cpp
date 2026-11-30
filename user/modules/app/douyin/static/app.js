@@ -2429,7 +2429,9 @@ async function submitAuth(form) {
     );
     setAuth(data.token, data.user);
     toast(register ? '注册成功，已自动登录' : '登录成功', 'ok');
-    location.hash = '#/feed';
+    // BUG-6：先 replaceState 立即同步地址栏，再手动 render；replaceState 不触发
+    // hashchange，避免 location.hash 赋值与手动 render 的双渲染竞态。
+    history.replaceState(null, '', '#/feed');
     await render();
     refreshUnread();
   } catch (error) {
