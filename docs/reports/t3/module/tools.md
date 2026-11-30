@@ -22,6 +22,19 @@
 | 8 | 结论 | 有条件达标：P1 未修（src 只读），补测与文档已落地 | §8 |
 
 ## 1. 代码正确性（缺陷清单）
+> **C 组收尾（2026-11-30）**：逐条状态与 commit（`feat/isolated`）。
+
+
+| ID | 级别 | 状态 | commit |
+|---|---|---|---|
+| D1 Seek/Read 越界 | P1 | 已修（复核，读路径均判越尾） | 先前 |
+| D2 FromSeconds 浮点越界 UB | P2 | 已修（边界饱和） | 349c3ca |
+| D3 Truncate/Round 负 unit | P2 | 已修（unit<=0 原样返回） | 349c3ca |
+| D4 EventBatch 锁失败吞错 | P2 | 未修（需改公开 API 返回错误） | — |
+| D5 Grow 加法回绕 | P3 | 已修（length_error） | 349c3ca |
+| D6 WriteTo 信任 count | P3 | 已修（复核，计数夹到 available） | 先前 |
+| D7 Truncate 注释矛盾 | P3 | 已修（注释统一为 n>size 报错） | 349c3ca |
+
 
 > `src/tools` 与 `include/go2cpp/tools` 本次**只读**（文件所有权限制），缺陷记录不修。
 

@@ -511,6 +511,22 @@ ctest --test-dir /tmp/build-def-app -N -R '^app_' | tail -1     # Total Tests: 1
 ---
 
 ## 8. 代码正确性缺陷清单（2026-11-18 追加，HEAD `489e7e4`）
+> **C 组收尾（2026-11-30）**：逐条状态与 commit（`feat/isolated`）。
+
+
+| ID | 级别 | 状态 | commit |
+|---|---|---|---|
+| RW-1 MemoryTransport 无写超时 | P1 | 未修（文档-实现矛盾；加 deadline 需 API 变更） | — |
+| RH-6 RoomHub 自线程 Stop terminate | P1 | 已修（先前 C43） | 先前 |
+| ST-1 RemoveReady 越界写 | P2 | 已修（index 越界直接返回） | 09bca69 |
+| ST-2/ST-3 裸 Stream*/table() 契约 | P2 | 未修（需 handle/快照或文档约束） | — |
+| RW-3 关闭/错误事件被丢 | P2 | 未修（需控制事件独立队列） | — |
+| RH-1/RH-2 慢连接踢出不可观测 | P2 | 未修（需 overflow 回调/计数 API） | — |
+| FC-1 decoder 早于配置归一化 | P2 | 已修（NormalizeConnectionConfig） | 09bca69 |
+| FC-2 迟到 DATA 不归还连接窗口 | P2 | 已修（复核，AcknowledgeConnection 已覆盖） | 先前 |
+| FC-5 PRIORITY 环被吞 | P2 | 已修（cycle 即 FailConnection） | 09bca69 |
+| 其余 P3 | P3 | 未修（边界/防御项，见原表） | — |
+
 
 > 审查基线 `489e7e4`；写作期间并行提交使工作树 HEAD 前进到 `8d89d50`（logging 模块），
 > `git diff --name-only 489e7e4..8d89d50 -- src/app include/go2cpp/app` 输出 0 行，

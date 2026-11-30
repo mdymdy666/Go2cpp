@@ -448,6 +448,19 @@ BUILD_DIR=.build-t3-rpc examples/rpc/build_and_run.sh    # 示例 rc=0
 > （注册 `go2cpp_rpc_api_test`，独立 main / 独立 target）。
 
 ## 8. 代码正确性缺陷清单
+> **C 组收尾（2026-11-30）**：逐条状态与 commit（`feat/isolated`）。
+
+
+| ID | 级别 | 状态 | commit |
+|---|---|---|---|
+| D1 ~Client 不等读线程 | P1 | 已修（先前，JoinReader 2s 兜底） | 先前 |
+| D7 set_timeout data race | P1 | 已修（先前，atomic 快照） | 先前 |
+| D2 AddConnection/Stop 生命周期 | P2 | 已修（connections 锁内 Start；Join 自线程 detach） | 2f5a978 |
+| D4 service 裸指针契约 | P2 | 未修（破坏性 API 变更，文档化契约） | — |
+| D14 SendSerialized null UB | P2 | 已修（先前，入口防御 + Writer::Bytes） | 先前 |
+| D17 tcp_no_delay 死字段 | P2 | 已修（先前，接线到 TcpTransport） | 先前 |
+| D3/D5/D6/D8–D13/D15/D16 | P3 | 未修（逐条理由见 §8.6 处置表） | — |
+
 
 审查范围：`src/rpc/{client,server,protocol,transport,registry,status}.cpp`（3,336 行）
 与 `include/go2cpp/rpc/*.hpp`（1,788 行），重点四类：调用生命周期（客户端/服务端析构）、

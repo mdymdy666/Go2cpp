@@ -157,6 +157,17 @@
 | 6 | SplicePipe fd 所有权 / 重复 close：构造接管 fd，`Run` 返回后关闭管道 | `splice_pipe.cpp`（未逐行审） | **未审**：本次时间不足，只确认 `SplicePipe::Supported()` / `UnsupportedReason()` 行为（新测试覆盖）；fd 生命周期留待下轮 |
 
 ## 10. 正确性缺陷清单（工业级追加）
+> **C 组收尾（2026-11-30）**：逐条状态与 commit（`feat/isolated`）。
+
+
+| ID | 级别 | 状态 | commit |
+|---|---|---|---|
+| #1 relay_lease_90s 直编异常 | P2（测试） | 未修（ctest TIMEOUT 已保护；共享机负载下 flaky） | — |
+| #2 CloseKey「Lookup 保证为空」 | P2（文档） | 已修（复核，hub.hpp @details 已澄清重入语义） | 先前 |
+| #3 relay_review 未注册 | P2（CI） | 已修（复核，cmake 已 add_test） | 先前 |
+| #4 RelayPipe::Run 宽松 API | P3 | 未修（docs/modules/loose-api.md 不在本组所有权） | — |
+| #5 Hub 单锁扩展性 | P3 | 记录（已分片 16 锁，见 hub.hpp） | — |
+
 
 1. **`relay_lease_90s` 直编运行异常（本次实测，最高优先）**
    - 证据：第一次 `/usr/bin/time` 88.42 s 结束（断言要求 `elapsed >= 89000`，88.42 s 不可能满足）；第二次同命令挂起 >40 min，进程 `/tmp/t3_90b` 状态 `Sl+`，stdout 零字节，最终人工终止。

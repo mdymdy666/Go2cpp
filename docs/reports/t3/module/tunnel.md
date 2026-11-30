@@ -500,6 +500,19 @@ git diff --stat docs/modules/tunnel.md
 > `src/`、`include/` **只读**：本次未改代码、未 commit；缺陷只记录不修（所有权外）。
 
 ## 8. 代码正确性缺陷清单（模板 §1）
+> **C 组收尾（2026-11-30）**：逐条状态与 commit（`feat/isolated`）。
+
+
+| ID | 级别 | 状态 | commit |
+|---|---|---|---|
+| #1 half-close / #2 CLOSE code | P1 | 已修（§8.5，先前） | 先前 |
+| #3/#5/#9/#10/#11/#12 | P2 | 已修（§8.5，先前） | 先前 |
+| #4 Dispatch 关闭瞬间尾帧 | P2 | 未修（需 PushData 三态 + CLOSE 去重） | — |
+| #8 会话级排队上限 / 按流 credit | P1/P2 | 会话级已修（M4）；按流 WINDOW_UPDATE 未做（协议 v2） | 先前 |
+| #13 取消路径无条件 Shutdown | P2 | 未修（需 EOF/取消区分 + drain 窗口） | — |
+| #14 splice 错误被丢弃 | P3 | 已修（两条路径 WARN） | f7161ae |
+| #6/#7 | P3 | 未修（统计偏差/仅 OOM 可触发） | — |
+
 
 ### 8.1 结论
 

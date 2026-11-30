@@ -24,6 +24,19 @@
 | 8 | 结论 | 达标；P2/P3 记录不修（源码只读），测试与文档完成 | 第 8 节 |
 
 ## 1. 代码正确性缺陷清单
+> **C 组收尾（2026-11-30）**：逐条状态与 commit（`feat/isolated`）。
+
+
+| ID | 级别 | 状态 | commit |
+|---|---|---|---|
+| D1 EvalSymlinks 越根 | P2 | 已修（复核 vol_len 同步重置；变异红/绿通过） | 先前 |
+| D2 Windows 分支未验证 | P3 | 未修（需 Windows CI/wine 对拍） | — |
+| D3 LazyBuffer 越界/Index | P3 | 已修（复核，Append 有上界、Index 不越界） | 先前 |
+| D4 JoinElements 溢出 | P3 | 已修（复核，SIZE_MAX 检查） | 先前 |
+| D5 Walk 同步递归无深度上限 | P3 | 未修（改显式栈属行为变更，留专项） | — |
+| D6 Glob 深度判断 == 改 >= | P3 | 已修 | 8f4079a |
+| D7 调用方文档过期 | P3 | 已修 | 8f4079a |
+
 
 审查范围：`src/path/path.cpp`（292 行）、`src/path/match_impl.hpp`（313 行）、
 `src/path/filepath.cpp`（1367 行）、公开头文件（566 行）。

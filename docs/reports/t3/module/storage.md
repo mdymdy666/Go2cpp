@@ -489,6 +489,22 @@ python3 scripts/scan_public_api.py --max 400 | head -1   # public_methods=2969 t
 ---
 
 ## 9. 代码正确性缺陷清单（2026-11-18 追加，三阶段重做第 2 轮）
+> **C 组收尾（2026-11-30）**：逐条状态与 commit（`feat/isolated`）。
+
+
+| ID | 级别 | 状态 | commit |
+|---|---|---|---|
+| C1 ~Watcher→FlushOffsets UAF | P1 | 已修（先前） | 先前 |
+| R1 WAL 坏批整库打不开 | P1 | 已修（先前 a7dea83，tolerate_corrupt_wal） | a7dea83 |
+| L1/L2 LevelDB LastError/Close UAF | P1 | 已修（先前，返回值副本 + shared_ptr） | 先前 |
+| C2 KV/Watcher 析构 TOCTOU | P2 | 已修（复核，KvLease 锁内判活） | 先前 |
+| C3/C4/C5/L4/F1 | P2 | 已修（§9.7） | 先前 |
+| R2 中部损坏与尾部不区分 | P2 | 未修（需 WalReader 暴露损坏偏移，恢复语义待定） | — |
+| R3 单段 .sst 损坏整库不可用 | P2 | 已修（opt-in repair_corrupt_sstables，默认 fail-fast） | c9aee8f |
+| R4 Windows 目录 sync | P2 | 未修（Windows-only，Linux 环境无法验证） | — |
+| C6/L3/L5/R5/F2 | P3 | 已修（§9.7） | 先前 |
+| O1 >32 列编译期不报错 | P3 | 未修（需 reflect FieldCount constexpr） | — |
+
 
 > 本节按用户新增要求补做：重点 **KV 并发（Watcher/快照）**、**LSM 崩溃恢复**、
 > **LevelDB 适配**、**ORM 反射边界** 四个方向。

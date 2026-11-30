@@ -24,6 +24,21 @@
 | 8 | 结论 | **有条件达标**：补测补齐 API 覆盖；P1 两项需在本模块解冻后修 | §8 |
 
 ## 1. 代码正确性缺陷清单
+> **C 组收尾（2026-11-30）**：逐条状态与 commit（`feat/isolated`）。
+
+
+| ID | 级别 | 状态 | commit |
+|---|---|---|---|
+| P1-1 AttachDatagram 不回调 OnAttached | P1 | 已修（复核，替换 handler 即回调） | 先前 |
+| P1-2 Drain 持 Slot& 跨回调 UAF | P1 | 已修（复核，每轮重取 slots） | 先前 |
+| P2-1 fd 快照复用错配 | P2 | 已修（复核，poll_generation 校验） | 先前 |
+| P2-2 poll 超时 +999 溢出 | P2 | 已修（复核，PollTimeoutMsFromMicros 钳制） | 先前 |
+| P2-3 recv_buffer > INT_MAX | P2 | 已修（复核，BufferBytesToInt 报 EOVERFLOW） | 先前 |
+| P3-1 Close 后端点不清空 | P3 | 已修 | f252e75 |
+| P3-2 Close 重置 token | P3 | 未修（token 生命周期与打开期一致，文档化） | — |
+| P3-3 attached_ 静默丢包 | P3 | 未修（诊断计数需协议层 API） | — |
+| P3-4 负 RTT 未过滤 | P3 | 已修（复核，OnSample 首行过滤） | 先前 |
+
 
 审查范围：`src/rd_net/{socket.cpp 2163 行, event_loop.cpp 1378 行, protocol.cpp 440 行}` + `include/go2cpp/rd_net/{socket,event_loop,protocol,reliability}.hpp`。重点按任务要求覆盖 **socket 选项、event_loop 的 fd 生命周期、reliability 的序号回绕**。
 

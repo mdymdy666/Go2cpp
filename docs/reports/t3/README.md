@@ -10,7 +10,7 @@
 
 | # | 模块 | 报告 | 状态 | 说明 |
 |---|---|---|---|---|
-| 1 | app | `module/app.md` | ✅ 已完成 | 应用层流框架（默认 OFF） |
+| 1 | app | `module/app.md` | ✅ 已完成 | 应用层流框架（默认 OFF）；C 组 09bca69 |
 | 2 | bento | `module/bento.md` | ✅ 已完成 | UDP 传输（默认 OFF） |
 | 3 | bufio | `module/bufio.md` | ✅ 已完成 | 缓冲 IO |
 | 4 | compress | `module/compress.md` | ✅ 已完成 | gzip/CRC |
@@ -32,15 +32,15 @@
 | 20 | network | `module/network.md` | ✅ 已完成 | 网络核心 |
 | 21 | os | `module/os.md` | ✅ 已完成 | OS 抽象 |
 | 22 | p2p | `module/p2p.md` | ✅ 已完成 | P2P NAT |
-| 23 | path | `module/path.md` | ✅ 已完成 | 路径 |
+| 23 | path | `module/path.md` | ✅ 已完成 | 路径；C 组 8f4079a |
 | 24 | platform | `module/platform.md` | ✅ 已完成 | 平台兼容 |
-| 25 | rd_net | `module/rd_net.md` | ✅ 已完成 | JinShan rd::net 兼容 |
-| 26 | reflect | `module/reflect.md` | ✅ 已完成 | 反射序列化 |
-| 27 | relay | `module/relay.md` | ✅ 已完成 | Relay Hub/Pipe |
-| 28 | rpc | `module/rpc.md` | ✅ 已完成 | RPC |
-| 29 | storage | `module/storage.md` | ✅ 已完成 | KV/LevelDB/SQLite/ORM |
-| 30 | tools | `module/tools.md` | ✅ 已完成 | 工具 |
-| 31 | tunnel | `module/tunnel.md` | ✅ 已完成 | 公网 tunnel |
+| 25 | rd_net | `module/rd_net.md` | ✅ 已完成 | JinShan rd::net 兼容；C 组 f252e75 |
+| 26 | reflect | `module/reflect.md` | ✅ 已完成 | 反射序列化；C 组 8ec354f |
+| 27 | relay | `module/relay.md` | ✅ 已完成 | Relay Hub/Pipe；C 组复核 |
+| 28 | rpc | `module/rpc.md` | ✅ 已完成 | RPC；C 组 2f5a978 |
+| 29 | storage | `module/storage.md` | ✅ 已完成 | KV/LevelDB/SQLite/ORM；C 组 c9aee8f |
+| 30 | tools | `module/tools.md` | ✅ 已完成 | 工具；C 组 349c3ca |
+| 31 | tunnel | `module/tunnel.md` | ✅ 已完成 | 公网 tunnel；C 组 f7161ae |
 
 ## 批次计划
 

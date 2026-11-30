@@ -74,6 +74,23 @@
 - 明确不修：scan 出的 8 条 public API 候选保留（`Buffer` 原语与 `MakeFrame` 属公共基础面，删了会破坏模板内联与帧对接）；`bench_reflect_stage` 不接入 CMake（依赖 protobuf/生成代码，按现有约定继续手工直编）。
 
 ## 8. 正确性缺陷清单（FieldList / TypeRegistry / 编解码）
+> **C 组收尾（2026-11-30）**：逐条状态与 commit（`feat/isolated`）。
+
+
+| ID | 级别 | 状态 | commit |
+|---|---|---|---|
+| D1 name 或 id 任一相同即通过 | P2 | 已修（name 为唯一身份） | 8ec354f |
+| D2 紧凑快路径跳过 name | P2 | 已修（零分配 string_view 比较） | 8ec354f |
+| D3 紧凑字段号=声明下标 | P2 | 未修（需稳定字段号/ schema 版本，协议变更） | — |
+| D4 文本直读接受重复键 | P2 | 已修（已见键位图，重复即拒绝） | 8ec354f |
+| D5 缺字段静默取默认值 | P2 | 未修（required/optional 需 FieldDescriptor API 变更） | — |
+| D6 空 payload null 不对称 | P3 | 已修（编码改 {}） | 8ec354f |
+| D7 Fields count 无编译期强制 | P3 | 未修（需宏生成 count） | — |
+| D8 RegisterWithId 同名不同 id | P3 | 未修（文档已提醒） | — |
+| D9 非最短 varint 被接受 | P3 | 未修（兼容性决策） | — |
+| D10 Find 临时 string | P3 | 未修（C++20 异构查找优化项） | — |
+| D11 WriteJsonReflect 缺上限 | P3 | 未修（编译期字段表可控） | — |
+
 
 > 方法：`src/reflect` 与 `include/go2cpp/reflect` 只读审查（HEAD `8d89d50`），缺陷以 `tests/reflect/test_reflect_audit.cpp` 固化现状（`checks=5139 failures=0`）。P0/P1 未发现；下列 P2/P3 均**未修**（`src/` 只读），补测把当前行为钉住，修缺陷时需同步改断言。
 
