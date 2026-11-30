@@ -1657,6 +1657,12 @@ if (GO2CPP_BUILD_EXAMPLES)
             set_tests_properties(go2cpp_${example_target} PROPERTIES TIMEOUT 30)
         endif()
     endforeach()
+    # `io_wait_many_demo` 里用 socketpair + epoll 做 Select/IO 桥接；与并行测试
+    # 同跑时会争 fd 与 epoll 实例，2026-11-30 全量 ctest 抓到一次 0.03 s 失败
+    # （单独 rc=0、all_ok=1）。给它独占窗口。
+    if (TARGET go2cpp_io_wait_many_demo AND GO2CPP_BUILD_TESTS)
+        set_tests_properties(go2cpp_io_wait_many_demo PROPERTIES RUN_SERIAL TRUE)
+    endif()
 endif()
 
 if (GO2CPP_BUILD_BENCHMARKS)
