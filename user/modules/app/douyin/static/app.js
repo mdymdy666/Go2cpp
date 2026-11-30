@@ -1289,12 +1289,10 @@ async function searchResultsHtml(query, type, data) {
   const suggestions = (data && data.suggestions) || [];
   if (!items.length) {
     let fallback = '';
-    if (type === 'video') {
-      const popular = await api('/api/search?type=video&sort=hot&limit=6&browse=1').catch(() => null);
-      if (popular && (popular.items || []).length) {
-        fallback = `<h2 class="section-title">热门推荐</h2>
-          <div class="search-results">${popular.items.map(resultCard).join('')}</div>`;
-      }
+    const popular = await api('/api/search?type=video&sort=hot&limit=6&browse=1').catch(() => null);
+    if (popular && (popular.items || []).length) {
+      fallback = `<h2 class="section-title">热门推荐</h2>
+        <div class="search-results">${popular.items.map(resultCard).join('')}</div>`;
     }
     const what = type === 'user' ? '用户' : type === 'tag' ? '标签' : '视频';
     return `${suggestionChips(suggestions)}
