@@ -209,9 +209,83 @@ HTTP_ERRORS 0`。
 
 ## 已知限制
 
-- 上传/转码、发表评论、收藏、通知已读、编辑资料**接口未接线**（UI 明示演示模式）；
+- 上传/转码、发表评论、收藏、通知已读、编辑资料：**v2 已接线**（见文末「v2 补全」）；
 - 搜索为前端在 `/api/videos?limit=60` 上过滤（无 `/api/search`，60 条规模足够）；
-- 无登录/鉴权：UI 固定以 `user_id=1` 演示；点赞只增不减（后端幂等，无取消接口）；
+- 登录/鉴权：**v2 已接入 HMAC token**（见文末）；点赞只增不减（无取消接口）；
 - `videos` 播放依赖浏览器 H.264 支持；Playwright Chromium 本机可播放；
 - `data/douyin.db` 会因冒烟点赞（幂等）产生一次 `like_count +1`；
 - 无 WebSocket 实时通知、无限流（S2/S9 属后续轮次）。
+
+---
+
+## v2 补全：登录鉴权 / 上传发布 / 评论 / 收藏 / 通知已读 / 资料编辑
+
+> 覆盖上文「演示模式 / 固定 user_id=1」的旧描述；实现见 commit `6543643`。
+
+### 新增 API（写接口需 `Authorization: Bearer <token>`）
+
+| 方法 | 路径 | 说明 | 稳健性 |
+|---|---|---|---|
+| POST | `/api/auth/register` | 手机号（6–20 位）或邮箱 + 密码 + 昵称 → token | 5/min/IP；昵称/账号唯一 409 |
+| POST | `/api/auth/login` | 账号 + 密码 → HMAC token（uid\|exp\|nonce，24 h） | 5/min/IP；**5 次错锁 15 min** |
+| POST | `/api/auth/logout` | 吊销当前 token | 登出后旧 token 401 |
+| GET | `/api/auth/me` | 当前登录用户 | 401 |
+| POST | `/api/videos` | multipart 上传（title/description/tags/video[/cover]） | `Idempotency-Key` 必填；10/h/用户；魔数校验 |
+| POST | `/api/videos/draft` | JSON 存草稿（不上 Feed） | 登录 |
+| POST | `/api/videos/:id/publish` | 草稿 → 审核通过 → published | 仅作者；非法状态 409 |
+| POST | `/api/videos/:id/comments` | 评论/回复（`reply_to`） | 30/min/用户；60 s 同内容去重；敏感词 422 |
+| POST/DELETE | `/api/videos/:id/favorite` | 收藏/取消（幂等） | 重复请求计数只 +1 / -1 |
+| GET | `/api/users/me/favorites` | 我的收藏分页 | 401 |
+| GET | `/api/notifications` | 通知列表 + `unread`（未登录可带 `user_id` 只读） | — |
+| POST | `/api/notifications/:id/read` | 单条已读（只能自己的） | 非本人 404 |
+| POST | `/api/notifications/read-all` | 全部已读 | 返回 updated |
+| PATCH | `/api/users/me` | 昵称（2–20，唯一）/头像/简介（≤200） | 重名 409 |
+
+写接口未登录统一 **401**；点赞/关注改为 token 鉴权，关注只能用自己的账号（越权 403）。
+
+### 上传与转码边界
+
+- 传输层：bento `Request::body` 是完整缓冲（上限 32 MiB），**未实现 500 MB 流式接收**；
+  解析层按 boundary 分段直接写 `data/media/videos 与 data/media/covers`，不复制整文件（S6.2 折中）。
+- ffmpeg 可用时：转码 640×360 h264+aac，抽 0.5 s 封面；失败则保留原文件并标记
+  `video_uploads.transcode_status=pending`（响应含 `transcoded:false` 与错误）。
+- 上传文件魔数必须是 ISO BMFF（`ftyp`），拒绝伪装扩展名（S9.3）。
+
+### 前端（headless 验证）
+
+- `#/login`：登录/注册表单 + 错误提示；token 存 `localStorage`；顶栏显示 `@昵称`。
+- `#/publish`：真实 multipart 上传 → 草稿 → 「发布到 Feed」；loading/成功/失败三态。
+- 详情页：发评论/回复、收藏按钮（★ 已收藏）、comment_count 刷新。
+- 个人主页：作品/收藏双 Tab（收藏仅自己可见）、编辑资料内联表单、退出登录。
+- 消息页：点击单条标记已读、「全部已读」、红点实时更新。
+
+### 测试命令（全部 headless，端口 30080，绑 127.0.0.1）
+
+```bash
+# 1) 构建（只构建 douyin target）
+cd /UserData/CodexWorkSpace/Go2cpp
+cmake -S . -B .build-p204 -DCMAKE_BUILD_TYPE=Release
+ninja -C .build-p204 douyin
+
+# 2) 启动（独立终端；SIGTERM 优雅退出）
+cd user/modules/app/douyin
+/UserData/CodexWorkSpace/Go2cpp/.build-p204/user/modules/app/douyin/douyin --config config.ini --serve
+
+# 3) 全链路 E2E（注册→登录→上传→发布→Feed→评论→收藏→通知→登出）
+python3 user/modules/app/douyin/scripts/e2e_flow.py
+# 期望：CONSOLE_ERRORS 0 / PAGE_ERRORS 0 / HTTP_ERRORS 0；
+#       static/screenshots/09-login.png … 12-favorites.png 刷新
+
+# 4) 旧 UI 冒烟（可选，需未被锁定的账号；旧脚本的点赞/消息步骤现在要求登录）
+python3 user/modules/app/douyin/scripts/screenshot_ui.py
+```
+
+### 本轮未实现（如实标注）
+
+- JWT 刷新/改密/找回密码/注销冷静期；多端会话管理（只吊销当前 token）。
+- 多分辨率转码 + HLS、分片上传/断点续传、转码任务队列（当前同步转码）。
+- 定时发布、人工审核队列、编辑/删除已发布视频、举报/拉黑/青少年模式。
+- 推荐/关注双 Tab、热搜、私信 WS、@提及、自建收藏夹、头像裁剪多尺寸。
+- TSan/LSan、1000 并发压测、kill -9 恢复、对象存储/CDN、结构化日志与 /metrics。
+- 限流为固定窗口（非严格令牌桶）；IP 维度用 `X-Forwarded-For` 首值，缺省 127.0.0.1
+  （bento 请求 DTO 无 peer 地址）。
