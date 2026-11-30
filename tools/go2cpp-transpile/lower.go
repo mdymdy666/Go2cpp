@@ -77,13 +77,14 @@ func chooseNamespace(pkg *Package, namespaces map[string]string) string {
 type lowerer struct {
 	pkg        *Package
 	namespaces map[string]string // importPath -> C++ 命名空间
+	nonNil     map[string]bool   // make 直接产生的 chan 变量（静态非 nil，跳过守卫）
 	lines      []string
 	indent     int
 	tmp        int
 }
 
 func lowerFunc(pkg *Package, fn *Func, namespaces map[string]string) (*CppFunc, error) {
-	l := &lowerer{pkg: pkg, namespaces: namespaces}
+	l := &lowerer{pkg: pkg, namespaces: namespaces, nonNil: make(map[string]bool)}
 	out := &CppFunc{}
 	if fn.IsMain {
 		out.Name = "go_main"
@@ -200,6 +201,9 @@ func (l *lowerer) stmt(s Stmt) error {
 		if err != nil {
 			return err
 		}
+		if id, ok := st.Chan.(*Ident); ok && !l.nonNil[id.Name] {
+			l.emit("if (!(%s).Valid()) { throw std::runtime_error(\"nil channel: Go 语义为永久阻塞（见 docs/plans/task100-deviations-2026-11-30.md）\"); }", ch)
+		}
 		l.emit("(%s).Send(%s);", ch, v)
 		return nil
 	case *BranchStmt:
@@ -221,6 +225,31 @@ func (l *lowerer) stmt(s Stmt) error {
 
 func (l *lowerer) exprStmt(s *ExprStmt) error {
 	if call, ok := s.X.(*CallExpr); ok {
+		// once.Do(func(){...}) -> once.DoNoThrow([&captures]() {...})，贴近 Go 的 panic 语义。
+		if sel, ok := call.Fun.(*SelectorExpr); ok && sel.X != nil && len(call.Args) == 1 {
+			if key, ok := stdMethodKey(sel.X.Type(), sel.Sel); ok && key == "sync.Once.Do" {
+				recv, err := l.expr(sel.X)
+				if err != nil {
+					return err
+				}
+				lit, ok := call.Args[0].(*FuncLit)
+				if !ok {
+					return unsupported(call.Args[0].Pos(), "sync.Once.Do 只支持函数字面量实参")
+				}
+				refs := make([]string, 0, len(lit.Captures))
+				for _, c := range lit.Captures {
+					refs = append(refs, "&"+cppIdent(c))
+				}
+				l.emit("%s.DoNoThrow([%s]() {", recv, strings.Join(refs, ", "))
+				l.indent++
+				if err := l.blockBody(lit.Body); err != nil {
+					return err
+				}
+				l.indent--
+				l.emit("});")
+				return nil
+			}
+		}
 		switch call.Builtin {
 		case "close":
 			ch, err := l.expr(call.Args[0])
@@ -244,6 +273,9 @@ func (l *lowerer) exprStmt(s *ExprStmt) error {
 		ch, err := l.expr(recv.Chan)
 		if err != nil {
 			return err
+		}
+		if id, ok := recv.Chan.(*Ident); ok && !l.nonNil[id.Name] {
+			l.emit("if (!(%s).Valid()) { throw std::runtime_error(\"nil channel: Go 语义为永久阻塞（见 docs/plans/task100-deviations-2026-11-30.md）\"); }", ch)
 		}
 		l.emit("(void)(%s).Recv();", ch)
 		return nil
@@ -276,6 +308,14 @@ func (l *lowerer) printCall(call *CallExpr) error {
 }
 
 func (l *lowerer) assign(s *AssignStmt) error {
+	// make 直接产生的 chan 静态非 nil，后续 send/recv 跳过 nil 守卫。
+	if len(s.Lhs) == 1 && len(s.Rhs) == 1 {
+		if call, ok := s.Rhs[0].(*CallExpr); ok && call.Builtin == "make" {
+			if id, ok := s.Lhs[0].(*Ident); ok && id.Name != "_" {
+				l.nonNil[id.Name] = true
+			}
+		}
+	}
 	// ctx, cancel := context.WithCancel(...)：多返回值 -> C++ 结构化绑定。
 	if s.Define && len(s.Lhs) >= 2 && len(s.Rhs) == 1 {
 		if _, isRecv := s.Rhs[0].(*RecvExpr); !isRecv {
@@ -303,6 +343,9 @@ func (l *lowerer) assign(s *AssignStmt) error {
 			ch, err := l.expr(recv.Chan)
 			if err != nil {
 				return err
+			}
+			if id, ok := recv.Chan.(*Ident); ok && !l.nonNil[id.Name] {
+				l.emit("if (!(%s).Valid()) { throw std::runtime_error(\"nil channel: Go 语义为永久阻塞（见 docs/plans/task100-deviations-2026-11-30.md）\"); }", ch)
 			}
 			tmp := l.newTmp("__recv")
 			l.emit("auto %s = (%s).Recv();", tmp, ch)
@@ -423,6 +466,11 @@ func (l *lowerer) assign(s *AssignStmt) error {
 }
 
 func (l *lowerer) varDecl(s *VarDeclStmt) error {
+	if len(s.Values) == 1 && len(s.Names) == 1 {
+		if call, ok := s.Values[0].(*CallExpr); ok && call.Builtin == "make" {
+			l.nonNil[s.Names[0]] = true
+		}
+	}
 	if len(s.Values) == 0 {
 		for i, name := range s.Names {
 			if name == "_" {

@@ -6,11 +6,13 @@ import (
 	"time"
 )
 
-// Phase C：goroutine + WaitGroup + Mutex + context + time.Sleep 的接口级等价。
-// 输出确定（Mutex 保护 total；Wait 之后再打印；cancel 后的 Done 立即完成）。
+// Phase C：goroutine + WaitGroup + Mutex + RWMutex + Once + context + time.Sleep。
+// 不涉及 chan，保证能在当前运行时构建（.build-t267 缺 channel 符号）下链接运行。
 func main() {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	var rw sync.RWMutex
+	var once sync.Once
 	total := 0
 
 	for i := 0; i < 4; i++ {
@@ -23,7 +25,17 @@ func main() {
 		}()
 	}
 	wg.Wait()
+
+	once.Do(func() {
+		println("once")
+	})
+	once.Do(func() {
+		println("twice")
+	})
+
+	rw.RLock()
 	println(total)
+	rw.RUnlock()
 
 	time.Sleep(time.Millisecond * 1)
 

@@ -62,6 +62,7 @@ var stdMethodMap = map[string]string{
 	"sync.RWMutex.RUnlock": "RUnlock",
 	"sync.RWMutex.Lock":    "Lock",
 	"sync.RWMutex.Unlock":  "Unlock",
+	"sync.Once.Do":         "Do",
 	"context.Context.Done": "Done",
 	"context.Context.Err":  "Err",
 }

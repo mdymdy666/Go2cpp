@@ -887,7 +887,7 @@ func (b *irBuilder) expr(e ast.Expr) (Expr, error) {
 	case *ast.CallExpr:
 		return b.callExpr(x)
 	case *ast.FuncLit:
-		return nil, unsupported(at, "函数字面量只能出现在 go 语句中（P1）")
+		return b.funcLit(x)
 	case *ast.SelectorExpr:
 		return b.selectorExpr(x)
 	case *ast.IndexExpr, *ast.IndexListExpr:

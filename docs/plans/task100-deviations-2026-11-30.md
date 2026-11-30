@@ -12,7 +12,7 @@
 | Go2Cpp 现状 | `go::Chan` 默认构造即 nil（`m_channel == nullptr`）；`Send`/`Recv` 在 nil 上**立即返回 false**，不阻塞（`include/go2cpp/go/chan.go.hpp` 语义边界第 1 条） |
 | 差异性质 | 可观察行为不同：Go 挂起，C++ 继续执行——**必须显式失败**，不能静默继续 |
 | 生成策略 | 对**非 make 直接产生**的 chan 操作（变量/参数/字段），在 send/recv/select 前插入守卫：`if (!ch.Valid()) { throw std::logic_error("nil channel: Go 语义为永久阻塞（见 task100-deviations）"); }`；`make` 产生的 chan 静态非 nil，不插入守卫 |
-| 状态 | **守卫尚未实现**（Phase C 第三刀补）：当前只在本文档记录差异；生成代码对 nil chan 的 send/recv 会静默返回 false。待实现方案见上「生成策略」。 |
+| 状态 | **Phase C 第三刀已实现 throw 守卫**：`ch <- v`、`v := <-ch`、`<-ch` 语句前插入 `if (!ch.Valid()) { throw std::runtime_error(...); }`；`make` 直接产生的 chan 变量静态标记 nonNil 并跳过守卫，函数参数/闭包捕获的 chan 生成守卫。**select 的 per-case 守卫与表达式位置的 `<-ch` 仍未覆盖**（后续补）。 |
 
 ## 2. GC / 所有权
 
@@ -42,7 +42,7 @@
 |---|---|---|---|
 | `sync.Mutex.Lock` | 阻塞直到获得 | 调度器关闭时抛 `std::logic_error` | 直接映射 `go::Mutex::Lock` |
 | `sync.WaitGroup.Wait` | 阻塞 | 同上，抛 `std::logic_error` | 直接映射 |
-| `sync.Once.Do` | f panic 后**仍标记完成** | `Do` 用 `std::call_once`（异常不标记）；`DoNoThrow` 才是 Go 语义 | 默认 `DoNoThrow`（保 Go 语义），在生成代码注释标注「异常被吞」 |
+| `sync.Once.Do` | f panic 后**仍标记完成** | `Do` 用 `std::call_once`（异常不标记）；`DoNoThrow` 才是 Go 语义 | **已实现**：`once.Do(func(){...})` 生成 `once.DoNoThrow([&captures]() {...})`（lower.go exprStmt），异常被吞以保 Go 语义 |
 | `sync.Cond` | 绑定 Mutex | 已有 `go::Cond` | Phase C 第二刀映射 |
 | 拷贝 | 零值可复制 | Mutex/WaitGroup/Once 均 delete 拷贝构造 | **go func 捕获必须按引用**（本轮修复：`[&x]`） |
 

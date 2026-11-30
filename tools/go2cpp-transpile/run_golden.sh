@@ -111,6 +111,7 @@ positive chan2
 positive select_doc
 positive multipkg
 positive concurrency
+positive nilchan
 negative neg_reflect "main.go:3"
 negative neg_cgo "main.go:1"
 negative neg_select "main.go:4"
@@ -179,6 +180,14 @@ if grep -q "go2cpp_pkg_util" "$OUT/multipkg/gen/CMakeLists.txt" 2>/dev/null; the
 if grep -q "go2cpp_pkg_root" "$OUT/concurrency/gen/CMakeLists.txt" 2>/dev/null; then pass "concurrency cmake target"; else fail "concurrency cmake target"; fi
 if grep -q "go::WithCancel" "$CG/main.cpp" 2>/dev/null && grep -q "go::WaitDone" "$CG/main.cpp" 2>/dev/null; then pass "concurrency context mapping"; else fail "concurrency context mapping"; fi
 if grep -q "go2cpp/go/context.go.hpp" "$CG/main.hpp" 2>/dev/null; then pass "concurrency context include"; else fail "concurrency context include"; fi
+NC="$OUT/nilchan/gen"
+if grep -q "Valid()" "$NC/main.cpp" 2>/dev/null && grep -q "runtime_error" "$NC/main.cpp" 2>/dev/null; then pass "nilchan guard"; else fail "nilchan guard"; fi
+if grep -q "#include <stdexcept>" "$NC/main.cpp" 2>/dev/null; then pass "nilchan stdexcept include"; else fail "nilchan stdexcept include"; fi
+if grep -q "go::Once once" "$CG/main.cpp" 2>/dev/null; then pass "concurrency once type"; else fail "concurrency once type"; fi
+if grep -q "once.DoNoThrow" "$CG/main.cpp" 2>/dev/null; then pass "concurrency once DoNoThrow"; else fail "concurrency once DoNoThrow"; fi
+if grep -q "go::RWMutex rw" "$CG/main.cpp" 2>/dev/null; then pass "concurrency rwmutex type"; else fail "concurrency rwmutex type"; fi
+if grep -q "rw.RLock()" "$CG/main.cpp" 2>/dev/null; then pass "concurrency rwmutex rlock"; else fail "concurrency rwmutex rlock"; fi
+if grep -q "void drain(" "$NC/main.cpp" 2>/dev/null; then pass "nilchan drain function"; else fail "nilchan drain function"; fi
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then
