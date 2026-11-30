@@ -411,6 +411,11 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 }
 .comment-form input:focus { border-color: rgba(254, 44, 85, 0.45); }
 .comment-form [hidden] { display: none !important; }
+/* BUG-7：回复框内联到被回复评论下方，保持上下文可见。 */
+.comment-form.inline-reply {
+  margin: 8px 0 14px; padding: 8px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+}
 /* BUG-4：评论字数计数（0/200），到达上限变红提示。 */
 .comment-count {
   flex: none; align-self: center; font-size: 11px; color: var(--faint);

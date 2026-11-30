@@ -722,7 +722,7 @@ async function videoPage(route) {
       </div>
       <section>
         <h2 class="section-title" style="margin:16px 0 10px">评论 <span data-comment-total>${commentItems.length}</span></h2>
-        ${AUTH.user ? `<form class="comment-form" id="commentForm">
+        ${AUTH.user ? `<span id="commentFormAnchor" hidden></span><form class="comment-form" id="commentForm">
           <input id="commentInput" type="text" maxlength="200"
             placeholder="${state.replyTo ? '回复 @' + esc(state.replyUser) : '说点什么…'}" autocomplete="off">
           <span class="comment-count" id="commentCount" title="最多 200 字" aria-live="polite">0/200</span>
@@ -897,8 +897,30 @@ function syncReplyComposer(focus) {
   input.placeholder = state.replyTo ? `回复 @${state.replyUser}` : '说点什么…';
   const cancel = $('#cancelReplyBtn');
   if (cancel) cancel.hidden = !state.replyTo;
+  // BUG-7：回复框内联到被回复评论下方；取消/发送后回到评论区顶部的锚点。
+  const form = $('#commentForm');
+  const anchor = $('#commentFormAnchor');
+  const target = state.replyTo
+    ? document.querySelector(`.comment[data-comment-id="${Number(state.replyTo)}"]`)
+    : null;
+  if (form && anchor) {
+    if (target) {
+      const body = target.querySelector('.comment-body') || target;
+      if (form.parentElement !== body) {
+        form.classList.add('inline-reply');
+        body.append(form);
+      }
+    } else {
+      form.classList.remove('inline-reply');
+      if (anchor.nextElementSibling !== form) anchor.after(form);
+    }
+  }
   if (focus) {
-    input.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (target) {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } else {
+      input.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
     input.focus({ preventScroll: true });
   }
 }
@@ -915,6 +937,13 @@ function highlightComment(id) {
 async function refreshComments(highlightId = 0) {
   const videoId = Number(state.route && state.route.id);
   if (!videoId) return;
+  // BUG-7：刷新列表会重建评论 DOM，先把内联回复框移回锚点，避免被一起清掉。
+  const form = $('#commentForm');
+  const anchor = $('#commentFormAnchor');
+  if (form && anchor && form.closest('#commentList')) {
+    form.classList.remove('inline-reply');
+    anchor.after(form);
+  }
   try {
     const data = await api(`/api/videos/${videoId}/comments?limit=50`);
     const items = data.items || [];
