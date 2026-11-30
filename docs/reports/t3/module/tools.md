@@ -420,3 +420,14 @@ tools/cli: main.cpp ──► registry.cpp ──► commands/doctor/graph.hpp
 | 绿 | 同命令 → **failures=0** |
 
 **结论**：改坏→红→还原→绿成立；变异已还原。临时 runner 在 `.dsh_tmp/`，任务结束已删除；等价可复跑命令为 `GO2CPP_TEST_FILTER=strconv` 的全量测试构建。
+
+## L6 变异（2026-11-30，B4 补齐 @298ccbd）
+
+| 项 | 证据 |
+|---|---|
+| 变异点 | （ 快路径）： → （正数范围边界提前 1 bit） |
+| 红 | 直编 runner 调用 （等价 ）→ **failures=1** |
+| 还原 |  |
+| 绿 | 同命令 → **failures=0** |
+
+**结论**：改坏→红→还原→绿成立；变异已还原。临时 runner 在 ，任务结束已删除；等价可复跑命令为  的全量测试构建。

@@ -376,3 +376,14 @@ cachegrind（`valgrind --tool=cachegrind --cache-sim=yes .build-err9/error_conte
 | 绿 | 同命令 → `checks=12 failures=0` |
 
 **结论**：改坏→红→还原→绿成立；变异已还原，工作区无该文件改动。
+
+## L6 变异（2026-11-30，B4 补齐 @298ccbd）
+
+| 项 | 证据 |
+|---|---|
+| 变异点 | ： → （禁用  根命中快路径） |
+| 红 |  → **checks=12 failures=2** |
+| 还原 |  |
+| 绿 | 同命令 →  |
+
+**结论**：改坏→红→还原→绿成立；变异已还原，工作区无该文件改动。

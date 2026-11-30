@@ -427,3 +427,304 @@ GO111MODULE=off taskset -c 10 go run bench/encoding/go_b3_16m.go
 | 绿 | 同命令 → `[encoding] all checks passed`，rc=0 |
 
 **结论**：改坏→红→还原→绿成立；变异已还原，工作区无该文件改动。
+
+## 9.12 B3 大负载复验与归因（2026-11-30 @298ccbd）
+
+### 9.12.1 同窗 5 轮（16 MiB，，loadavg 0.24，1 轮预热 + 5 轮采样）
+
+| 口径 | 本模块 MiB/s（中位 / CV） | Go 1.27.1 MiB/s（中位 / CV） | 时间比（我/Go） | ≤1.1× |
+|---|---:|---:|---:|:-:|
+| 编码 compute（复用缓冲区） | **5028.8 / 2.44%** | 2170.5 / 1.18% | **0.432×** | ✅ |
+| 解码 compute（） | **2561.9 / 0.60%** | 1800.4 / 0.22% | **0.703×** | ✅ |
+| 编码 alloc（） | 4880.8 / 35.4%（首轮冷页） | 1399.1 / 24.7% | 0.287× | ✅ |
+| 解码 alloc（） | 1954.8 / 18.0%（首轮冷页） | 1520.2 / 2.47% | 0.778× | ✅ |
+
+复跑命令（新增  与 ）：
+
+
+
+### 9.12.2 归因（不粉饰）
+
+- **Go 1.27.1 没有 AVX2/汇编实现**： 只有 、、； 仅命中纯 Go 的 。任务书「Go 用 asm_amd64.s 的 AVX2」前提**不成立**，不存在「SSSE3 比 AVX2 窄 1.46×」的宽度差。
+- 本模块编码 = SSSE3（12 B → 16 字符/轮），对 Go 纯 Go 标量 **2.32× 吞吐**；解码 = 8 字符批量 OR + 256 项直查表，对 Go **1.42×**。
+- 旧  的来源是**测量口径**：旧 bench 只跑 3 轮、无预热，/ 每轮新分配 16–22 MiB（大块 malloc 走 mmap/munmap，首轮缺页）。同机连跑旧 bench 三次，大负载编码中位 **1203.5 → 445.4 → 408.5 → 354.5 MiB/s**（波动 >3×），同窗口还有  占 107% CPU。该比值是冷分配/缺页与邻进程噪声的复合，不是稳定 SIMD 宽度差。
+
+### 9.12.3 物理下限（2.5 GHz，L1 命中）
+
+- 编码：5028.8 MiB/s = 5.27 GB/s = **2.11 B/cycle**。SSSE3 每 12 B 约 23 uops、4-wide 上限 ≈ 2.09 B/cycle；实测与估算上限同量级（≈100%），已接近当前 ISA 宽度的指令吞吐边界。
+- 解码：2561.9 MiB/s = 2.69 GB/s = **1.08 B/cycle**。标量 8 字符循环约 26 uops、上限 ≈ 1.23 B/cycle；实测为上限的 **87%**。
+- **AVX2 解码未做**（如实记录）：它可把解码上限抬到约 4 B/cycle，但当前时间比已 0.703×（≤1.1×），且 Go 无 SIMD；引入 AVX2 还要处理任意字母表与非法字符错误位置回退，收益只是扩大已达标裕度，不改变验收结论，故本轮不做、不冒充达标必需项。
+
+### 9.12.4 结论
+
+- 对 Go 的时间比：编码 compute **0.432×**、解码 compute **0.703×**，均 ≤1.1×；旧 1.46×/1.22× 为 3 轮冷分配噪声，不能复现为稳定比值。
+- 8 模块 L6 之一：见 9.13（本轮新增解码表变异红→绿）。
+
+## 9.13 L6 变异复验（2026-11-30，B4 补齐 @298ccbd）
+
+| 项 | 证据 |
+|---|---|
+| 变异点 | ： → （解码表整体错位） |
+| 红 | [encoding] === encoding module tests ===
+[encoding] Python-referenced data: tests/encoding/testdata/python_vectors.txt
+[encoding] base64: RFC 4648 vectors
+[encoding] base64: URL alphabet
+    rejected std rejects url <- "-_8=" (illegal base64 data at input byte 0)
+    rejected url rejects std <- "+/8=" (illegal base64 data at input byte 0)
+[encoding] base64: padding variants
+[encoding] base64: append semantics
+[encoding] base64: configuration accessors
+[encoding] base64: strict validation
+    rejected illegal char   <- "Zm9v!" (illegal base64 data at input byte 4)
+    rejected space          <- "Zm9 v" (illegal base64 data at input byte 3)
+    rejected newline        <- "Zm9v
+" (illegal base64 data at input byte 4)
+    rejected crlf           <- "Zm9v
+" (illegal base64 data at input byte 4)
+    rejected length 1       <- "Z" (illegal base64 data at input byte 1)
+    rejected length 2       <- "Zg" (illegal base64 data at input byte 2)
+    rejected length 3       <- "Zg=" (illegal base64 data at input byte 3)
+    rejected length 5       <- "Zg===" (illegal base64 data at input byte 5)
+    rejected pad first      <- "=Zg=" (illegal base64 data at input byte 0)
+    rejected pad second     <- "Z=g=" (illegal base64 data at input byte 1)
+    rejected data after pad <- "Zg==Zg==" (illegal base64 data at input byte 2)
+    rejected raw rejects pad <- "Zg==" (illegal base64 data at input byte 2)
+    rejected raw rejects pad only <- "=" (illegal base64 data at input byte 0)
+    rejected raw length 1 mod 4 <- "Z" (illegal base64 data at input byte 0)
+    rejected raw length 5   <- "Zm9vZ" (illegal base64 data at input byte 4)
+[encoding] base64: Strict() padding-bit checks
+    rejected strict: low 2 bits non-zero <- "Zm9=" (illegal base64 data at input byte 2)
+    rejected raw strict: low 4 bits non-zero <- "Zh" (illegal base64 data at input byte 1)
+    rejected raw strict: low 2 bits non-zero <- "Zm9" (illegal base64 data at input byte 1)
+[encoding] hex: known vectors
+[encoding] hex: decode accepts both cases
+[encoding] hex: errors
+    rejected odd length       <- "a" (encoding/hex: odd length hex string)
+    rejected odd length 3     <- "abc" (encoding/hex: odd length hex string)
+    rejected invalid first    <- "zz" (encoding/hex: invalid byte: U+007A 'z')
+    rejected invalid second   <- "0g" (encoding/hex: invalid byte: U+0067 'g')
+    rejected space            <- "ab cd" (encoding/hex: odd length hex string)
+    rejected newline          <- "ab
+" (encoding/hex: odd length hex string)
+[encoding] hex: append semantics
+[encoding] hex: all byte values round-trip
+[encoding] hex: hexcore 与 Hex 逐字节对拍（1 万组随机）
+[encoding] binary: big/little endian known vectors
+[encoding] binary: signed integers (two's complement)
+[encoding] binary: IEEE-754 floats
+[encoding] binary: short input never reads out of bounds
+[encoding] binary: uvarint known vectors
+[encoding] binary: varint zig-zag vectors
+[encoding] binary: uvarint overflow / truncation
+    rejected 10th byte = 0x02         (binary.Uvarint: varint overflows a 64-bit integer)
+    rejected 11 continuation bytes    (binary.Uvarint: varint overflows a 64-bit integer)
+    rejected 10 continuation bytes    (binary.Uvarint: unexpected end of varint)
+    rejected empty                    (binary.Uvarint: unexpected end of varint)
+    rejected single continuation      (binary.Uvarint: unexpected end of varint)
+    rejected two continuations        (binary.Uvarint: unexpected end of varint)
+[encoding] binary: append semantics
+[encoding] csv: basic records
+[encoding] csv: quoted fields
+    rejected quote after space            (record on line 1: bare " in non-quoted-field)
+[encoding] csv: FieldsPerRecord
+[encoding] csv: parse errors
+    rejected bare quote                   (record on line 1: bare " in non-quoted-field)
+    rejected text after closing quote     (record on line 1: extraneous or missing " in quoted-field)
+    rejected unterminated quote           (record on line 1: extraneous or missing " in quoted-field)
+    rejected unterminated at eof          (record on line 1: extraneous or missing " in quoted-field)
+[encoding] csv: writer quoting rules
+[encoding] csv: writer -> reader round-trip
+[encoding] csv: TrimLeadingSpace
+[encoding] csv: Comment
+[encoding] csv: Line/Offset/Flush/IsValidDelimiter
+[encoding] csv: custom delimiter
+[encoding] random: Python reference vectors
+    reading tests/encoding/testdata/python_vectors.txt
+    verified 320 Python vectors over 320 lines
+[encoding] random: base64 round-trip
+[encoding] random: hex round-trip
+[encoding] random: binary round-trip
+[encoding] random: varint round-trip
+[encoding] random: csv round-trip
+[encoding] random: malformed input robustness
+[encoding] scenario 1: JWT decode (base64url raw)
+[encoding] scenario 2: hex dump of a binary file
+[encoding] scenario 3: binary protocol frames
+[encoding] scenario 4: CSV export with hard fields
+[encoding] scenario 5: base64 image (1 MiB)
+    raw=1048584 bytes -> base64=1398112 bytes (ratio 1.333)
+[encoding] scenario 6: LEB128 time-series stream
+    200 samples, 3721 wire bytes (uvarint+varint+BE id)
+[encoding] scenario 7: CSV streaming table (20k rows)
+    rows=20000 cols=6 csv=1205867 bytes
+[encoding] scenario 8: chunked hex stream (1 MiB)
+    raw=1048576 encoded=2097152 chunks(mixed case+odd+invalid) ok
+[encoding] scenario 9: NDJSON audit log with hex digest
+    records=1000 ndjson=188359 bytes (escaped note + 64B digest)
+[encoding] stress: 1 MiB base64 / hex throughput
+[encoding] environment: 1 MiB = 1048576 bytes, single thread, Release/-O2
+[encoding] base64 StdEncoding encode (15 rounds)
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.924 ms    1082.46 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.440 ms    2274.72 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.504 ms    1984.32 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.548 ms    1825.63 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.533 ms    1875.11 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.481 ms    2080.04 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.437 ms    2288.20 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.429 ms    2330.07 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.418 ms    2394.79 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.409 ms    2446.00 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.438 ms    2284.88 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.417 ms    2396.05 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.419 ms    2387.76 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.430 ms    2325.39 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.592 ms    1689.99 MiB/s
+[encoding] base64 StdEncoding encode                  1.00 MiB in    0.409 ms    2446.00 MiB/s
+[encoding] base64 URLEncoding encode (15 rounds)
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.432 ms    2312.99 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.428 ms    2338.77 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.408 ms    2452.73 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.413 ms    2424.17 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.477 ms    2095.01 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.402 ms    2488.55 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.402 ms    2487.47 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.409 ms    2445.19 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.406 ms    2465.17 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.449 ms    2226.98 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.452 ms    2212.69 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.413 ms    2422.44 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.407 ms    2458.10 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.521 ms    1920.99 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.424 ms    2361.24 MiB/s
+[encoding] base64 URLEncoding encode                  1.00 MiB in    0.402 ms    2488.55 MiB/s
+[encoding] base64 StdEncoding decode (15 rounds)
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.501 ms    2661.93 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.433 ms    3082.42 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.416 ms    3203.70 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.422 ms    3160.53 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.515 ms    2587.17 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.641 ms    2080.34 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.449 ms    2968.77 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.427 ms    3123.81 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.428 ms    3111.82 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.440 ms    3033.54 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.542 ms    2459.12 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.622 ms    2145.05 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.654 ms    2038.31 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.667 ms    1999.35 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.638 ms    2088.60 MiB/s
+[encoding] base64 StdEncoding decode                  1.33 MiB in    0.416 ms    3203.70 MiB/s
+[encoding] base64 URLEncoding decode (15 rounds)
+[encoding] base64 URLEncoding decode                  1.33 MiB in    1.245 ms    1070.67 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.657 ms    2028.55 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.658 ms    2027.75 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.647 ms    2060.97 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.640 ms    2084.68 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.650 ms    2051.07 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.673 ms    1980.80 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.662 ms    2014.56 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.662 ms    2012.66 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.660 ms    2019.15 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.666 ms    2002.99 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.659 ms    2022.86 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.569 ms    2341.94 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.418 ms    3189.69 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.418 ms    3187.39 MiB/s
+[encoding] base64 URLEncoding decode                  1.33 MiB in    0.418 ms    3189.69 MiB/s
+[encoding] base64 RawStdEncoding encode (15 rounds)
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.439 ms    2277.91 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.414 ms    2416.26 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.432 ms    2314.36 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.525 ms    1903.57 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.464 ms    2156.42 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.416 ms    2404.26 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.437 ms    2289.93 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.425 ms    2353.79 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.406 ms    2461.99 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.412 ms    2427.51 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.432 ms    2313.53 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.426 ms    2346.13 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.411 ms    2432.68 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.410 ms    2437.90 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.423 ms    2361.65 MiB/s
+[encoding] base64 RawStdEncoding encode               1.00 MiB in    0.406 ms    2461.99 MiB/s
+[encoding] base64 RawStdEncoding decode (15 rounds)
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.486 ms    2741.29 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.448 ms    2973.63 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.420 ms    3172.89 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.415 ms    3215.91 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.443 ms    3012.07 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.415 ms    3214.77 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.435 ms    3066.66 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.456 ms    2921.69 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.435 ms    3063.16 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.464 ms    2874.20 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.464 ms    2873.17 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.444 ms    3004.78 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.433 ms    3079.61 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.429 ms    3107.82 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.417 ms    3196.29 MiB/s
+[encoding] base64 RawStdEncoding decode               1.33 MiB in    0.415 ms    3215.91 MiB/s
+[encoding] hex encode (15 rounds)
+[encoding] hex encode                                 1.00 MiB in    1.414 ms     707.45 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.451 ms     689.13 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.416 ms     706.44 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.392 ms     718.31 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.394 ms     717.50 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.545 ms     647.04 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.369 ms     730.22 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.354 ms     738.37 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.404 ms     712.46 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.417 ms     705.71 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.416 ms     706.05 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.412 ms     708.29 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.369 ms     730.44 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.347 ms     742.19 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.324 ms     755.30 MiB/s
+[encoding] hex encode                                 1.00 MiB in    1.324 ms     755.30 MiB/s
+[encoding] hex decode (15 rounds)
+[encoding] hex decode                                 2.00 MiB in    9.270 ms     215.75 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.454 ms     211.55 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.749 ms     205.15 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.499 ms     210.55 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.429 ms     212.10 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.331 ms     214.33 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.235 ms     216.56 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.462 ms     211.37 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.180 ms     217.86 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.327 ms     214.44 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.230 ms     216.70 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.232 ms     216.63 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.384 ms     213.14 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.301 ms     215.03 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.370 ms     213.44 MiB/s
+[encoding] hex decode                                 2.00 MiB in    9.180 ms     217.86 MiB/s
+[encoding] hex decode (uppercase) (15 rounds)
+[encoding] hex decode (uppercase)                     2.00 MiB in    9.541 ms     209.61 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    9.075 ms     220.39 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    8.793 ms     227.44 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    8.827 ms     226.58 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    8.928 ms     224.01 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    8.758 ms     228.36 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    8.805 ms     227.16 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    8.820 ms     226.77 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    8.693 ms     230.06 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    8.867 ms     225.56 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    8.692 ms     230.10 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    8.792 ms     227.48 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    8.905 ms     224.60 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    9.326 ms     214.45 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in   10.315 ms     193.90 MiB/s
+[encoding] hex decode (uppercase)                     2.00 MiB in    8.692 ms     230.10 MiB/s
+[encoding] stress sink (bytes processed, mod 2^32) = 173015130
+[encoding] B3-1: 1e6 base64/hex encode+decode iterations
+[encoding] B3-1 done: 1e6 iterations in 0.061 s (16445944 ops/s), mismatches=0
+[encoding] B3-2: 100000 fixed-seed random codec roundtrips
+[encoding] B3-2 done: 100000 random roundtrips, mismatches=0
+[encoding] B3-4: mixed (4 MiB + slow chunks + invalid input + 4 threads)
+[encoding] B3-4 done: large+slow+invalid+4 threads ok
+[encoding] all checks passed → **67 条 check/REQUIRE 失败**（ 等）后中止，rc=134 |
+| 还原 |  |
+| 绿 | 同命令 → ，rc=0 |
+
+**结论**：改坏→红→还原→绿成立；变异已还原，工作区无该文件改动。

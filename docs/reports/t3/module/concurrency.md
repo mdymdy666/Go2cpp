@@ -1138,3 +1138,14 @@ Go 的 `select2` 是单线程「写 cap1 → 本地 select 命中」：无锁竞
 | 绿 | 同命令 → `[test] new Channel<T, Cap>: same Select semantics (cap0/cap64)`、`[test] all checks passed` |
 
 **结论**：改坏→红（死锁超时）→还原→绿成立；变异已还原。原并行 agent 正在改 `select.hpp`/`channel.cpp`，故变异点选未冲突的 `channel_data_plane.hpp`，未触碰他人文件。
+
+## L6 变异（2026-11-30，B4 补齐 @298ccbd）
+
+| 项 | 证据 |
+|---|---|
+| 变异点 | （）： 后插入 （成功取出却报 would-block，值被吞） |
+| 红 | （直编 ）→ **timeout 120s 死锁**，仅反复打印 futex 阻塞告警，无  |
+| 还原 |  |
+| 绿 | 同命令 → 、 |
+
+**结论**：改坏→红（死锁超时）→还原→绿成立；变异已还原。原并行 agent 正在改 /，故变异点选未冲突的 ，未触碰他人文件。
