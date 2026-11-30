@@ -8,28 +8,22 @@
   ],
   "packages": {
     "fmt": {
-      "go2cpp_headers": [
-        "go2cpp/fmt.hpp"
-      ],
+      "go2cpp_headers": [],
       "cmake_target": null,
-      "status": "missing",
-      "note": "Printf/Sprintf 等 API 级映射待 Phase D"
+      "status": "implemented-pattern",
+      "note": "Println/Printf/Sprintf 内联 go_sprintf（%d/%s/%v/%w）"
     },
     "errors": {
-      "go2cpp_headers": [
-        "go2cpp/go/error.go.hpp"
-      ],
+      "go2cpp_headers": [],
       "cmake_target": null,
-      "status": "missing",
-      "note": "New/Wrap/Is/As 语义需对照 Error 链"
+      "status": "partial",
+      "note": "New 退化为消息字符串；Is/As/Wrap 需 error 链，未映射"
     },
     "strings": {
-      "go2cpp_headers": [
-        "go2cpp/strings.hpp"
-      ],
+      "go2cpp_headers": [],
       "cmake_target": null,
-      "status": "missing",
-      "note": "Builder/Split/Replace 等"
+      "status": "implemented-pattern",
+      "note": "Contains/HasPrefix/HasSuffix/ToUpper/TrimSpace/ReplaceAll"
     },
     "sync": {
       "go2cpp_headers": [
@@ -77,15 +71,65 @@
       ],
       "cmake_target": null,
       "status": "missing",
-      "note": "结构体 tag/反射受限，Phase D 再评估"
+      "note": "Marshal/Unmarshal 依赖反射与 struct tag，明确不硬造"
     },
     "os": {
       "go2cpp_headers": [
         "go2cpp/os/"
       ],
       "cmake_target": null,
+      "status": "partial",
+      "note": "Getenv/Exit 已实现；ReadFile/WriteFile/Args 需 []byte/参数映射，missing"
+    },
+    "strconv": {
+      "go2cpp_headers": [],
+      "cmake_target": null,
+      "status": "partial",
+      "note": "Itoa/FormatInt 已实现；Atoi/ParseInt 需多返回值 error，标 missing"
+    },
+    "math": {
+      "go2cpp_headers": [],
+      "cmake_target": null,
+      "status": "implemented-pattern",
+      "note": "Abs/Max/Min/Sqrt/Pow -> std::"
+    },
+    "net/url": {
+      "go2cpp_headers": [],
+      "cmake_target": null,
+      "status": "partial",
+      "note": "QueryEscape 已实现；Parse 需结构体，missing"
+    },
+    "path/filepath": {
+      "go2cpp_headers": [],
+      "cmake_target": null,
+      "status": "partial",
+      "note": "Join/Base/Dir -> std::filesystem；Glob/Walk 未映射"
+    },
+    "io": {
+      "go2cpp_headers": [],
+      "cmake_target": null,
       "status": "missing",
-      "note": "文件/环境变量 API 待登记"
+      "note": "ReadAll/Copy 需要 []byte 切片，IR 不支持切片"
+    },
+    "sort": {
+      "go2cpp_headers": [],
+      "cmake_target": null,
+      "status": "missing",
+      "note": "Ints/Strings/Slice 需要切片与 less 函数"
+    },
+    "bytes": {
+      "go2cpp_headers": [
+        "go2cpp/bufio/"
+      ],
+      "cmake_target": null,
+      "status": "missing",
+      "note": "bytes.Buffer 需要结构体方法，IR 不支持方法"
+    },
+    "sync/atomic": {
+      "go2cpp_headers": [],
+      "cmake_target": null,
+      "status": "missing",
+      "note": "AddInt64/LoadInt64/StoreInt64 需要变量类型变成 std::atomic，IR 不支持"
     }
   }
 }

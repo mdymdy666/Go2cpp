@@ -130,6 +130,10 @@ negative neg_json 'import "encoding/json"'
 negative neg_asm "main.s:1"
 negative neg_ptr "main.go:5"
 negative neg_generic "main.go:3"
+negative neg_sort 'import "sort"'
+negative neg_bytes 'import "bytes"'
+negative neg_atomic 'import "sync/atomic"'
+negative neg_io 'selector EOF'
 
 # Phase B：多包产物检查（两个包文件、CMake 依赖、命名空间、跨包调用）。
 MP="$OUT/multipkg/gen"
@@ -260,8 +264,9 @@ fi
 
 
 TCP="$OUT/tcp/gen"
+TCP_PORT=$((30100 + RANDOM % 100))
 if grep -q "go2cpp::net::Socket::CreateTCP" "$TCP/main.cpp" 2>/dev/null; then pass "tcp create socket"; else fail "tcp create socket"; fi
-if grep -q "IPv4Address addr(INADDR_ANY, 30012)" "$TCP/main.cpp" 2>/dev/null; then pass "tcp listen 30012"; else fail "tcp listen 30012"; fi
+if grep -q "IPv4Address addr(INADDR_ANY, 30014)" "$TCP/main.cpp" 2>/dev/null; then pass "tcp listen 30014"; else fail "tcp listen 30014"; fi
 if grep -q "listener->accept()" "$TCP/main.cpp" 2>/dev/null; then pass "tcp accept"; else fail "tcp accept"; fi
 
 TCP_BIN="$TCP/echobin"
@@ -275,6 +280,7 @@ cleanup_tcp() {
 }
 trap 'cleanup_http; cleanup_tcp' EXIT
 if [ -f "$HTTP_LINK_DIR/libgo2cpp_network.so" ]; then
+  sed -i "s/30014/$TCP_PORT/g" "$TCP/main.cpp"
   if "$CXX" -std=c++20 -I"$ROOT/include" "$TCP/main.cpp" \
       -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
       -lgo2cpp_network -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
@@ -286,9 +292,9 @@ if [ -f "$HTTP_LINK_DIR/libgo2cpp_network.so" ]; then
     TCP_PID=$!
     ECHO=""
     for _ in $(seq 1 30); do
-      ECHO=$(python3 -c 'import socket,sys
+      ECHO=$(TCP_PORT="$TCP_PORT" python3 -c 'import os,socket
 try:
-    s=socket.create_connection(("127.0.0.1",30012),1)
+    s=socket.create_connection(("127.0.0.1",int(os.environ["TCP_PORT"])),1)
     s.sendall(b"ping-tcp")
     print(s.recv(64).decode())
     s.close()
@@ -297,6 +303,20 @@ except Exception:
       if [ "$ECHO" = "ping-tcp" ]; then break; fi
       sleep 0.1
     done
+    TCG="$OUT/tcp_client/gen"
+    sed -i "s/30014/$TCP_PORT/g" "$TCG/main.cpp"
+    if "$CXX" -std=c++20 -I"$ROOT/include" "$TCG/main.cpp" \
+        -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+        -lgo2cpp_network -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+        -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+        -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+        -lpthread -o "$TCG/tcpclient" 2>"$TCG/link.log"; then
+      pass "tcp_client link"
+      TCOUT=$("$TCG/tcpclient" 2>&1)
+      if [ "$TCOUT" = "ping-tcp" ]; then pass "tcp_client body"; else fail "tcp_client body"; fi
+    else
+      fail "tcp_client link"
+    fi
     cleanup_tcp
     TCP_PID=""
     if [ "$ECHO" = "ping-tcp" ]; then pass "tcp echo"; else fail "tcp echo"; fi
@@ -310,11 +330,10 @@ fi
 HCG="$OUT/http_client/gen"
 if grep -q 'client.get("http://127.0.0.1:30010/hello")' "$HCG/main.cpp" 2>/dev/null; then pass "http_client url"; else fail "http_client url"; fi
 TCG="$OUT/tcp_client/gen"
-if grep -q 'IPv4Address addr(inet_addr("127.0.0.1"), 30012)' "$TCG/main.cpp" 2>/dev/null; then pass "tcp_client addr"; else fail "tcp_client addr"; fi
+if grep -q 'IPv4Address addr(inet_addr("127.0.0.1")' "$TCG/main.cpp" 2>/dev/null; then pass "tcp_client addr"; else fail "tcp_client addr"; fi
 
-# 客户端真实连接验证：重新起 http（30010）与 tcp（30012）server。
+# 客户端真实连接验证：重新起 http（30010）与 tcp（30014）server。
 HTTP_BIN2="$OUT/http/gen/httpbin"
-TCP_BIN2="$OUT/tcp/gen/echobin"
 CLIENT_HTTP_PID=""
 CLIENT_TCP_PID=""
 cleanup_clients() {
@@ -347,25 +366,6 @@ if [ -x "$HTTP_BIN2" ]; then
   CLIENT_HTTP_PID=""
 fi
 
-if [ -x "$TCP_BIN2" ]; then
-  "$TCP_BIN2" >"$OUT/tcp/client_server.log" 2>&1 &
-  CLIENT_TCP_PID=$!
-  sleep 0.5
-  if "$CXX" -std=c++20 -I"$ROOT/include" "$TCG/main.cpp" \
-      -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
-      -lgo2cpp_network -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
-      -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
-      -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
-      -lpthread -o "$TCG/tcpclient" 2>"$TCG/link.log"; then
-    pass "tcp_client link"
-    TCOUT=$("$TCG/tcpclient" 2>&1)
-    if [ "$TCOUT" = "ping-tcp" ]; then pass "tcp_client body"; else fail "tcp_client body"; fi
-  else
-    fail "tcp_client link"
-  fi
-  kill -KILL "$CLIENT_TCP_PID" 2>/dev/null
-  CLIENT_TCP_PID=""
-fi
 
 
 HPG="$OUT/http_post/gen"
@@ -459,6 +459,30 @@ run_stdlib_case stdlib_math
 run_stdlib_case stdlib_url
 run_stdlib_case stdlib_path
 run_stdlib_case stdlib_os
+
+
+# P2 第三批：映射表状态与各用例产物断言。
+if grep -q '"status": "implemented-pattern"' "$HERE/stdlib_map.json" 2>/dev/null; then pass "stdlib_map implemented"; else fail "stdlib_map implemented"; fi
+if grep -q '"status": "missing"' "$HERE/stdlib_map.json" 2>/dev/null; then pass "stdlib_map missing"; else fail "stdlib_map missing"; fi
+if grep -q 'go_sprintf' "$SD/main.cpp" 2>/dev/null; then pass "stdlib helper injected"; else fail "stdlib helper injected"; fi
+if [ -x "$SD/stdlibbin" ]; then pass "stdlib binary"; else fail "stdlib binary"; fi
+if [ -x "$OUT/stdlib_math/gen/bin" ]; then pass "stdlib_math binary"; else fail "stdlib_math binary"; fi
+if [ -x "$OUT/stdlib_url/gen/bin" ]; then pass "stdlib_url binary"; else fail "stdlib_url binary"; fi
+if [ -x "$OUT/stdlib_path/gen/bin" ]; then pass "stdlib_path binary"; else fail "stdlib_path binary"; fi
+if [ -x "$OUT/stdlib_os/gen/bin" ]; then pass "stdlib_os binary"; else fail "stdlib_os binary"; fi
+STDLIB_LINES=$(wc -l <"$OUT/stdlib/gen/main.cpp" 2>/dev/null || echo 0)
+if [ "$STDLIB_LINES" -gt 20 ]; then pass "stdlib generated size"; else fail "stdlib generated size"; fi
+if "$OUT/stdlib_url/gen/bin" 2>/dev/null | grep -q 'a+b%26c'; then pass "stdlib_url escape"; else fail "stdlib_url escape"; fi
+MATH_LINES=$("$OUT/stdlib_math/gen/bin" 2>/dev/null | wc -l)
+if [ "$MATH_LINES" -eq 5 ]; then pass "stdlib_math line count"; else fail "stdlib_math line count"; fi
+if "$OUT/stdlib_path/gen/bin" 2>/dev/null | grep -q 'a/b'; then pass "stdlib_path join"; else fail "stdlib_path join"; fi
+
+
+if "$OUT/stdlib_os/gen/bin" 2>/dev/null | grep -q 'hello2'; then pass "stdlib_os getenv"; else fail "stdlib_os getenv"; fi
+PATH_LINES=$("$OUT/stdlib_path/gen/bin" 2>/dev/null | wc -l)
+if [ "$PATH_LINES" -eq 3 ]; then pass "stdlib_path line count"; else fail "stdlib_path line count"; fi
+URL_LINES=$("$OUT/stdlib_url/gen/bin" 2>/dev/null | wc -l)
+if [ "$URL_LINES" -eq 1 ]; then pass "stdlib_url line count"; else fail "stdlib_url line count"; fi
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then
