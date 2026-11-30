@@ -1,6 +1,9 @@
-# 媒体与备份不入库：可由 scripts/seed_data.py 一键复现（60 个 ffmpeg 合成片，
-# 约 1.5 分钟）。数据库与 manifest 入库，保证「SQL 数字可审计」。
-data/media/
+# 媒体与备份不入库：60 段真实视频由 scripts/fetch_pexels_videos.py 下载
+# Pexels 素材后，经 scripts/import_real_videos.py 裁剪导入（见 REAL-SOURCES.json）。
+# 数据库与 manifest 入库，保证「SQL 数字可审计」。
+data/media/*
+!data/media/REAL-SOURCES.json
+data/media.backup-*/
 data/backup-*/
 data/douyin.db-wal
 data/douyin.db-shm
