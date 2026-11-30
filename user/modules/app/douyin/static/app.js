@@ -22,6 +22,8 @@ const state = {
   feed: { items: [], cursor: 0, done: false, loading: false, count: 0, total: 0, tab: 'recommend', degraded: false },
   feedObserver: null,
   seen: loadSeen(),
+  feedRestore: false,
+  feedScroll: 0,
   searchType: 'video',
   searchSort: 'hot',
   notifications: [],
@@ -378,6 +380,17 @@ function feedCard(video) {
 
 async function feedPage() {
   const tab = state.feed.tab === 'following' ? 'following' : 'recommend';
+  // BUG-9：从详情页后退时复用已加载列表与滚动位置，不重新生成推荐流。
+  const cached = state.feedRestore && state.feed.tab === tab && state.feed.items.length > 0;
+  if (cached) {
+    const subtitle = tab === 'following'
+      ? '关注作者的最新作品 · 时间倒序'
+      : '热度 × 48h 时效衰减 · 新作者加权';
+    return pageHead(tab === 'following' ? '关注' : '推荐', subtitle, `共 ${state.feed.total} 条`) +
+      feedTabsHtml(tab) +
+      `<div class="feed-grid" id="feedList">${state.feed.items.map(feedCard).join('')}</div>
+       <div class="feed-more" id="feedSentinel">${state.feed.done ? `已经到底了 · 共 ${state.feed.count} 条` : '上滑加载更多'}</div>`;
+  }
   state.feed = { items: [], cursor: 0, done: false, loading: false, count: 0, total: 0, tab, degraded: false };
   if (tab === 'following' && !AUTH.token) {
     return pageHead('关注', '只看你关注作者的作品', '需登录') + feedTabsHtml(tab) +
@@ -2287,6 +2300,11 @@ function setActiveTab(name) {
 
 async function render() {
   const route = parseRoute();
+  const previous = state.route;
+  if (previous && previous.name === 'feed') state.feedScroll = window.scrollY;
+  state.feedRestore = Boolean(
+    route.name === 'feed' && previous && previous.name !== 'feed' &&
+    state.feed.items.length > 0);
   state.route = route;
   if (route.name !== 'video' || Number(route.id) !== Number(state.replyVideoId)) {
     state.replyTo = 0;
@@ -2300,7 +2318,7 @@ async function render() {
   const token = ++state.renderToken;
   const view = $('#view');
   view.innerHTML = loadingView(route);
-  window.scrollTo(0, 0);
+  if (!state.feedRestore) window.scrollTo(0, 0);
   try {
     let html;
     if (route.name === 'video') html = await videoPage(route);
@@ -2326,7 +2344,13 @@ async function render() {
 }
 
 function afterRender(route) {
-  if (route.name === 'feed') setupFeedObserver();
+  if (route.name === 'feed') {
+    setupFeedObserver();
+    if (state.feedRestore) {
+      window.scrollTo(0, Number(state.feedScroll) || 0);
+      state.feedRestore = false;
+    }
+  }
   if (route.name === 'video') {
     const player = $('#player');
     const wrap = $('#playerWrap');
