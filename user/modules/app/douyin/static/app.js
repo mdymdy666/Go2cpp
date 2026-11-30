@@ -2371,10 +2371,16 @@ function afterRender(route) {
     if (state.feedRestore) {
       const target = Number(state.feedScroll) || 0;
       state.feedRestore = false;
-      // 封面懒加载会撑高文档，单次 scrollTo 可能被浏览器截断到当时的
-      // 最大滚动高度；分几次校正（BUG-9）。
-      [0, 150, 400].forEach((delay) =>
-        window.setTimeout(() => window.scrollTo(0, target), delay));
+      // 封面懒加载会撑高文档，单次 scrollTo 会被截断到当时的最大滚动高度；
+      // 反复校正直到到位（上限约 2s），再放弃（BUG-9）。
+      let tries = 0;
+      const restore = () => {
+        window.scrollTo(0, target);
+        if (Math.abs(window.scrollY - target) > 2 && tries++ < 24) {
+          window.setTimeout(restore, 80);
+        }
+      };
+      restore();
     }
   }
   if (route.name === 'video') {
