@@ -78,6 +78,17 @@ func (p *CppPackage) buildHeader(depFiles map[string]string) string {
 	fmt.Fprintf(&b, "#include <cstddef>\n#include <cstdint>\n#include <string>\n#include <tuple>\n\n")
 	fmt.Fprintf(&b, "namespace %s {\n", p.Namespace)
 	fmt.Fprintf(&b, "namespace go = go2cpp::go;\n\n")
+	for _, st := range p.Structs {
+		fmt.Fprintf(&b, "struct %s {\n", st.Name)
+		for _, f := range st.Fields {
+			ft, err := cppType(f.Type, Pos{})
+			if err != nil {
+				ft = "std::int64_t"
+			}
+			fmt.Fprintf(&b, "  %s %s;\n", ft, cppIdent(f.Name))
+		}
+		fmt.Fprintf(&b, "};\n\n")
+	}
 	for _, fn := range p.Funcs {
 		fmt.Fprintf(&b, "%s;\n", fn.decl())
 	}
@@ -92,7 +103,7 @@ func (p *CppPackage) buildSource() string {
 	fmt.Fprintf(&b, "// 源包: %s\n", p.ImportPath)
 	fmt.Fprintf(&b, "#include %q\n\n", p.FileBase+".hpp")
 	fmt.Fprintf(&b, "#include <chrono>\n#include <functional>\n#include <iostream>\n#include <stdexcept>\n")
-	fmt.Fprintf(&b, "#include <tuple>\n#include <utility>\n#include <vector>\n")
+	fmt.Fprintf(&b, "#include <algorithm>\n#include <tuple>\n#include <utility>\n#include <vector>\n")
 	if p.NeedsStdlib {
 		fmt.Fprintf(&b, "#include <algorithm>\n#include <cctype>\n#include <cmath>\n#include <cstdlib>\n#include <filesystem>\n#include <sstream>\n#include <string>\n#include <vector>\n")
 	}

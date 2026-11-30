@@ -53,6 +53,18 @@ func posOf(fset *token.FileSet, srcDir string, p token.Pos) Pos {
 // Typed IR
 // ---------------------------------------------------------------------------
 
+// StructType 是用户定义的 type T struct{...}。
+type StructType struct {
+	Name   string
+	Fields []StructField
+}
+
+// StructField 是结构体字段。
+type StructField struct {
+	Name string
+	Type types.Type
+}
+
 type Package struct {
 	Name        string
 	SrcDir      string
@@ -61,6 +73,7 @@ type Package struct {
 	HasMain     bool
 	HasGo       bool
 	NeedsStdlib bool // lowering 用到了内联标准库 helper
+	Structs     []*StructType
 }
 
 type Func struct {
@@ -101,6 +114,20 @@ type Ident struct {
 }
 
 // SelectorExpr 是跨包函数引用（pkg.Func）；Phase B 只支持包级函数。
+// StructLit 是 T{...} 字面量（位置式）。
+type StructLit struct {
+	ExprBase
+	TypeName string
+	Elems    []Expr
+}
+
+// FieldExpr 是结构体字段访问 x.F。
+type FieldExpr struct {
+	ExprBase
+	X   Expr
+	Sel string
+}
+
 // SliceLit 是 []T{...} 字面量。
 type SliceLit struct {
 	ExprBase
@@ -326,7 +353,31 @@ func BuildIR(project *Project) (*Package, error) {
 				if d.Tok == token.IMPORT {
 					continue // import 已在 loader 中全部拒绝；这里只做跳过。
 				}
-				return nil, unsupported(b.pos(d.Pos()), "包级声明（P1 只支持函数，不支持 var/const/type）")
+				if d.Tok == token.TYPE {
+					for _, spec := range d.Specs {
+						ts, ok := spec.(*ast.TypeSpec)
+						if !ok {
+							return nil, unsupported(b.pos(spec.Pos()), "非 TypeSpec 的类型声明")
+						}
+						st, ok := ts.Type.(*ast.StructType)
+						if !ok {
+							return nil, unsupported(b.pos(ts.Pos()), "type %s（P3 只支持 struct 类型）", ts.Name.Name)
+						}
+						strukt := &StructType{Name: ts.Name.Name}
+						for _, f := range st.Fields.List {
+							if len(f.Names) == 0 {
+								return nil, unsupported(b.pos(f.Pos()), "嵌入字段（P3 未实现）")
+							}
+							ft := b.info.TypeOf(f.Type)
+							for _, n := range f.Names {
+								strukt.Fields = append(strukt.Fields, StructField{Name: n.Name, Type: ft})
+							}
+						}
+						pkg.Structs = append(pkg.Structs, strukt)
+					}
+					continue
+				}
+				return nil, unsupported(b.pos(d.Pos()), "包级声明（只支持函数与 struct 类型）")
 			default:
 				return nil, unsupported(b.pos(decl.Pos()), "包级声明 %T", decl)
 			}
@@ -1003,6 +1054,15 @@ func (b *irBuilder) selectorExpr(x *ast.SelectorExpr) (Expr, error) {
 			return nil, unsupported(at, "同包函数引用 %s（Phase C 未实现）", x.Sel.Name)
 		}
 		return &SelectorExpr{ExprBase: ExprBase{At: at, Typ: typ}, PkgPath: obj.Pkg().Path(), Sel: x.Sel.Name}, nil
+	case *types.Var:
+		if obj.IsField() {
+			recv, err := b.expr(x.X)
+			if err != nil {
+				return nil, err
+			}
+			return &FieldExpr{ExprBase: ExprBase{At: at, Typ: typ}, X: recv, Sel: x.Sel.Name}, nil
+		}
+		return nil, unsupported(at, "包级变量 %s（P3 未实现）", x.Sel.Name)
 	case *types.Const:
 		if obj.Pkg() == nil {
 			return nil, unsupported(at, "无包常量 %s", x.Sel.Name)
@@ -1019,9 +1079,25 @@ func (b *irBuilder) compositeLit(x *ast.CompositeLit) (Expr, error) {
 	if t == nil {
 		return nil, unsupported(at, "无法确定复合字面量类型")
 	}
+	if named, ok := types.Unalias(t).(*types.Named); ok {
+		if _, isStruct := named.Underlying().(*types.Struct); isStruct {
+			var elems []Expr
+			for _, e := range x.Elts {
+				if _, isKV := e.(*ast.KeyValueExpr); isKV {
+					return nil, unsupported(at, "命名结构体字面量（P3 只支持位置式）")
+				}
+				v, err := b.expr(e)
+				if err != nil {
+					return nil, err
+				}
+				elems = append(elems, v)
+			}
+			return &StructLit{ExprBase: ExprBase{At: at, Typ: t}, TypeName: named.Obj().Name(), Elems: elems}, nil
+		}
+	}
 	sl, ok := types.Unalias(t).(*types.Slice)
 	if !ok {
-		return nil, unsupported(at, "复合字面量类型 %s（P3 只支持 []T 字面量）", typeName(t))
+		return nil, unsupported(at, "复合字面量类型 %s（P3 只支持 []T 与 struct 字面量）", typeName(t))
 	}
 	var elems []Expr
 	for _, e := range x.Elts {

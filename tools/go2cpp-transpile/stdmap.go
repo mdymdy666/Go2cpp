@@ -25,6 +25,8 @@ var allowedStdlib = map[string]bool{
 	"net/url":       true,
 	"path/filepath": true,
 	"os":            true,
+	"sort":          true,
+	"bytes":         true,
 }
 
 // stdTypeMap：Go 命名类型 -> C++ 类型（键为 "pkg.Name"）。
@@ -37,6 +39,7 @@ var stdTypeMap = map[string]string{
 	"context.Context": "go::ContextPtr",
 	"time.Duration":   "go::Duration",
 	"time.Time":       "go::Time",
+	"bytes.Buffer":    "std::string",
 }
 
 // stdFuncMap：Go 包级函数 -> C++ 可调用符号。
@@ -63,19 +66,22 @@ var stdConstMap = map[string]string{
 
 // stdMethodMap：Go 方法 -> C++ 方法名。同名也登记，用于校验 receiver 类型与 API 覆盖。
 var stdMethodMap = map[string]string{
-	"sync.WaitGroup.Add":   "Add",
-	"sync.WaitGroup.Done":  "Done",
-	"sync.WaitGroup.Wait":  "Wait",
-	"sync.Mutex.Lock":      "Lock",
-	"sync.Mutex.Unlock":    "Unlock",
-	"sync.Mutex.TryLock":   "TryLock",
-	"sync.RWMutex.RLock":   "RLock",
-	"sync.RWMutex.RUnlock": "RUnlock",
-	"sync.RWMutex.Lock":    "Lock",
-	"sync.RWMutex.Unlock":  "Unlock",
-	"sync.Once.Do":         "Do",
-	"context.Context.Done": "Done",
-	"context.Context.Err":  "Err",
+	"sync.WaitGroup.Add":       "Add",
+	"sync.WaitGroup.Done":      "Done",
+	"sync.WaitGroup.Wait":      "Wait",
+	"sync.Mutex.Lock":          "Lock",
+	"sync.Mutex.Unlock":        "Unlock",
+	"sync.Mutex.TryLock":       "TryLock",
+	"sync.RWMutex.RLock":       "RLock",
+	"sync.RWMutex.RUnlock":     "RUnlock",
+	"sync.RWMutex.Lock":        "Lock",
+	"sync.RWMutex.Unlock":      "Unlock",
+	"sync.Once.Do":             "Do",
+	"context.Context.Done":     "Done",
+	"context.Context.Err":      "Err",
+	"bytes.Buffer.WriteString": "WriteString",
+	"bytes.Buffer.String":      "String",
+	"bytes.Buffer.Reset":       "Reset",
 }
 
 // stdKey 拼接映射表的键。

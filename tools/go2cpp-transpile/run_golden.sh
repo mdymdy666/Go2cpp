@@ -122,6 +122,7 @@ positive stdlib_url
 positive stdlib_path
 positive stdlib_os
 positive slice_basic
+positive slice_struct
 positive select_nil
 positive stdlib
 negative neg_reflect "main.go:3"
@@ -131,10 +132,10 @@ negative neg_json 'import "encoding/json"'
 negative neg_asm "main.s:1"
 negative neg_ptr "main.go:5"
 negative neg_generic "main.go:3"
-negative neg_sort 'import "sort"'
-negative neg_bytes 'import "bytes"'
+negative neg_crypto 'import "crypto/sha256"'
+negative neg_regexp 'import "regexp"'
 negative neg_atomic 'import "sync/atomic"'
-negative neg_io 'selector EOF'
+negative neg_io '包级变量 EOF'
 
 # Phase B：多包产物检查（两个包文件、CMake 依赖、命名空间、跨包调用）。
 MP="$OUT/multipkg/gen"
@@ -501,6 +502,31 @@ if "$CXX" -std=c++20 -I"$ROOT/include" "$SL/main.cpp" \
 else
   fail "slice_basic link"
 fi
+
+
+SS="$OUT/slice_struct/gen"
+if grep -q 'struct Point' "$SS/main.hpp" 2>/dev/null; then pass "slice_struct header"; else fail "slice_struct header"; fi
+if "$CXX" -std=c++20 -I"$ROOT/include" "$SS/main.cpp" \
+    -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+    -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+    -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+    -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+    -lpthread -o "$SS/bin" 2>"$SS/link.log"; then
+  pass "slice_struct link"
+  SSCPP=$("$SS/bin" 2>&1)
+  SSGO=$(cd "$HERE/testdata/slice_struct" && /usr/local/go/bin/go run . 2>&1)
+  if [ "$SSCPP" = "$SSGO" ]; then pass "slice_struct output"; else fail "slice_struct output"; fi
+else
+  fail "slice_struct link"
+fi
+
+
+if grep -q 'std::string b' "$SS/main.cpp" 2>/dev/null; then pass "slice_struct buffer type"; else fail "slice_struct buffer type"; fi
+if grep -q 'b += ' "$SS/main.cpp" 2>/dev/null; then pass "slice_struct buffer append"; else fail "slice_struct buffer append"; fi
+if grep -q 'b.clear()' "$SS/main.cpp" 2>/dev/null; then pass "slice_struct buffer reset"; else fail "slice_struct buffer reset"; fi
+if grep -q 'std::sort' "$SS/main.cpp" 2>/dev/null; then pass "slice_struct std::sort"; else fail "slice_struct std::sort"; fi
+if grep -q 'Point{' "$SS/main.cpp" 2>/dev/null; then pass "slice_struct struct literal"; else fail "slice_struct struct literal"; fi
+if grep -q 'for (const auto& v :' "$SS/main.cpp" 2>/dev/null; then pass "slice_struct range-for"; else fail "slice_struct range-for"; fi
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then

@@ -34,6 +34,7 @@ type CppPackage struct {
 	Deps        []string
 	StdImports  []string
 	NeedsStdlib bool
+	Structs     []*StructType
 	Funcs       []*CppFunc
 	HasMain     bool
 	HasGo       bool
@@ -66,6 +67,7 @@ func LowerPackage(pkg *Package, namespaces map[string]string) (*CppPackage, erro
 		cpp.Funcs = append(cpp.Funcs, f)
 	}
 	cpp.NeedsStdlib = pkg.NeedsStdlib
+	cpp.Structs = pkg.Structs
 	return cpp, nil
 }
 
@@ -228,6 +230,47 @@ func (l *lowerer) stmt(s Stmt) error {
 
 func (l *lowerer) exprStmt(s *ExprStmt) error {
 	if call, ok := s.X.(*CallExpr); ok {
+		if sel, ok := call.Fun.(*SelectorExpr); ok && sel.X != nil {
+			if key, ok := stdMethodKey(sel.X.Type(), sel.Sel); ok {
+				switch key {
+				case "bytes.Buffer.WriteString":
+					if len(call.Args) != 1 {
+						return unsupported(call.Pos(), "Buffer.WriteString 需要 1 个参数")
+					}
+					recv, err := l.expr(sel.X)
+					if err != nil {
+						return err
+					}
+					v, err := l.expr(call.Args[0])
+					if err != nil {
+						return err
+					}
+					l.emit("%s += %s;", recv, v)
+					return nil
+				case "bytes.Buffer.Reset":
+					recv, err := l.expr(sel.X)
+					if err != nil {
+						return err
+					}
+					l.emit("%s.clear();", recv)
+					return nil
+				}
+			}
+		}
+		if sel, ok := call.Fun.(*SelectorExpr); ok && sel.X == nil && sel.PkgPath == "sort" {
+			switch sel.Sel {
+			case "Ints", "Strings":
+				if len(call.Args) != 1 {
+					return unsupported(call.Pos(), "sort.%s 需要 1 个参数", sel.Sel)
+				}
+				arg, err := l.expr(call.Args[0])
+				if err != nil {
+					return err
+				}
+				l.emit("std::sort((%s).begin(), (%s).end());", arg, arg)
+				return nil
+			}
+		}
 		if sel, ok := call.Fun.(*SelectorExpr); ok && sel.X == nil && sel.PkgPath == "fmt" {
 			if sel.Sel == "Println" || sel.Sel == "Printf" {
 				return l.printCallTo(call, sel.Sel)
@@ -931,6 +974,22 @@ func (l *lowerer) expr(e Expr) (string, error) {
 			return "", unsupported(x.Pos(), "空白标识符 _ 不能作为值")
 		}
 		return cppIdent(x.Name), nil
+	case *StructLit:
+		parts := make([]string, 0, len(x.Elems))
+		for _, e := range x.Elems {
+			s, err := l.expr(e)
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, s)
+		}
+		return x.TypeName + "{" + strings.Join(parts, ", ") + "}", nil
+	case *FieldExpr:
+		recv, err := l.expr(x.X)
+		if err != nil {
+			return "", err
+		}
+		return "(" + recv + ")." + cppIdent(x.Sel), nil
 	case *SliceLit:
 		sl, ok := types.Unalias(x.Type()).(*types.Slice)
 		if !ok {
@@ -1071,6 +1130,15 @@ func (l *lowerer) expr(e Expr) (string, error) {
 
 func (l *lowerer) call(c *CallExpr) (string, error) {
 	// P2：fmt/strings/strconv/errors 的已登记函数直接生成等价 C++ 表达式。
+	if sel, ok := c.Fun.(*SelectorExpr); ok && sel.X != nil {
+		if key, ok := stdMethodKey(sel.X.Type(), sel.Sel); ok && key == "bytes.Buffer.String" {
+			recv, err := l.expr(sel.X)
+			if err != nil {
+				return "", err
+			}
+			return recv, nil
+		}
+	}
 	if sel, ok := c.Fun.(*SelectorExpr); ok && sel.X == nil {
 		if expr, handled, err := l.stdlibCall(sel.PkgPath, sel.Sel, c); handled {
 			return expr, err
@@ -1181,6 +1249,14 @@ func cppType(t types.Type, at Pos) (string, error) {
 	switch tt := t.(type) {
 	case *types.Named:
 		obj := tt.Obj()
+		if _, isStruct := tt.Underlying().(*types.Struct); isStruct {
+			if obj.Pkg() != nil {
+				if cpp, ok := stdTypeName(obj.Pkg().Path(), obj.Name()); ok {
+					return cpp, nil
+				}
+			}
+			return obj.Name(), nil
+		}
 		// Go 的 error 接口在生成侧退化为消息字符串（差异见 deviations）。
 		if obj.Pkg() == nil && obj.Name() == "error" {
 			return "std::string", nil
