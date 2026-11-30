@@ -413,7 +413,11 @@ private:
     std::uint64_t m_next_sequence = 0;
 
     SimulatedNetworkStats m_stats;
+    /// 延迟样本保留上限：够算 p99，同时把长跑内存钉在 ~32 KiB。
+    static constexpr std::size_t kMaxLatencySamples = 4096;
     std::vector<std::int64_t> m_latency_samples;
+    std::size_t m_latency_next = 0;   ///< 环形写入位置（满后覆盖最旧）。
+    std::uint64_t m_latency_seen = 0; ///< 累计观测数（不受保留上限影响）。
 
     std::vector<SimulatedPacketTrace> m_trace;
     std::uint64_t m_trace_base = 0;
@@ -525,6 +529,22 @@ inline void SimulatedNetwork::MoveDueToReadyLocked(Clock::time_point now) {
 
 inline void SimulatedNetwork::DropOldestLocked() {
     if (m_heap.empty()) {
+        if (m_ready.empty()) {
+            return;
+        }
+        // 到期包已在 ready：容量压力也要能从最旧端释放，否则「只发不收」时
+        // ready 无界增长（N2）。
+        const std::uint64_t sequence = m_ready.front().sequence;
+        const std::size_t bytes = m_ready.front().payload.size();
+        m_ready_bytes -= bytes;
+        m_ready.pop_front();
+        ++m_stats.dropped_queue_full;
+        ++m_stats.dropped;
+        m_stats.bytes_dropped += bytes;
+        if (SimulatedPacketTrace* record = MutableTraceForLocked(sequence); record != nullptr) {
+            record->dropped = true;
+            record->dropped_queue_full = true;
+        }
         return;
     }
     // 序号单调递增，最小序号就是最旧的包；堆按投递时间排序，只能线性找。
@@ -624,20 +644,31 @@ inline bool SimulatedNetwork::SendTo(const go2cpp::p2p::Endpoint& destination, c
     const Clock::time_point deliver_at = send_at + ScaleMilliseconds(delay_ms);
 
     // step5: 队列容量检查。DropOldest 需要反复丢到装得下为止。
+    // 容量口径必须包含 ready：到期包已从 heap 搬到 ready，若只算 heap，
+    // 「只发不收」时每个包都会释放容量，ready 可以无界增长（内存 DoS）。
+    const std::size_t queued_packets = m_heap.size() + m_ready.size();
+    const std::size_t queued_bytes = m_heap_bytes + m_ready_bytes;
     const std::size_t capacity_headroom =
-        m_config.max_queued_bytes - std::min(m_heap_bytes, m_config.max_queued_bytes);
-    if (m_heap.size() >= m_config.max_queued_packets || length > capacity_headroom) {
+        m_config.max_queued_bytes - std::min(queued_bytes, m_config.max_queued_bytes);
+    if (queued_packets >= m_config.max_queued_packets || length > capacity_headroom) {
         if (m_config.queue_full_policy == QueueFullPolicy::kDropOldest) {
-            while (!m_heap.empty() &&
-                   (m_heap.size() >= m_config.max_queued_packets ||
-                    length > m_config.max_queued_bytes -
-                                 std::min(m_heap_bytes, m_config.max_queued_bytes))) {
+            while ((m_heap.size() + m_ready.size()) >= m_config.max_queued_packets ||
+                   (length > m_config.max_queued_bytes -
+                                 std::min(m_heap_bytes + m_ready_bytes,
+                                          m_config.max_queued_bytes) &&
+                    (m_heap.size() + m_ready.size()) > 0)) {
+                const std::size_t before = m_heap.size() + m_ready.size();
                 DropOldestLocked();
+                if (m_heap.size() + m_ready.size() == before) {
+                    break;  // 两个队列都空：无可丢弃对象，交给下方拒绝。
+                }
             }
         }
         const std::size_t remaining_headroom =
-            m_config.max_queued_bytes - std::min(m_heap_bytes, m_config.max_queued_bytes);
-        if (m_heap.size() >= m_config.max_queued_packets || length > remaining_headroom) {
+            m_config.max_queued_bytes -
+            std::min(m_heap_bytes + m_ready_bytes, m_config.max_queued_bytes);
+        if ((m_heap.size() + m_ready.size()) >= m_config.max_queued_packets ||
+            length > remaining_headroom) {
             ++m_stats.dropped_queue_full;
             ++m_stats.dropped;
             m_stats.bytes_dropped += length;
@@ -691,7 +722,14 @@ inline int SimulatedNetwork::ReceiveLoopback(go2cpp::p2p::Endpoint* source, void
     const Clock::time_point start = Clock::now();
     const bool infinite = timeout.count() < 0;
     const bool poll = timeout.count() == 0;
-    const Clock::time_point deadline = infinite ? Clock::time_point::max() : start + timeout;
+    // timeout 取 milliseconds::max() 时 start+timeout 会溢出（UB）：先与
+    // time_point::max() 的剩余时长比较，饱和而不是回绕。
+    const Clock::duration max_wait = Clock::time_point::max() - start;
+    const Clock::time_point deadline =
+        infinite ? Clock::time_point::max()
+                 : (std::chrono::duration_cast<Clock::duration>(timeout) >= max_wait
+                        ? Clock::time_point::max()
+                        : start + timeout);
 
     std::unique_lock<std::mutex> lock(m_mutex);
     for (;;) {
@@ -742,7 +780,13 @@ inline int SimulatedNetwork::ReceiveLoopback(go2cpp::p2p::Endpoint* source, void
     const std::int64_t observed_ns =
         std::chrono::duration_cast<std::chrono::nanoseconds>(delivered_at - packet.enqueued_at)
             .count();
-    m_latency_samples.push_back(observed_ns);
+    if (m_latency_samples.size() < kMaxLatencySamples) {
+        m_latency_samples.push_back(observed_ns);
+    } else {
+        m_latency_samples[m_latency_next] = observed_ns;
+        m_latency_next = (m_latency_next + 1) % kMaxLatencySamples;
+    }
+    ++m_latency_seen;
     if (SimulatedPacketTrace* record = MutableTraceForLocked(packet.sequence); record != nullptr) {
         record->delivered_delay_ns = observed_ns;
     }
@@ -837,7 +881,7 @@ inline SimulatedNetworkStats SimulatedNetwork::Stats() const {
     SimulatedNetworkStats snapshot = m_stats;
     snapshot.pending_packets = m_heap.size() + m_ready.size();
     snapshot.pending_bytes = m_heap_bytes + m_ready_bytes;
-    snapshot.latency_samples = static_cast<std::uint64_t>(m_latency_samples.size());
+    snapshot.latency_samples = m_latency_seen;
     if (!m_latency_samples.empty()) {
         std::vector<std::int64_t> samples = m_latency_samples;
         snapshot.latency_p50_ns = NthPercentile(samples, 0.50);
@@ -867,6 +911,8 @@ inline void SimulatedNetwork::ResetStats() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_stats = SimulatedNetworkStats{};
     m_latency_samples.clear();
+    m_latency_next = 0;
+    m_latency_seen = 0;
 }
 
 inline std::size_t SimulatedNetwork::pending_packets() const {

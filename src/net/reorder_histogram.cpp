@@ -89,6 +89,10 @@ PacketResult ReorderHistogram::OnPacket(std::uint64_t seq, std::uint64_t arrival
     // step4: 窗口内缺口 → 真正迟到。先登记已收，避免同一 seq 被重复计数。
     SetSeq(seq);
     ++stats_.out_of_order;
+    // 诊断指标与是否采样无关：重传包也是真实乱序证据，先更新最大距离（N7）。
+    if (gap > stats_.max_reorder_distance) {
+        stats_.max_reorder_distance = gap;
+    }
     if (is_retransmitted && !config_.count_retransmitted) {
         // 重传包是我们上次判丢后补发的，把它当乱序样本会让分位自我强化
         // （越重传、容忍度越高、越晚判丢），故默认不采样。
@@ -101,9 +105,6 @@ PacketResult ReorderHistogram::OnPacket(std::uint64_t seq, std::uint64_t arrival
                                    : static_cast<std::size_t>(gap);
     AddSample(bucket);
     ++stats_.reorder_samples;
-    if (gap > stats_.max_reorder_distance) {
-        stats_.max_reorder_distance = gap;
-    }
     return PacketResult::kOutOfOrder;
 }
 

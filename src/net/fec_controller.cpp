@@ -141,7 +141,13 @@ double FecController::OnLossSample(double loss_rate) {
             // 这时**忽略 down_margin 直接允许降回下限**。否则绝对门限会形成
             // 「降到下限 + 5 个百分点就停住」的死区，好网永远清不掉残余冗余
             // （单测 TestClosedLoopRecovery 覆盖）。
-            SaturatingIncrement(&down_confirm_);
+            if (target < redundancy_) {
+                SaturatingIncrement(&down_confirm_);
+            } else {
+                // 已在下限、无可降空间：不能累积确认，否则计数饱和后第一次
+                // 真实降档信号会直接通过「连续 N 次」闸门（N4）。
+                down_confirm_ = 0;
+            }
             if (down_confirm_ >= config_.down_confirm_samples &&
                 since_change_ >= config_.dwell_samples && target < redundancy_) {
                 redundancy_ =
