@@ -114,6 +114,8 @@ positive concurrency
 positive nilchan
 positive http
 positive tcp
+positive http_client
+positive tcp_client
 negative neg_reflect "main.go:3"
 negative neg_cgo "main.go:1"
 negative neg_select "main.go:4"
@@ -295,6 +297,67 @@ except Exception:
     fail "tcp link"
     head -5 "$TCP/link.log" 2>/dev/null || true
   fi
+fi
+
+
+HCG="$OUT/http_client/gen"
+if grep -q 'client.get("http://127.0.0.1:30010/hello")' "$HCG/main.cpp" 2>/dev/null; then pass "http_client url"; else fail "http_client url"; fi
+TCG="$OUT/tcp_client/gen"
+if grep -q 'IPv4Address addr(inet_addr("127.0.0.1"), 30012)' "$TCG/main.cpp" 2>/dev/null; then pass "tcp_client addr"; else fail "tcp_client addr"; fi
+
+# 客户端真实连接验证：重新起 http（30010）与 tcp（30012）server。
+HTTP_BIN2="$OUT/http/gen/httpbin"
+TCP_BIN2="$OUT/tcp/gen/echobin"
+CLIENT_HTTP_PID=""
+CLIENT_TCP_PID=""
+cleanup_clients() {
+  [ -n "$CLIENT_HTTP_PID" ] && kill -KILL "$CLIENT_HTTP_PID" 2>/dev/null
+  [ -n "$CLIENT_TCP_PID" ] && kill -KILL "$CLIENT_TCP_PID" 2>/dev/null
+}
+trap 'cleanup_http; cleanup_tcp; cleanup_clients' EXIT
+
+if [ -x "$HTTP_BIN2" ]; then
+  "$HTTP_BIN2" >"$OUT/http/client_server.log" 2>&1 &
+  CLIENT_HTTP_PID=$!
+  READY=0
+  for _ in $(seq 1 50); do
+    if curl -s -m 1 -o /dev/null "http://127.0.0.1:30010/ping" 2>/dev/null; then READY=1; break; fi
+    sleep 0.1
+  done
+  if [ "$READY" -eq 1 ] && "$CXX" -std=c++20 -I"$ROOT/include" "$HCG/main.cpp" \
+      -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+      -lgo2cpp_network -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+      -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+      -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+      -lpthread -o "$HCG/httpclient" 2>"$HCG/link.log"; then
+    pass "http_client link"
+    HCOUT=$("$HCG/httpclient" 2>&1)
+    if [ "$HCOUT" = "hello from go2cpp" ]; then pass "http_client body"; else fail "http_client body"; fi
+  else
+    fail "http_client link"
+  fi
+  kill -KILL "$CLIENT_HTTP_PID" 2>/dev/null
+  CLIENT_HTTP_PID=""
+fi
+
+if [ -x "$TCP_BIN2" ]; then
+  "$TCP_BIN2" >"$OUT/tcp/client_server.log" 2>&1 &
+  CLIENT_TCP_PID=$!
+  sleep 0.5
+  if "$CXX" -std=c++20 -I"$ROOT/include" "$TCG/main.cpp" \
+      -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+      -lgo2cpp_network -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+      -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+      -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+      -lpthread -o "$TCG/tcpclient" 2>"$TCG/link.log"; then
+    pass "tcp_client link"
+    TCOUT=$("$TCG/tcpclient" 2>&1)
+    if [ "$TCOUT" = "ping-tcp" ]; then pass "tcp_client body"; else fail "tcp_client body"; fi
+  else
+    fail "tcp_client link"
+  fi
+  kill -KILL "$CLIENT_TCP_PID" 2>/dev/null
+  CLIENT_TCP_PID=""
 fi
 
 echo "checks=$checks failures=$failures"

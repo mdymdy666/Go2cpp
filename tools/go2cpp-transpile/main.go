@@ -63,6 +63,13 @@ func run(args []string) error {
 		for _, imp := range set.StdImports[path] {
 			switch imp {
 			case "net/http":
+				if url, ok := scanHTTPClient(set.Pkgs[path]); ok {
+					if err := EmitHTTPClient(set.Pkgs[path], url, outDir); err != nil {
+						return err
+					}
+					fmt.Printf("go2cpp-transpile: %s -> %s（http.Get 客户端）\n", srcDir, outDir)
+					return nil
+				}
 				routes, err := TranspileHTTPPackage(set.Pkgs[path], set.Module, outDir)
 				if err != nil {
 					return err
@@ -70,6 +77,13 @@ func run(args []string) error {
 				fmt.Printf("go2cpp-transpile: %s -> %s（net/http 模式，%d 路由）\n", srcDir, outDir, routes)
 				return nil
 			case "net":
+				if pat, ok := scanTCPClient(set.Pkgs[path]); ok {
+					if err := EmitTCPClient(set.Pkgs[path], pat, outDir); err != nil {
+						return err
+					}
+					fmt.Printf("go2cpp-transpile: %s -> %s（tcp 客户端 %s:%d）\n", srcDir, outDir, pat.Host, pat.Port)
+					return nil
+				}
 				port, err := TranspileTCPPackage(set.Pkgs[path], set.Module, outDir)
 				if err != nil {
 					return err
