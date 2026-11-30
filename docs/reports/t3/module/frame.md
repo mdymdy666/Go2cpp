@@ -351,3 +351,14 @@ redis/kafka 客户端库），三者的载荷语义不同，比值只用于同�
 - 18 类完整对照表（三件套②）——本轮只给前 5 类：POD 帧头、指针+长度视图、值类型错误、可插拔函数、有状态解析器；完整 18 类表留 backlog。
 - cachegrind IPC/D1/LL 未跑（WSL2 无 PMU，cachegrind 需 apt 装 valgrind，时间预算外）。
 - 5 轮 CV（只跑 3 轮）、L4 旧 5 场景未重跑、G-4/G-5/G-6 未修（backlog）。
+
+## L6 变异（2026-11-30，B4 补齐 @298ccbd）
+
+| 项 | 证据 |
+|---|---|
+| 变异点 | `src/frame/frame_codec.cpp:340`（`ValidateHeader`）：`if (header[4] != m_spec.version)` → `if (false && header[4] != m_spec.version)`（帧头版本校验被跳过） |
+| 红 | `g++ -std=c++17 -O2 -Iinclude tests/frame/test_frame_extra.cpp src/frame/frame_codec.cpp src/hash/crc32.cpp src/error/legacy.cpp` → **checks=521 failures=1** |
+| 还原 | `git checkout -- src/frame/frame_codec.cpp` |
+| 绿 | 同命令 → `[frame-extra] checks=521 failures=0`、`PASSED` |
+
+**结论**：改坏→红→还原→绿成立；变异已还原，工作区无该文件改动。

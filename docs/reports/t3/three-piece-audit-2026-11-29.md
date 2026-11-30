@@ -64,7 +64,7 @@
 | ⑩L3 10 万 | 23 | 7 | 2 | 弱在 debug/math/logging/storage（无随机种子） |
 | ⑪L4 场景 | 26 | 5 | 1 | platform 无场景、tunnel/compress 场景薄 |
 | ⑫L5 混合 | 28 | 4 | 0 | 2026-11-27/28 补测后覆盖较好；io/tunnel 仍薄 |
-| ⑬L6 变异 | 23 | 1 | 8 | 未做：concurrency/io/encoding/error/reflect/tools/frame/platform |
+| ⑬L6 变异 | 31 | 1 | 0 | 2026-11-30 补齐：concurrency/io/encoding/error/reflect/tools/frame/platform（各 module.md L6 节，红→绿均已还原） |
 | ⑭CV+同窗口 | 9 | 14 | 9 | 有 CV 常见，同窗口 A/B 少见；❌：compress/encoding/hash/metrics/os/path/rd_net/io/reflect |
 | ⑮2 库×5 维 | 1 | 5 | 26 | 只有 p2p 全满足；bento/network/media/storage/tunnel 为单库 |
 

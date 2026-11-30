@@ -409,3 +409,14 @@ tools/cli: main.cpp ──► registry.cpp ──► commands/doctor/graph.hpp
   （`project(go2cpp_runtime VERSION 0.9.0)`），改为前缀 `go2cpp-cli 0.`；属既有断言过期。
 - **后续（未做）**：调用点仍是「Json 值容器」而非逐处 `JsonBuilder` 顺序写；若要严格按
   `JsonBuilder` 改写图输出/命令实现，属 M 级重构，需另排期与回归（当前 214 项断言全绿）。
+
+## L6 变异（2026-11-30，B4 补齐 @298ccbd）
+
+| 项 | 证据 |
+|---|---|
+| 变异点 | `include/go2cpp/tools/strconv.hpp:559`（`ParseInt` 快路径）：`kCutoff = uint64_t{1} << 63` → `<< 62`（正数范围边界提前 1 bit） |
+| 红 | 直编 runner 调用 `run_strconv_tests()`（等价 `GO2CPP_TEST_FILTER=strconv`）→ **failures=1** |
+| 还原 | `git checkout -- include/go2cpp/tools/strconv.hpp` |
+| 绿 | 同命令 → **failures=0** |
+
+**结论**：改坏→红→还原→绿成立；变异已还原。临时 runner 在 `.dsh_tmp/`，任务结束已删除；等价可复跑命令为 `GO2CPP_TEST_FILTER=strconv` 的全量测试构建。

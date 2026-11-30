@@ -261,3 +261,14 @@ GO2CPP_BENCH_IO_POLL_ROUNDS=15 taskset -c 2 /tmp/bench_io_libuv
 - 数字（5 轮、分核 c3/c2、200 ms）：ns/ev 5,559 降到 4,272.9（loadavg 0.53；复验 4,473.9 @0.73）；同窗口 libuv 4,129.6 / 3,515.0，比值 1.03x 达标 / 1.27x 未达；吞吐 0.66x 升到 0.96x；p50 0.61x、p99 0.67x 达标；RSS 4,864 vs 3,712 = 1.31x 未达（fiber 栈池，concurrency 只读）；exact=1。
 - 变异：kFastWakeLimit 4 改成 0，ns/ev 5,469.9 / 419,084 ev/s（红）；恢复 4 后 4,272.9 / 514,220（绿）。
 - 取舍：kFastWakeLimit=8 可达 ns/ev 3,964（0.96x、吞吐 1.00x），但 p99 69.6 us（2.02x）；取 4 保尾部延迟。
+
+## L6 变异（2026-11-30，B4 补齐 @298ccbd）
+
+| 项 | 证据 |
+|---|---|
+| 变异点 | `src/network/io.cpp:147-149`：`kRead` 分支 `POLLIN | POLLPRI` 与 `kWrite` 分支 `POLLOUT` 互换（读等待注册成写事件） |
+| 红 | `GO2CPP_TEST_FILTER=io`（直编 `test_main.cpp + test_io.cpp + test_io_a2.cpp + io.cpp + io_backend.cpp`）→ **checks=5,134,258 failures=1,027,664**（`failed_children=2`；random 子进程 133,637 中 27,663 失败） |
+| 还原 | `git checkout -- src/network/io.cpp` |
+| 绿 | 同命令 → `[io-a2] A2 汇总: 四类 checks=5134258 failed=0 failed_children=0`、`[test] all checks passed` |
+
+**结论**：改坏→红→还原→绿成立；变异已还原，工作区无该文件改动。

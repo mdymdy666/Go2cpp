@@ -376,3 +376,14 @@ cd bench/reflect/go_reflect_bench && go run main.go
 - **部分**：⑦ 18 类只做前 5 类 + 物理下限（🟡，13 类未做）；⑮ 2 库×5 维真跑，但 pfr 遍历维 2.96× 未达 ≤1.1×（🟡）。
 - **仍缺**：⑥ cachegrind/IPC（WSL2 `perf_event` 受限，本轮时间未跑）；§8 D1–D11 的 P2/P3 正确性缺陷未修（不在本轮阶段 1–5 范围）。
 - **缺口估计**：8.5 → **约 2.0**（⑥1 + ⑦0.5 + ⑮0.5），其余项有本轮数字/产物支撑。**未达 0，不宣称达标。**
+
+## L6 变异（2026-11-30，B4 补齐 @298ccbd）
+
+| 项 | 证据 |
+|---|---|
+| 变异点 | `include/go2cpp/reflect/field_index.hpp:100`（`FieldIndex::Find`）：`slot = FieldNameHash(name) & m_mask` → `(FieldNameHash(name) + 1) & m_mask`（查找起点与建表哈希错位） |
+| 红 | `g++ -O3 -DNDEBUG -std=c++17 -Iinclude tests/reflect/test_reflect_r9.cpp src/reflect/{type,json,compress,codec}.cpp src/error/legacy.cpp -pthread` → **checks=1193 failures=28** |
+| 还原 | `git checkout -- include/go2cpp/reflect/field_index.hpp` |
+| 绿 | 同命令 → `checks=1193 failures=0` |
+
+**结论**：改坏→红→还原→绿成立；变异已还原，工作区无该文件改动。注：只改 FNV 乘数不破坏查找（建表/查找同函数），必须改查找起点才红，见 2026-11-30 首轮试错记录。

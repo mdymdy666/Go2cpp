@@ -1127,3 +1127,14 @@ Go 的 `select2` 是单线程「写 cap1 → 本地 select 命中」：无锁竞
   `keepalive = channel`），即使 `select2_reuse`（case 提到循环外）也只能降到 45–47 ns（§14.3 同结论）；
 - 要 ≤1.1×（42.0 ns）需改公共 API（2-case 专用返回类型 / 去掉 `std::any`）。在「不改语义」约束下
   **1.12–1.19× 是本轮物理下限**。
+
+## L6 变异（2026-11-30，B4 补齐 @298ccbd）
+
+| 项 | 证据 |
+|---|---|
+| 变异点 | `include/go2cpp/concurrency/channel_data_plane.hpp:742`（`Channel<T,Cap>::TryRecv`）：`if (TryDequeue(out)) {` 后插入 `return FastStatus::kWouldBlock;`（成功取出却报 would-block，值被吞） |
+| 红 | `GO2CPP_TEST_FILTER=channel`（直编 `test_main.cpp + test_channel.cpp + src/concurrency/channel.cpp`）→ **timeout 120s 死锁**，仅反复打印 futex 阻塞告警，无 `all checks passed` |
+| 还原 | `git checkout -- include/go2cpp/concurrency/channel_data_plane.hpp` |
+| 绿 | 同命令 → `[test] new Channel<T, Cap>: same Select semantics (cap0/cap64)`、`[test] all checks passed` |
+
+**结论**：改坏→红（死锁超时）→还原→绿成立；变异已还原。原并行 agent 正在改 `select.hpp`/`channel.cpp`，故变异点选未冲突的 `channel_data_plane.hpp`，未触碰他人文件。

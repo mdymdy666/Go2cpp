@@ -288,3 +288,14 @@ _Z1fiPKvm:
 | 全量重编主工程 | 改的是 `socket_compat.hpp`（公共头），独立工程 4/4 绿；主工程 CMake 配置未在本轮跑 | 理论上可能影响其他 TU 编译；下轮 `cmake --build .build-all` 全量确认 |
 | 拆 `net_types.hpp`（963 行、四职责） | 影响全项目包含面，超出 60 分钟预算 | 扩展性仍为「中偏差」；已列入下轮 |
 | L5 的 Windows 语义 | bench 只在 Linux 跑；Windows 的 WakeEvent 合并语义无法在 WSL 验证 | 依赖 Windows 侧实机 |
+
+## L6 变异（2026-11-30，B4 补齐 @298ccbd）
+
+| 项 | 证据 |
+|---|---|
+| 变异点 | `include/go2cpp/platform/platform_capabilities.hpp:114`：删除 POSIX 掩码中的 `CapabilityBit(PlatformCapability::kFilePoll)`（`0xffff → 0xff7f`） |
+| 红 | `g++ -std=c++17 -O2 -Iinclude -Itests tests/platform/test_platform_capabilities.cpp` → **checks=91 failures=1**（`FAIL test_platform_capabilities.cpp:67: Has(kFilePoll)`） |
+| 还原 | `git checkout -- include/go2cpp/platform/platform_capabilities.hpp` |
+| 绿 | 同命令 → `checks=91 failures=0 platform=posix mask=0x0000ffff` |
+
+**结论**：改坏→红→还原→绿成立；变异已还原，工作区无该文件改动。

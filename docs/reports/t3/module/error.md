@@ -365,3 +365,14 @@ cachegrind（`valgrind --tool=cachegrind --cache-sim=yes .build-err9/error_conte
 - **性能**：根命中查询 5.2×/23.8×；深链 Message 无递归；Wrap 12.55 Mops/s、CV 4.93%。
 - **正确性**：15/15 ctest、69,142 checks；L2 3×1e6、L3 10 万 seed/628,112 节点、L4 3 场景、L5 6 线程/99,876 节点、L6 红 4→绿 0。
 - **保留**：⑮ 真库对照因环境缺失未做（给源码级 5 维 + 物理下限）；⑭ 无双窗口 A/B；⑥ 无 IPC。
+
+## L6 变异（2026-11-30，B4 补齐 @298ccbd）
+
+| 项 | 证据 |
+|---|---|
+| 变异点 | `include/go2cpp/error/error.hpp:1241`：`if (const auto found = std::dynamic_pointer_cast<const Plain>(root))` → `...; false)`（禁用 `As<T>` 根命中快路径） |
+| 红 | `g++ -std=c++17 -O2 -pthread -Iinclude tests/error/test_error_as_fastpath.cpp -o /tmp/t_error && /tmp/t_error` → **checks=12 failures=2** |
+| 还原 | `git checkout -- include/go2cpp/error/error.hpp` |
+| 绿 | 同命令 → `checks=12 failures=0` |
+
+**结论**：改坏→红→还原→绿成立；变异已还原，工作区无该文件改动。
