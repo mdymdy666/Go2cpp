@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace container = go2cpp::container;
@@ -441,6 +442,30 @@ void TestConstAccessors() {
 }
 
 
+/**
+ * @brief D3 回归：`Element` 是链表节点句柄，拷贝/移动在编译期被拒绝。
+ * @details 默认拷贝会把私有 `m_list`/`m_it` 一起复制，得到「伪节点」：
+ *          `copy.Next()` 指向原链表节点，若副本被 `Adopt` 则双删/悬垂。
+ */
+void TestElementNonCopyable() {
+    go2cpp_container_test::Announce("list: Element non-copyable (D3)");
+    static_assert(!std::is_copy_constructible_v<container::Element<int>>,
+                  "Element 拷贝构造必须删除（伪节点会双删/悬垂）");
+    static_assert(!std::is_copy_assignable_v<container::Element<int>>,
+                  "Element 拷贝赋值必须删除");
+    static_assert(!std::is_move_constructible_v<container::Element<int>>,
+                  "Element 移动构造必须删除（迭代器不随对象移动）");
+    static_assert(!std::is_move_assignable_v<container::Element<int>>,
+                  "Element 移动赋值必须删除");
+    static_assert(std::is_default_constructible_v<container::Element<int>>,
+                  "Element 仍须可默认构造（std::list 节点构造需要）");
+
+    container::List<int> list;
+    list.PushBack(1);
+    list.PushBack(2);
+    CONTAINER_CHECK(list.Front()->Value == 1);
+}
+
 }  // namespace
 
 void RunListTests() {
@@ -452,4 +477,5 @@ void RunListTests() {
     TestPointerStability();
     TestClearAndLifetime();
     TestConstAccessors();
+    TestElementNonCopyable();
 }

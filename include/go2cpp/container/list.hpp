@@ -59,6 +59,9 @@
  *
  * - `Remove(e)` 之后 **`e` 自身立即失效**（节点已 `erase`），只有其它 `Element*` 保持有效。
  *   Go 有 GC 所以能继续读 `e.Value`；C++ 侧照抄会在 ASan 下直接报 use-after-free。
+ * - `Element` 不可复制/移动：它只是链表节点的句柄，复制出的副本会带着原链表的
+ *   `m_list`/`m_it` 元数据（`copy.Next()` 返回原链表节点），被 `Adopt` 会双删/悬垂。
+ *   要复制元素值，请显式 `PushBack(e->Value)` 建新节点。
  * - `List` 不可复制/移动：节点由链表独占持有，复制语义需要额外约定。
  * - `InsertBefore` / `InsertAfter` 对 `nullptr` 或外部元素返回 `nullptr` 且不改链表，
  *   不抛异常；`Remove(nullptr)` 才抛 `std::invalid_argument`（对应 Go 的 panic）。
@@ -105,6 +108,16 @@ struct Element {
 
     Element() = default;
     explicit Element(T value) : Value(std::move(value)) {}
+
+    // `Element` 是链表节点的句柄，不是可自由复制的值对象：默认拷贝会连同
+    // 私有元数据 `m_list`/`m_it` 一起复制。副本的 `Next()` 会返回**原链表**
+    // 的节点；副本若被 `Adopt`，原链表与副本会持有同一节点，造成双删/悬垂。
+    // 需要复制元素值请用 `List::PushBack(e.Value)` 显式创建新节点。
+    Element(const Element&) = delete;
+    Element& operator=(const Element&) = delete;
+    // 移动同样会复制元数据（迭代器不随对象移动），一并禁止。
+    Element(Element&&) = delete;
+    Element& operator=(Element&&) = delete;
 
     /**
      * @brief 下一个元素；本节点是尾节点时返回 `nullptr`（Go 返回 nil）。
