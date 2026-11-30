@@ -820,6 +820,15 @@ async function submitComment(form) {
 async function profilePage(route) {
   const id = Number(route.id) || meId();
   const isMe = Boolean(AUTH.user) && id === meId();
+  // BUG-12：先探测管理员身份，普通用户不显示「审核后台」入口。
+  if (isMe && AUTH.token) {
+    try {
+      const who = await api('/api/admin/whoami');
+      state.isAdmin = Boolean(who.is_admin);
+    } catch {
+      state.isAdmin = false;
+    }
+  }
   if (!isMe && AUTH.token) {
     try {
       const blocked = await api('/api/users/me/blocks');
@@ -917,7 +926,7 @@ async function profilePage(route) {
         ? `<a class="ghost-btn" href="#/settings">设置</a>
            <a class="ghost-btn" href="#/notify-settings">通知设置</a>
            <a class="ghost-btn" href="#/recycle">回收站</a>
-           <a class="ghost-btn" href="#/admin/review">审核后台</a>
+           ${state.isAdmin ? '<a class="ghost-btn" href="#/admin/review">审核后台</a>' : ''}
            <button class="ghost-btn" type="button" data-action="edit-profile">编辑资料</button>
            <button class="ghost-btn" type="button" data-action="logout">退出登录</button>`
         : `<button class="primary-btn" type="button" data-action="follow" data-id="${id}"
@@ -1044,7 +1053,7 @@ async function adminPage(route) {
     ]);
   } catch (error) {
     if (error.status === 403) {
-      return emptyView('权', '需要管理员权限', '演示态管理员为 user01（id=1），请用该账号登录。', '');
+      return emptyView('权', '需要管理员权限', '当前账号没有管理员权限，请使用管理员账号登录。', '');
     }
     return errorView(error);
   }
@@ -1904,7 +1913,7 @@ async function adminReviewPage() {
   const who = await api('/api/admin/whoami');
   state.isAdmin = Boolean(who.is_admin);
   if (!state.isAdmin) {
-    return emptyView('审', '无权限', '当前账号不是管理员（默认管理员为 user01）。', '');
+    return emptyView('审', '无权限', '当前账号没有管理员权限，请联系站点管理员。', '');
   }
   const [queue, reports, reasons] = await Promise.all([
     api('/api/admin/review/queue?status=pending&limit=50'),
