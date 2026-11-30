@@ -2085,14 +2085,27 @@ async function publishPage() {
           </label>`).join('')}
         </div>
       </div>
-      <div class="notice" id="publishNotice">上传会写入草稿；成功后可点「发布到 Feed」。</div>
+      <div class="notice" id="publishNotice">请先选择视频文件；标题 2–100 字、标签 1–5 个。未满足时按钮置灰。</div>
       <div class="form-actions">
-        <button class="primary-btn" type="submit" id="publishSubmit" ${AUTH.token ? '' : 'disabled'}>上传并保存草稿</button>
+        <button class="primary-btn" type="submit" id="publishSubmit" ${(AUTH.token && state.publishFile) ? '' : 'disabled'}>上传并保存草稿</button>
         <button class="ghost-btn" type="button" data-action="publish-video" id="publishToFeed"
-          ${state.publishVideoId ? '' : 'hidden'} data-id="${state.publishVideoId}">发布到 Feed</button>
+          ${state.publishVideoId ? '' : 'disabled'} data-id="${state.publishVideoId}">发布到 Feed</button>
         <button class="ghost-btn" type="button" data-action="reset-publish">重新选择</button>
       </div>
     </form>`;
+}
+
+/* BUG-8：按「已选文件 / 已有草稿」同步按钮可用性，避免空点无反馈。 */
+function syncPublishButtons() {
+  const submit = $('#publishSubmit');
+  if (submit) submit.disabled = !AUTH.token || !state.publishFile;
+  const toFeed = $('#publishToFeed');
+  if (toFeed) toFeed.disabled = !state.publishVideoId;
+  const notice = $('#publishNotice');
+  if (notice && !state.publishFile) {
+    notice.className = 'notice';
+    notice.textContent = '请先选择视频文件；标题 2–100 字、标签 1–5 个。未满足时按钮置灰。';
+  }
 }
 
 function handlePublishFile(file) {
@@ -2359,6 +2372,15 @@ function afterRender(route) {
       event.preventDefault();
       submitAuth(event.target);
     });
+  }
+  if (route.name === 'publish') {
+    $('#fileInput')?.addEventListener('change', (event) => {
+      handlePublishFile(event.target.files && event.target.files[0]);
+      syncPublishButtons();
+    });
+    $('#titleInput')?.addEventListener('input', syncPublishButtons);
+    $('#tagPicker')?.addEventListener('change', syncPublishButtons);
+    syncPublishButtons();
   }
   if (route.name === 'profile') {
     $('#editProfileForm')?.addEventListener('submit', (event) => {
