@@ -232,6 +232,27 @@ type BranchStmt struct {
 	Tok token.Token
 }
 
+// SelectStmt 对应 Go 的 select 语句。本轮只覆盖三种通信子句：
+//   - `case ch <- v:`（IsSend=true）；
+//   - `case <-ch:` / `case v := <-ch:` / `case v, ok := <-ch:`（接收 + 0/1/2 个绑定）；
+//   - `default:`。
+//
+// 空 select `select {}`（永久阻塞）与 time.After/reflect 等外部事件源在 IR 阶段拒绝。
+type SelectStmt struct {
+	StmtBase
+	Clauses []*SelectClause
+}
+
+type SelectClause struct {
+	StmtBase
+	Default bool
+	IsSend  bool
+	Chan    Expr
+	Value   Expr     // 仅 IsSend
+	Lhs     []*Ident // 接收绑定；len 为 0/1/2；Obj 非 nil 表示 := 新声明
+	Body    *BlockStmt
+}
+
 type EmptyStmt struct {
 	StmtBase
 }
@@ -432,7 +453,7 @@ func (b *irBuilder) stmt(s ast.Stmt) (Stmt, error) {
 	case *ast.EmptyStmt:
 		return &EmptyStmt{StmtBase: StmtBase{At: b.pos(st.Pos())}}, nil
 	case *ast.SelectStmt:
-		return nil, unsupported(b.pos(st.Pos()), "select 语句（P1 未实现）")
+		return b.selectStmt(st)
 	case *ast.DeferStmt:
 		return nil, unsupported(b.pos(st.Pos()), "defer 语句（P1 未实现）")
 	case *ast.SwitchStmt:
@@ -444,6 +465,92 @@ func (b *irBuilder) stmt(s ast.Stmt) (Stmt, error) {
 	default:
 		return nil, unsupported(b.pos(st.Pos()), "语句 %T", s)
 	}
+}
+
+// selectStmt 把 Go 的 select 通信子句转成 IR。只接受 send / recv / default；
+// 空 select、非通道通信（time.After、reflect 等）明确拒绝，不静默生成。
+func (b *irBuilder) selectStmt(st *ast.SelectStmt) (Stmt, error) {
+	at := b.pos(st.Pos())
+	out := &SelectStmt{StmtBase: StmtBase{At: at}}
+	if st.Body == nil || len(st.Body.List) == 0 {
+		return nil, unsupported(at, "空 select（永久阻塞，P1 未实现）")
+	}
+	defaults := 0
+	for _, item := range st.Body.List {
+		cc, ok := item.(*ast.CommClause)
+		if !ok {
+			return nil, unsupported(b.pos(item.Pos()), "select 子句 %T", item)
+		}
+		cl := &SelectClause{StmtBase: StmtBase{At: b.pos(cc.Pos())}}
+		switch comm := cc.Comm.(type) {
+		case nil:
+			defaults++
+			if defaults > 1 {
+				return nil, unsupported(b.pos(cc.Pos()), "select 多个 default 子句")
+			}
+			cl.Default = true
+		case *ast.SendStmt:
+			ch, err := b.expr(comm.Chan)
+			if err != nil {
+				return nil, err
+			}
+			v, err := b.expr(comm.Value)
+			if err != nil {
+				return nil, err
+			}
+			cl.IsSend, cl.Chan, cl.Value = true, ch, v
+		case *ast.ExprStmt:
+			unary, ok := comm.X.(*ast.UnaryExpr)
+			if !ok || unary.Op != token.ARROW {
+				return nil, unsupported(b.pos(comm.Pos()), "select 中非接收表达式")
+			}
+			ch, err := b.expr(unary.X)
+			if err != nil {
+				return nil, err
+			}
+			cl.Chan = ch
+		case *ast.AssignStmt:
+			if len(comm.Rhs) != 1 || (comm.Tok != token.DEFINE && comm.Tok != token.ASSIGN) {
+				return nil, unsupported(b.pos(comm.Pos()), "select 接收赋值形式")
+			}
+			unary, ok := comm.Rhs[0].(*ast.UnaryExpr)
+			if !ok || unary.Op != token.ARROW {
+				return nil, unsupported(b.pos(comm.Pos()), "select 接收赋值右侧不是 <-ch")
+			}
+			if len(comm.Lhs) < 1 || len(comm.Lhs) > 2 {
+				return nil, unsupported(b.pos(comm.Pos()), "select 接收绑定个数 %d（只支持 1 或 2）", len(comm.Lhs))
+			}
+			ch, err := b.expr(unary.X)
+			if err != nil {
+				return nil, err
+			}
+			cl.Chan = ch
+			for _, lhs := range comm.Lhs {
+				id, ok := lhs.(*ast.Ident)
+				if !ok {
+					return nil, unsupported(b.pos(lhs.Pos()), "select 接收绑定不是标识符")
+				}
+				cl.Lhs = append(cl.Lhs, &Ident{
+					ExprBase: ExprBase{At: b.pos(id.Pos()), Typ: b.info.TypeOf(id)},
+					Name:     id.Name,
+					Obj:      b.info.Defs[id],
+				})
+			}
+		default:
+			return nil, unsupported(b.pos(cc.Comm.Pos()), "select 通信子句 %T", cc.Comm)
+		}
+		body := &BlockStmt{StmtBase: StmtBase{At: b.pos(cc.Colon)}}
+		for _, s := range cc.Body {
+			st, err := b.stmt(s)
+			if err != nil {
+				return nil, err
+			}
+			body.Stmts = append(body.Stmts, st)
+		}
+		cl.Body = body
+		out.Clauses = append(out.Clauses, cl)
+	}
+	return out, nil
 }
 
 func (b *irBuilder) assign(st *ast.AssignStmt) (Stmt, error) {

@@ -108,9 +108,11 @@ negative() {
 
 positive mvp
 positive chan2
+positive select_doc
 negative neg_reflect "main.go:3"
 negative neg_cgo "main.go:1"
-negative neg_select "main.go:5"
+negative neg_select "main.go:4"
+negative neg_time_after 'import "time"'
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then

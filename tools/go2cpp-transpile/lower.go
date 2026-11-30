@@ -177,6 +177,8 @@ func (l *lowerer) stmt(s Stmt) error {
 		return l.returnStmt(st)
 	case *GoStmt:
 		return l.goStmt(st)
+	case *SelectStmt:
+		return l.selectStmt(st)
 	case *SendStmt:
 		ch, err := l.expr(st.Chan)
 		if err != nil {
@@ -583,6 +585,101 @@ func (l *lowerer) goStmt(s *GoStmt) error {
 	}
 	l.indent--
 	l.emit("});")
+	return nil
+}
+
+// selectStmt 把 select 通信子句 lowering 成：
+//
+//	auto __selN = go::Select({(...).SendCase(v), (...).RecvCase(), go::DefaultCase()});
+//	switch (__selN.index) { case 0: {...} ... default: {...} }
+//
+// 接收绑定从 SelectResult 取值：`v` 用 Value<T>().value_or(T{})（关闭的通道等价零值），
+// `ok` 用 .ok（与 Go 的 comma-ok 一致）。
+func (l *lowerer) selectStmt(s *SelectStmt) error {
+	if len(s.Clauses) == 0 {
+		return unsupported(s.Pos(), "空 select（永久阻塞，P1 未实现）")
+	}
+	cases := make([]string, 0, len(s.Clauses))
+	for _, c := range s.Clauses {
+		if c.Default {
+			cases = append(cases, "go::DefaultCase()")
+			continue
+		}
+		ch, err := l.expr(c.Chan)
+		if err != nil {
+			return err
+		}
+		if c.IsSend {
+			v, err := l.expr(c.Value)
+			if err != nil {
+				return err
+			}
+			cases = append(cases, fmt.Sprintf("(%s).SendCase(%s)", ch, v))
+			continue
+		}
+		cases = append(cases, fmt.Sprintf("(%s).RecvCase()", ch))
+	}
+	sel := l.newTmp("__sel")
+	l.emit("auto %s = go::Select({%s});", sel, strings.Join(cases, ", "))
+	l.emit("switch (%s.index) {", sel)
+	l.indent++
+	for i, c := range s.Clauses {
+		if c.Default {
+			l.emit("default: {")
+		} else {
+			l.emit("case %d: {", i)
+		}
+		l.indent++
+		if !c.Default && !c.IsSend {
+			if err := l.selectRecvBindings(sel, c); err != nil {
+				return err
+			}
+		}
+		if err := l.blockBody(c.Body); err != nil {
+			return err
+		}
+		l.emit("break;")
+		l.indent--
+		l.emit("}")
+	}
+	l.indent--
+	l.emit("}")
+	return nil
+}
+
+// selectRecvBindings 生成 `v := <-ch` / `v, ok := <-ch` 在 select 分支里的绑定。
+// 值走 Value<T>().value_or(T{})：通道已关闭时 Go 给零值，value_or 语义一致；
+// 已存在的变量用赋值形式（Go 允许 case 里赋值给外层变量）。
+func (l *lowerer) selectRecvBindings(sel string, c *SelectClause) error {
+	if len(c.Lhs) == 0 {
+		return nil
+	}
+	ch, ok := types.Unalias(c.Chan.Type()).(*types.Chan)
+	if !ok {
+		return unsupported(c.At, "select 接收的通道类型 %s", typeName(c.Chan.Type()))
+	}
+	elem, err := cppType(ch.Elem(), c.At)
+	if err != nil {
+		return err
+	}
+	if id := c.Lhs[0]; id.Name != "_" {
+		value := fmt.Sprintf("%s.Value<%s>().value_or(%s{})", sel, elem, elem)
+		if id.Obj != nil {
+			l.emit("%s %s = %s;", elem, cppIdent(id.Name), value)
+		} else {
+			l.emit("%s = %s;", cppIdent(id.Name), value)
+		}
+	}
+	if len(c.Lhs) == 2 {
+		id := c.Lhs[1]
+		if id.Name != "_" {
+			if id.Obj != nil {
+				l.emit("bool %s = %s.ok;", cppIdent(id.Name), sel)
+			} else {
+				l.emit("%s = %s.ok;", cppIdent(id.Name), sel)
+			}
+		}
+	}
 	return nil
 }
 
