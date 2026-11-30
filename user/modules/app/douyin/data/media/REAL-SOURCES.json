@@ -79,8 +79,11 @@
    "start_s": 1.17,
    "duration_s": 8.36,
    "crop_zoom": 1.0,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-urban-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2022/05/27/audio_1808fbf07a.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -19.0
   },
   {
    "video": "media/videos/v002.mp4",
@@ -92,8 +95,11 @@
    "start_s": 2.3,
    "duration_s": 7.81,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "fma-tours-enthusiast",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://files.freemusicarchive.org/storage-freemusicarchive-org/music/no_curator/Tours/Enthusiast/Tours_-_01_-_Enthusiast.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -20.4
   },
   {
    "video": "media/videos/v003.mp4",
@@ -105,8 +111,11 @@
    "start_s": 3.63,
    "duration_s": 5.45,
    "crop_zoom": 0.85,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "fma-tours-enthusiast",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://files.freemusicarchive.org/storage-freemusicarchive-org/music/no_curator/Tours/Enthusiast/Tours_-_01_-_Enthusiast.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -21.0
   },
   {
    "video": "media/videos/v004.mp4",
@@ -118,8 +127,11 @@
    "start_s": 0.01,
    "duration_s": 6.86,
    "crop_zoom": 0.85,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-carefree",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Carefree.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -18.8
   },
   {
    "video": "media/videos/v005.mp4",
@@ -131,8 +143,11 @@
    "start_s": 6.04,
    "duration_s": 5.79,
    "crop_zoom": 0.85,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-ambient-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2023/07/06/audio_e12e5bea9d.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -16.0
   },
   {
    "video": "media/videos/v006.mp4",
@@ -144,8 +159,11 @@
    "start_s": 11.79,
    "duration_s": 14.26,
    "crop_zoom": 0.92,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-wallpaper",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Wallpaper.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -16.3
   },
   {
    "video": "media/videos/v007.mp4",
@@ -157,8 +175,11 @@
    "start_s": 18.85,
    "duration_s": 13.03,
    "crop_zoom": 1.0,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-wallpaper",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Wallpaper.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -16.3
   },
   {
    "video": "media/videos/v008.mp4",
@@ -170,8 +191,11 @@
    "start_s": 3.19,
    "duration_s": 5.56,
    "crop_zoom": 0.75,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-ambient-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2023/07/06/audio_e12e5bea9d.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -16.0
   },
   {
    "video": "media/videos/v009.mp4",
@@ -183,8 +207,11 @@
    "start_s": 2.61,
    "duration_s": 14.83,
    "crop_zoom": 0.85,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-wallpaper",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Wallpaper.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -16.4
   },
   {
    "video": "media/videos/v010.mp4",
@@ -196,8 +223,11 @@
    "start_s": 3.55,
    "duration_s": 5.88,
    "crop_zoom": 0.75,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-airport-lounge",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Airport%20Lounge.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -17.3
   },
   {
    "video": "media/videos/v011.mp4",
@@ -209,8 +239,11 @@
    "start_s": 1.71,
    "duration_s": 12.43,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-life-of-riley",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Life%20of%20Riley.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -17.7
   },
   {
    "video": "media/videos/v012.mp4",
@@ -222,8 +255,11 @@
    "start_s": 0.59,
    "duration_s": 6.36,
    "crop_zoom": 1.0,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-carefree",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Carefree.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -19.0
   },
   {
    "video": "media/videos/v013.mp4",
@@ -235,8 +271,11 @@
    "start_s": 2.81,
    "duration_s": 8.71,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-sneaky-snitch",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Sneaky%20Snitch.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -17.8
   },
   {
    "video": "media/videos/v014.mp4",
@@ -248,8 +287,11 @@
    "start_s": 1.73,
    "duration_s": 8.57,
    "crop_zoom": 0.85,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-monkeys",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Monkeys%20Spinning%20Monkeys.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -17.6
   },
   {
    "video": "media/videos/v015.mp4",
@@ -261,8 +303,11 @@
    "start_s": 18.02,
    "duration_s": 12.68,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-ambient-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2023/07/06/audio_e12e5bea9d.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -17.1
   },
   {
    "video": "media/videos/v016.mp4",
@@ -274,8 +319,11 @@
    "start_s": 13.72,
    "duration_s": 6.63,
    "crop_zoom": 0.85,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "ccmixter-hollow-heart",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://ccmixter.org/content/Vidian/Vidian_-_Hollow_Heart.mp3",
+   "audio_license": "CC BY 3.0",
+   "audio_mean_volume_db": -19.5
   },
   {
    "video": "media/videos/v017.mp4",
@@ -287,8 +335,11 @@
    "start_s": 0.99,
    "duration_s": 8.19,
    "crop_zoom": 0.85,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "ccmixter-hollow-heart",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://ccmixter.org/content/Vidian/Vidian_-_Hollow_Heart.mp3",
+   "audio_license": "CC BY 3.0",
+   "audio_mean_volume_db": -19.5
   },
   {
    "video": "media/videos/v018.mp4",
@@ -300,8 +351,11 @@
    "start_s": 1.5,
    "duration_s": 40.08,
    "crop_zoom": 0.92,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-ambient-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2023/07/06/audio_e12e5bea9d.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -17.0
   },
   {
    "video": "media/videos/v019.mp4",
@@ -313,8 +367,11 @@
    "start_s": 0.02,
    "duration_s": 6.02,
    "crop_zoom": 1.0,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-life-of-riley",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Life%20of%20Riley.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -18.2
   },
   {
    "video": "media/videos/v020.mp4",
@@ -326,8 +383,11 @@
    "start_s": 1.3,
    "duration_s": 11.14,
    "crop_zoom": 0.85,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-carefree",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Carefree.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -18.7
   },
   {
    "video": "media/videos/v021.mp4",
@@ -339,8 +399,11 @@
    "start_s": 2.8,
    "duration_s": 6.31,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-life-of-riley",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Life%20of%20Riley.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -18.2
   },
   {
    "video": "media/videos/v022.mp4",
@@ -352,8 +415,11 @@
    "start_s": 0.39,
    "duration_s": 9.9,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-monkeys",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Monkeys%20Spinning%20Monkeys.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -17.6
   },
   {
    "video": "media/videos/v023.mp4",
@@ -365,8 +431,11 @@
    "start_s": 0.38,
    "duration_s": 12.04,
    "crop_zoom": 1.0,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "ccmixter-hollow-heart",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://ccmixter.org/content/Vidian/Vidian_-_Hollow_Heart.mp3",
+   "audio_license": "CC BY 3.0",
+   "audio_mean_volume_db": -19.4
   },
   {
    "video": "media/videos/v024.mp4",
@@ -378,8 +447,11 @@
    "start_s": 1.34,
    "duration_s": 27.31,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "ccmixter-hollow-heart",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://ccmixter.org/content/Vidian/Vidian_-_Hollow_Heart.mp3",
+   "audio_license": "CC BY 3.0",
+   "audio_mean_volume_db": -18.2
   },
   {
    "video": "media/videos/v025.mp4",
@@ -391,8 +463,11 @@
    "start_s": 0.49,
    "duration_s": 12.36,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-ambient-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2023/07/06/audio_e12e5bea9d.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -17.1
   },
   {
    "video": "media/videos/v026.mp4",
@@ -404,8 +479,11 @@
    "start_s": 1.09,
    "duration_s": 12.06,
    "crop_zoom": 0.85,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-monkeys",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Monkeys%20Spinning%20Monkeys.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -17.7
   },
   {
    "video": "media/videos/v027.mp4",
@@ -417,8 +495,11 @@
    "start_s": 16.11,
    "duration_s": 28.91,
    "crop_zoom": 0.92,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-life-of-riley",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Life%20of%20Riley.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -17.4
   },
   {
    "video": "media/videos/v028.mp4",
@@ -430,8 +511,11 @@
    "start_s": 1.37,
    "duration_s": 8.36,
    "crop_zoom": 0.92,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-urban-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2022/05/27/audio_1808fbf07a.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -19.0
   },
   {
    "video": "media/videos/v029.mp4",
@@ -443,8 +527,11 @@
    "start_s": 1.93,
    "duration_s": 10.39,
    "crop_zoom": 1.0,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "fma-tours-enthusiast",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://files.freemusicarchive.org/storage-freemusicarchive-org/music/no_curator/Tours/Enthusiast/Tours_-_01_-_Enthusiast.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -20.1
   },
   {
    "video": "media/videos/v030.mp4",
@@ -456,8 +543,11 @@
    "start_s": 0.84,
    "duration_s": 9.42,
    "crop_zoom": 0.92,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "fma-tours-enthusiast",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://files.freemusicarchive.org/storage-freemusicarchive-org/music/no_curator/Tours/Enthusiast/Tours_-_01_-_Enthusiast.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -20.1
   },
   {
    "video": "media/videos/v031.mp4",
@@ -469,8 +559,11 @@
    "start_s": 0.9,
    "duration_s": 9.76,
    "crop_zoom": 0.92,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-carefree",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Carefree.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -18.6
   },
   {
    "video": "media/videos/v032.mp4",
@@ -482,8 +575,11 @@
    "start_s": 2.72,
    "duration_s": 7.57,
    "crop_zoom": 1.0,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-ambient-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2023/07/06/audio_e12e5bea9d.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -16.3
   },
   {
    "video": "media/videos/v033.mp4",
@@ -495,8 +591,11 @@
    "start_s": 5.32,
    "duration_s": 17.0,
    "crop_zoom": 0.92,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-wallpaper",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Wallpaper.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -16.3
   },
   {
    "video": "media/videos/v034.mp4",
@@ -508,8 +607,11 @@
    "start_s": 4.64,
    "duration_s": 21.59,
    "crop_zoom": 0.92,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-wallpaper",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Wallpaper.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -16.3
   },
   {
    "video": "media/videos/v035.mp4",
@@ -521,8 +623,11 @@
    "start_s": 2.08,
    "duration_s": 11.36,
    "crop_zoom": 0.85,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-ambient-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2023/07/06/audio_e12e5bea9d.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -17.2
   },
   {
    "video": "media/videos/v036.mp4",
@@ -534,8 +639,11 @@
    "start_s": 6.53,
    "duration_s": 21.78,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-wallpaper",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Wallpaper.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -16.3
   },
   {
    "video": "media/videos/v037.mp4",
@@ -547,8 +655,11 @@
    "start_s": 1.39,
    "duration_s": 5.88,
    "crop_zoom": 0.75,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-airport-lounge",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Airport%20Lounge.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -17.3
   },
   {
    "video": "media/videos/v038.mp4",
@@ -560,8 +671,11 @@
    "start_s": 5.06,
    "duration_s": 6.12,
    "crop_zoom": 1.0,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-life-of-riley",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Life%20of%20Riley.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -18.2
   },
   {
    "video": "media/videos/v039.mp4",
@@ -573,8 +687,11 @@
    "start_s": 3.35,
    "duration_s": 5.95,
    "crop_zoom": 0.85,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-carefree",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Carefree.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -19.0
   },
   {
    "video": "media/videos/v040.mp4",
@@ -586,8 +703,11 @@
    "start_s": 0.1,
    "duration_s": 10.36,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-sneaky-snitch",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Sneaky%20Snitch.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -17.6
   },
   {
    "video": "media/videos/v041.mp4",
@@ -599,8 +719,11 @@
    "start_s": 8.37,
    "duration_s": 5.52,
    "crop_zoom": 0.85,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-monkeys",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Monkeys%20Spinning%20Monkeys.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -18.0
   },
   {
    "video": "media/videos/v042.mp4",
@@ -612,8 +735,11 @@
    "start_s": 5.06,
    "duration_s": 5.61,
    "crop_zoom": 1.0,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-ambient-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2023/07/06/audio_e12e5bea9d.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -16.0
   },
   {
    "video": "media/videos/v043.mp4",
@@ -625,8 +751,11 @@
    "start_s": 5.9,
    "duration_s": 24.09,
    "crop_zoom": 0.92,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "ccmixter-hollow-heart",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://ccmixter.org/content/Vidian/Vidian_-_Hollow_Heart.mp3",
+   "audio_license": "CC BY 3.0",
+   "audio_mean_volume_db": -18.4
   },
   {
    "video": "media/videos/v044.mp4",
@@ -638,8 +767,11 @@
    "start_s": 2.08,
    "duration_s": 8.61,
    "crop_zoom": 0.75,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "ccmixter-hollow-heart",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://ccmixter.org/content/Vidian/Vidian_-_Hollow_Heart.mp3",
+   "audio_license": "CC BY 3.0",
+   "audio_mean_volume_db": -19.4
   },
   {
    "video": "media/videos/v045.mp4",
@@ -651,8 +783,11 @@
    "start_s": 25.33,
    "duration_s": 29.09,
    "crop_zoom": 0.85,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-ambient-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2023/07/06/audio_e12e5bea9d.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -17.1
   },
   {
    "video": "media/videos/v046.mp4",
@@ -664,8 +799,11 @@
    "start_s": 1.79,
    "duration_s": 7.39,
    "crop_zoom": 0.85,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-life-of-riley",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Life%20of%20Riley.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -18.2
   },
   {
    "video": "media/videos/v047.mp4",
@@ -677,8 +815,11 @@
    "start_s": 1.11,
    "duration_s": 11.62,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-carefree",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Carefree.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -18.7
   },
   {
    "video": "media/videos/v048.mp4",
@@ -690,8 +831,11 @@
    "start_s": 2.94,
    "duration_s": 7.77,
    "crop_zoom": 1.0,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-life-of-riley",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Life%20of%20Riley.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -18.1
   },
   {
    "video": "media/videos/v049.mp4",
@@ -703,8 +847,11 @@
    "start_s": 2.47,
    "duration_s": 7.54,
    "crop_zoom": 0.92,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-monkeys",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Monkeys%20Spinning%20Monkeys.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -17.5
   },
   {
    "video": "media/videos/v050.mp4",
@@ -716,8 +863,11 @@
    "start_s": 0.85,
    "duration_s": 11.55,
    "crop_zoom": 1.0,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "ccmixter-hollow-heart",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://ccmixter.org/content/Vidian/Vidian_-_Hollow_Heart.mp3",
+   "audio_license": "CC BY 3.0",
+   "audio_mean_volume_db": -19.5
   },
   {
    "video": "media/videos/v051.mp4",
@@ -729,8 +879,11 @@
    "start_s": 14.24,
    "duration_s": 12.77,
    "crop_zoom": 0.85,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "ccmixter-hollow-heart",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://ccmixter.org/content/Vidian/Vidian_-_Hollow_Heart.mp3",
+   "audio_license": "CC BY 3.0",
+   "audio_mean_volume_db": -19.4
   },
   {
    "video": "media/videos/v052.mp4",
@@ -742,8 +895,11 @@
    "start_s": 0.68,
    "duration_s": 20.88,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-ambient-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2023/07/06/audio_e12e5bea9d.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -17.1
   },
   {
    "video": "media/videos/v053.mp4",
@@ -755,8 +911,11 @@
    "start_s": 6.9,
    "duration_s": 5.16,
    "crop_zoom": 1.0,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-monkeys",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Monkeys%20Spinning%20Monkeys.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -18.2
   },
   {
    "video": "media/videos/v054.mp4",
@@ -768,8 +927,11 @@
    "start_s": 23.67,
    "duration_s": 7.16,
    "crop_zoom": 0.75,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-life-of-riley",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Life%20of%20Riley.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -18.2
   },
   {
    "video": "media/videos/v055.mp4",
@@ -781,8 +943,11 @@
    "start_s": 0.91,
    "duration_s": 7.67,
    "crop_zoom": 1.0,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-urban-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2022/05/27/audio_1808fbf07a.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -18.9
   },
   {
    "video": "media/videos/v056.mp4",
@@ -794,8 +959,11 @@
    "start_s": 0.78,
    "duration_s": 13.4,
    "crop_zoom": 0.92,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "fma-tours-enthusiast",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://files.freemusicarchive.org/storage-freemusicarchive-org/music/no_curator/Tours/Enthusiast/Tours_-_01_-_Enthusiast.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -19.5
   },
   {
    "video": "media/videos/v057.mp4",
@@ -807,8 +975,11 @@
    "start_s": 2.32,
    "duration_s": 7.41,
    "crop_zoom": 0.85,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "fma-tours-enthusiast",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://files.freemusicarchive.org/storage-freemusicarchive-org/music/no_curator/Tours/Enthusiast/Tours_-_01_-_Enthusiast.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -20.6
   },
   {
    "video": "media/videos/v058.mp4",
@@ -820,8 +991,11 @@
    "start_s": 0.05,
    "duration_s": 5.89,
    "crop_zoom": 0.92,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-carefree",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Carefree.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -19.0
   },
   {
    "video": "media/videos/v059.mp4",
@@ -833,8 +1007,11 @@
    "start_s": 3.46,
    "duration_s": 7.12,
    "crop_zoom": 0.85,
-   "audio": "borrowed-from-6760617",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "pixabay-ambient-01",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://cdn.pixabay.com/audio/2023/07/06/audio_e12e5bea9d.mp3",
+   "audio_license": "Pixabay Content License",
+   "audio_mean_volume_db": -16.1
   },
   {
    "video": "media/videos/v060.mp4",
@@ -846,8 +1023,13 @@
    "start_s": 2.24,
    "duration_s": 22.18,
    "crop_zoom": 0.85,
-   "audio": "source",
-   "license": "Pexels License (free commercial use, no attribution required)"
+   "audio": "incompetech-wallpaper",
+   "license": "Pexels License (free commercial use, no attribution required)",
+   "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Wallpaper.mp3",
+   "audio_license": "CC BY 4.0",
+   "audio_mean_volume_db": -16.2
   }
- ]
+ ],
+ "audio_note": "音轨并非 Pexels 原声（源素材几乎无音轨）：已用真实免费音乐替换，10 个音频源来自 Pixabay / Free Music Archive / Incompetech / ccMixter，AAC 128k、loudnorm 归一化；逐视频映射见 data/media/AUDIO-SOURCES.json",
+ "audio_manifest": "media/AUDIO-SOURCES.json"
 }

@@ -306,7 +306,7 @@ python3 scripts/seed_data.py               # 30 用户 + 60 有声视频 + 24 �
 
 | 维度 | 实现 |
 |---|---|
-| **数据** | 30 用户 · **60 视频（全部 AAC 音轨，ffmpeg 生成）** · 24 标签 · 9 表（用户/视频/标签/视频标签/点赞/评论/关注/收藏/通知） |
+| **数据** | 30 用户 · **60 视频（Pexels 实拍画面 + Pixabay/FMA/Incompetech/ccMixter 真实音乐，AAC 128k）** · 24 标签 · 9 表（用户/视频/标签/视频标签/点赞/评论/关注/收藏/通知） |
 | **API** | **23 条** `/api/*`：auth（register/login/logout/me）、feed、videos（CRUD/draft/publish/like/comments/favorite）、users（/me/follow/favorites/stats）、notifications（read/read-all）、tags、stats |
 | **UI** | **6 页**：Feed / 详情 / 发布 / 个人主页 / 搜索 / 消息；暗色抖音风、底部导航、移动端 390×844；**每页 loading/empty/error 三态** |
 | **稳健性** | 登录 5/min·IP、5 次错锁 15 min、上传 10/h、评论 30/min、**幂等键**（上传/评论/收藏）、敏感词 422、昵称重名 409、未登录写接口 401、**SIGTERM 优雅停机** |
