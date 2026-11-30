@@ -26,7 +26,9 @@ else
     fi
 fi
 
+# 先统计再建目录，避免把刚 mkdir 的 media/ 算进「剩余条目」。
+REMAIN="$(find "$DATA" -mindepth 1 -maxdepth 1 ! -name 'backup-*' | wc -l)"
 if [ "$DRY_RUN" -eq 0 ]; then
     mkdir -p "$DATA/media/videos" "$DATA/media/covers" "$DATA/media/avatars"
 fi
-echo "data/ 已清空：$(find "$DATA" -mindepth 1 -maxdepth 1 ! -name 'backup-*' | wc -l) 个非备份条目"
+echo "data/ 已清空：剩余非备份条目 ${REMAIN} 个（仅保留 backup-*）"
