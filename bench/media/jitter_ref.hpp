@@ -271,6 +271,12 @@ class JitterRefBuffer {
         m_delivered_any = false;
         m_has_first_arrival = false;
         m_first_arrival_ns = 0;
+        // D3：与 ours 同步——重锚后旧流的时间戳/到达时刻不可比，必须清时序。
+        m_has_timing = false;
+        m_prev_timestamp = 0;
+        m_prev_arrival_ns = 0;
+        m_jitter_ns = 0;
+        m_target_delay_ns = m_config.base_delay_ns;
     }
 
     /// @brief 迟到包入补发队列（FIFO，上限 `kJitterLateSlots`）。

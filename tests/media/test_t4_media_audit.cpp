@@ -59,14 +59,15 @@ void TestRocUnderflowDefect() {
     SrtpRocState state;
     MEDIA_CHECK_EQ(state.Commit(0x1000), MakeSrtpIndex(0, 0x1000));
     const std::uint64_t index = state.EstimateIndex(0x9001);
-    MEDIA_CHECK_EQ(index, MakeSrtpIndex(0xFFFFFFFFu, 0x9001));
+    // D1 已修：roc_==0 不再下溢成 0xFFFFFFFF，超前包仍属于 ROC 0。
+    MEDIA_CHECK_EQ(index, MakeSrtpIndex(0, 0x9001));
 
     SrtpReplayWindow window;
     MEDIA_CHECK(window.Accept(index));
     MEDIA_CHECK_EQ(window.highest_index(), index);
-    // Normal successor is now 64+ packets behind the fake highest index.
-    MEDIA_CHECK(!window.WouldAccept(MakeSrtpIndex(0, 0x9002)));
-    MEDIA_CHECK(!window.Accept(MakeSrtpIndex(0, 0x9002)));
+    // 正常后继包仍可接受：不会因一次超前包永久失步。
+    MEDIA_CHECK(window.WouldAccept(MakeSrtpIndex(0, 0x9002)));
+    MEDIA_CHECK(window.Accept(MakeSrtpIndex(0, 0x9002)));
 }
 
 // ---------------------------------------------------------------------------
@@ -106,6 +107,7 @@ void TestSrtpSessionHasNoReplayState() {
     const std::vector<std::uint8_t> protected_packet = session.Protect(rtp, 0, 7);
     MEDIA_CHECK(protected_packet.size() > rtp.size());
 
+    // 裸 session 仍然无状态（头文件已写明「不做重放判定」）：两次都成功。
     const auto first = session.Unprotect(protected_packet, 0);
     const auto replay = session.Unprotect(protected_packet, 0);
     MEDIA_CHECK(first.has_value());
@@ -113,11 +115,15 @@ void TestSrtpSessionHasNoReplayState() {
     MEDIA_CHECK(first.has_value() && replay.has_value() && *first == *replay);
     MEDIA_CHECK(first.has_value() && *first == rtp);
 
-    // The window itself works; the gap is that no production caller owns one.
-    SrtpReplayWindow window;
-    const std::uint64_t index = MakeSrtpIndex(0, 7);
-    MEDIA_CHECK(window.Accept(index));
-    MEDIA_CHECK(!window.Accept(index));
+    // D2 已修：SrtpReceiver 把认证、ROC 推断与重放窗口接在一起。
+    SrtpReceiver receiver(session);
+    MEDIA_CHECK(receiver.has_key());
+    const auto accepted = receiver.Unprotect(protected_packet);
+    const auto replayed = receiver.Unprotect(protected_packet);
+    MEDIA_CHECK(accepted.has_value());
+    MEDIA_CHECK(accepted.has_value() && *accepted == rtp);
+    MEDIA_CHECK(!replayed.has_value());
+    MEDIA_CHECK_EQ(receiver.replay_window().highest_index(), MakeSrtpIndex(0, 7));
 }
 
 // ---------------------------------------------------------------------------
@@ -140,8 +146,9 @@ void TestJitterReanchorDefect() {
                 PushResult::kAccepted);
     MEDIA_CHECK(buffer.Push(5000, 900000, payload, sizeof(payload), 40'000'000) ==
                 PushResult::kDiscontinuity);
-    MEDIA_CHECK_EQ(buffer.jitter_ns(), config.max_delay_ns);
-    MEDIA_CHECK_EQ(buffer.target_delay_ns(), config.max_delay_ns);
+    // D3 已修：重锚同时清空时序状态，不再把旧流的时间戳差算进抖动。
+    MEDIA_CHECK_EQ(buffer.jitter_ns(), std::int64_t{0});
+    MEDIA_CHECK_EQ(buffer.target_delay_ns(), config.base_delay_ns);
 }
 
 // ---------------------------------------------------------------------------
@@ -176,7 +183,7 @@ void TestFrameJitterLargePayloadDefect() {
     MEDIA_CHECK(buffer.Pop(&view, 1'000'000'000LL) == FramePopResult::kOk);
     MEDIA_CHECK_EQ(view.packets, std::uint16_t{1});
     MEDIA_CHECK(!view.incomplete);
-    MEDIA_CHECK_EQ(view.bytes, std::size_t{0});  // T4-D4: should be 65536.
+    MEDIA_CHECK_EQ(view.bytes, std::size_t{65536});  // D4 已修：uint32 不再截断。
 }
 
 // ---------------------------------------------------------------------------
@@ -216,15 +223,16 @@ void TestSfuDeadPeerVisibilityDefect() {
     MEDIA_CHECK(router.Publish("audit", 1, 10) == SfuStatus::kOk);
 
     bool left = false;
-    bool saw_inconsistent = false;
+    bool saw_consistent = false;
     std::size_t calls = 0;
     SfuStatus leave_status = SfuStatus::kOk;
     MEDIA_CHECK(router.Subscribe("audit", 2, 1, 10, [&](const SfuFragment&) {
         if (!left) {
             left = true;
             leave_status = router.Leave("audit", 3);
-            if (router.peer_count("audit") == 3U && !router.HasPeer("audit", 3)) {
-                saw_inconsistent = true;
+            // D5 已修：回调内查询也必须排除 dead peer。
+            if (router.peer_count("audit") == 2U && !router.HasPeer("audit", 3)) {
+                saw_consistent = true;
             }
         }
         ++calls;
@@ -237,7 +245,7 @@ void TestSfuDeadPeerVisibilityDefect() {
     MEDIA_CHECK_EQ(delivered, std::size_t{1});
     MEDIA_CHECK_EQ(calls, std::size_t{1});
     MEDIA_CHECK(leave_status == SfuStatus::kOk);
-    MEDIA_CHECK(saw_inconsistent);
+    MEDIA_CHECK(saw_consistent);
     // After the forwarding call returns, deferred Cleanup removes the dead peer.
     MEDIA_CHECK_EQ(router.peer_count("audit"), std::size_t{2});
     MEDIA_CHECK(!router.HasPeer("audit", 3));

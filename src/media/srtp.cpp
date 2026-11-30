@@ -1080,4 +1080,42 @@ bool SrtpSession::Unprotect(const std::uint8_t* packet, std::size_t bytes, std::
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// SrtpReceiver：认证 + ROC 推断 + 重放窗口
+// ---------------------------------------------------------------------------
+
+SrtpReceiver::SrtpReceiver(SrtpSession session) : session_(std::move(session)) {}
+
+void SrtpReceiver::SetSession(SrtpSession session) {
+    session_ = std::move(session);
+    roc_.Reset();
+    window_.Reset();
+}
+
+void SrtpReceiver::Reset() noexcept {
+    roc_.Reset();
+    window_.Reset();
+}
+
+std::optional<std::vector<std::uint8_t>> SrtpReceiver::Unprotect(
+    const std::vector<std::uint8_t>& packet) {
+    // RTP 固定头 12 字节；短于它连 seq 都读不出，直接拒绝（不猜 ROC）。
+    if (packet.size() < 12U) {
+        return std::nullopt;
+    }
+    const std::uint16_t seq = ReadRtpSequence(packet.data());
+    const std::uint64_t index = roc_.EstimateIndex(seq);
+    const std::uint32_t roc = static_cast<std::uint32_t>(index >> 16U);
+
+    std::optional<std::vector<std::uint8_t>> plaintext = session_.Unprotect(packet, roc);
+    if (!plaintext.has_value()) {
+        return std::nullopt;  // 认证失败：ROC/窗口都不动
+    }
+    if (!window_.Accept(index)) {
+        return std::nullopt;  // 重放/过旧：认证通过也不交付
+    }
+    roc_.Commit(seq);
+    return plaintext;
+}
+
 }  // namespace go2cpp::media

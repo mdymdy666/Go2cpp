@@ -572,4 +572,62 @@ class SrtpSession {
     bool has_key_{false};                                              ///< 是否已安装。
 };
 
+/**
+ * @brief 带 ROC 推断与重放窗口的 SRTP 接收器（接收路径的安全入口）。
+ *
+ * @details 裸 `SrtpSession::Unprotect` 是无状态解密，**不防重放**。本类在认证
+ *          之后接上 `SrtpRocState`（序号 → 48 位索引）与 `SrtpReplayWindow`
+ *          （64 位滑动窗口）：同一包第二次到达返回 `nullopt`，过旧包同样拒绝。
+ *          生产接收路径应使用本类，而不是自己拼 `Unprotect` + 窗口。
+ *
+ *          状态机顺序（重要）：**先认证解密，再占窗口，最后推进 ROC**。
+ *          认证失败不污染任何状态；被窗口拒绝的包不推进 ROC。
+ *
+ * 线程模型：有状态，单接收线程独占；`Unprotect` 不可与 `SetSession`/`Reset` 并发。
+ */
+class SrtpReceiver {
+  public:
+    /// @brief 未安装密钥的空接收器。
+    SrtpReceiver() noexcept = default;
+
+    /// @brief 接管一个已配置密钥的 session（拷贝构造，调用方仍可继续用原对象）。
+    explicit SrtpReceiver(SrtpSession session);
+
+    ~SrtpReceiver() = default;
+
+    SrtpReceiver(const SrtpReceiver&) = delete;
+    SrtpReceiver& operator=(const SrtpReceiver&) = delete;
+    SrtpReceiver(SrtpReceiver&&) = delete;
+    SrtpReceiver& operator=(SrtpReceiver&&) = delete;
+
+    /// @brief 安装/替换密钥；同时清空 ROC 与重放窗口（新密钥视为新流）。
+    void SetSession(SrtpSession session);
+
+    /// @brief 清空 ROC 与重放窗口（保留密钥）；用于流重建/SSRC 切换。
+    void Reset() noexcept;
+
+    /// @brief 密钥是否已安装。
+    bool has_key() const noexcept { return session_.has_key(); }
+
+    /**
+     * @brief 认证、解密并做重放判定。
+     * @param packet [in] 完整 SRTP 包（RTP 头 + 密文 + tag）。
+     * @return 明文 RTP 包；结构非法/认证失败/重放/过旧时返回 `nullopt`。
+     * @note 返回值不区分「认证失败」与「重放」——两者都不应交付上层；需要
+     *       分别计数时由调用方在读 `replay_window().highest_index()` 前后对比。
+     */
+    std::optional<std::vector<std::uint8_t>> Unprotect(const std::vector<std::uint8_t>& packet);
+
+    /// @brief 只读 ROC 状态（诊断/测试用）。
+    const SrtpRocState& roc_state() const noexcept { return roc_; }
+
+    /// @brief 只读重放窗口（诊断/测试用）。
+    const SrtpReplayWindow& replay_window() const noexcept { return window_; }
+
+  private:
+    SrtpSession session_;
+    SrtpRocState roc_;
+    SrtpReplayWindow window_;
+};
+
 }  // namespace go2cpp::media

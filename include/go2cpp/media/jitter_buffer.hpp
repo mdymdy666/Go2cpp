@@ -562,7 +562,7 @@ class FrameJitterBuffer {
     /// @brief 帧内一个已收包：seq + 包池下标 + 到达时刻。
     struct PacketRef {
         std::uint16_t seq = 0;      ///< RTP 序号。
-        std::uint16_t bytes = 0;    ///< 负载字节数。
+        std::uint32_t bytes = 0;    ///< 负载字节数（65536 合法，不能用 uint16 截断）。
         std::uint32_t pool_slot = 0; ///< 包池下标（`m_pool` 的第几个槽）。
         std::int64_t arrival_ns = 0; ///< 到达时刻。
     };

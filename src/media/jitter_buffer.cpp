@@ -298,6 +298,13 @@ void JitterBuffer::ResetTo(std::uint32_t seq) noexcept {
     m_first_arrival_ns = 0;
     m_late_head = 0;
     m_late_count = 0;
+    // 断流重锚后旧流的时间戳/到达时刻不再可比：不清时序状态的话，下一次
+    // UpdateJitter 的 ts_delta 可达数秒，抖动估计会被直接推到 max_delay。
+    m_has_timing = false;
+    m_prev_timestamp = 0;
+    m_prev_arrival_ns = 0;
+    m_jitter_ns = 0;
+    m_target_delay_ns = m_config.base_delay_ns;
 }
 
 void JitterBuffer::UpdateJitter(std::uint32_t timestamp, std::int64_t arrival_ns) noexcept {
@@ -768,7 +775,7 @@ FramePushResult FrameJitterBuffer::Push(const FrameJitterPacket& packet) noexcep
                 packet.payload, packet.bytes);
     PacketRef ref;
     ref.seq = packet.seq;
-    ref.bytes = static_cast<std::uint16_t>(packet.bytes);
+    ref.bytes = static_cast<std::uint32_t>(packet.bytes);
     ref.pool_slot = pool_slot;
     ref.arrival_ns = packet.arrival_ns;
     frame.packets.push_back(ref);

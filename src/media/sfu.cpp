@@ -296,7 +296,13 @@ SfuStatus SfuRouter::Join(const SfuRoomId& room, SfuPeerId peer) {
     if (existing != state->peers.end() && !existing->second.dead) {
         return SfuStatus::kPeerExists;
     }
-    if (state->peers.size() >= m_impl->config.max_peers_per_room) {
+    std::size_t live_peers = 0;
+    for (const auto& entry : state->peers) {
+        if (!entry.second.dead) {
+            ++live_peers;
+        }
+    }
+    if (live_peers >= m_impl->config.max_peers_per_room) {
         return SfuStatus::kPeerLimitReached;
     }
     state->peers[peer] = Impl::Peer{};
@@ -353,7 +359,18 @@ bool SfuRouter::HasPeer(const SfuRoomId& room, SfuPeerId peer) const {
 
 std::size_t SfuRouter::peer_count(const SfuRoomId& room) const {
     const Impl::Room* state = m_impl->FindRoom(room);
-    return state == nullptr ? 0 : state->peers.size();
+    if (state == nullptr) {
+        return 0;
+    }
+    // 与 HasPeer 同口径：转发回调里 Leave 后 dead 还没被 Cleanup 回收，
+    // 但查询必须立即反映「已离开」，否则计数虚高且 Join 上限误判。
+    std::size_t live = 0;
+    for (const auto& entry : state->peers) {
+        if (!entry.second.dead) {
+            ++live;
+        }
+    }
+    return live;
 }
 
 std::vector<SfuPeerId> SfuRouter::peers(const SfuRoomId& room) const {
@@ -364,6 +381,9 @@ std::vector<SfuPeerId> SfuRouter::peers(const SfuRoomId& room) const {
     }
     ids.reserve(state->peers.size());
     for (const auto& entry : state->peers) {
+        if (entry.second.dead) {
+            continue;
+        }
         ids.push_back(entry.first);
     }
     return ids;
@@ -658,29 +678,40 @@ std::size_t SfuRouter::ForwardFragment(const SfuRoomId& room, SfuPeerId publishe
     fragment.payload = payload;
     fragment.payload_bytes = payload_bytes;
 
-    ++found->forward_depth;
-    ++m_impl->forward_depth;
-    std::size_t delivered = 0;
-    const std::size_t total = found->subscriptions.size();
-    for (std::size_t index = 0; index < total; ++index) {
-        Impl::Subscription* subscription = found->subscriptions[index].get();
-        if (!subscription->active) {
-            continue;
+    // sink 是 std::function，可能抛异常。手工 ++/-- 在异常逃逸时会让
+    // forward_depth 永久 >0，Cleanup 从此只挂 pending、容器只增不减。
+    struct DepthGuard {
+        int& stream_depth;
+        int& router_depth;
+        ~DepthGuard() {
+            --stream_depth;
+            --router_depth;
         }
-        if (subscription->waiting_key) {
-            // 必须从关键帧的**首片**开始，否则重组器缺前面的分片，等于把
-            // 一个永远补不齐的帧交给订阅端。
-            if (!key || video_header.frag_index != 0) {
-                ++m_impl->stats.fragments_keyframe_gated;
+    };
+    std::size_t delivered = 0;
+    {
+        DepthGuard guard{found->forward_depth, m_impl->forward_depth};
+        ++found->forward_depth;
+        ++m_impl->forward_depth;
+        const std::size_t total = found->subscriptions.size();
+        for (std::size_t index = 0; index < total; ++index) {
+            Impl::Subscription* subscription = found->subscriptions[index].get();
+            if (!subscription->active) {
                 continue;
             }
-            subscription->waiting_key = false;
+            if (subscription->waiting_key) {
+                // 必须从关键帧的**首片**开始，否则重组器缺前面的分片，等于把
+                // 一个永远补不齐的帧交给订阅端。
+                if (!key || video_header.frag_index != 0) {
+                    ++m_impl->stats.fragments_keyframe_gated;
+                    continue;
+                }
+                subscription->waiting_key = false;
+            }
+            subscription->sink(fragment);
+            ++delivered;
         }
-        subscription->sink(fragment);
-        ++delivered;
     }
-    --found->forward_depth;
-    --m_impl->forward_depth;
 
     if (delivered > 0) {
         m_impl->stats.fragments_forwarded += delivered;
