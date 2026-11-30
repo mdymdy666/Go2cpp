@@ -1,0 +1,15 @@
+{
+  "generated_at": "2026-11-30T02:57:16.153639+00:00",
+  "rng_seed": 20261130,
+  "stats": {
+    "users": 30,
+    "videos": 60,
+    "tags": 24,
+    "video_tags": 173,
+    "likes": 988,
+    "comments": 1454,
+    "follows": 225,
+    "favorites": 509,
+    "notifications": 101
+  }
+}

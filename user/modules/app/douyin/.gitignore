@@ -1,0 +1,6 @@
+# 媒体与备份不入库：可由 scripts/seed_data.py 一键复现（60 个 ffmpeg 合成片，
+# 约 1.5 分钟）。数据库与 manifest 入库，保证「SQL 数字可审计」。
+data/media/
+data/backup-*/
+data/douyin.db-wal
+data/douyin.db-shm
