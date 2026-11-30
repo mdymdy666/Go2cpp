@@ -56,6 +56,20 @@ http::Response Json(http::Status status, std::string body) {
     return response;
 }
 
+std::string NotificationsJson(const std::vector<Notification>& items,
+                              std::int64_t unread) {
+    std::string body = "{\"count\":" + std::to_string(items.size()) +
+                       ",\"unread\":" + std::to_string(unread) + ",\"items\":[";
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (i != 0) {
+            body += ',';
+        }
+        body += ToJson(items[i]);
+    }
+    body += "]}";
+    return body;
+}
+
 }  // namespace
 
 void Api::Register(Router& router) {
@@ -173,6 +187,37 @@ void Api::Register(Router& router) {
                                        Escape(m_dao.LastError()) + "\"}");
                    }
                    return Json(http::Status::Ok, "{\"ok\":true}");
+               });
+
+    router.Add(http::Method::Get, "/api/users/:id/stats",
+               [this](const http::Request&, const PathParams& params) {
+                   const auto user_id = ParamInt(params, "id");
+                   if (!m_dao.GetUser(user_id)) {
+                       return Json(http::Status::NotFound,
+                                   "{\"error\":\"user_not_found\"}");
+                   }
+                   const UserStats stats = m_dao.GetUserStats(user_id);
+                   return Json(http::Status::Ok,
+                               "{\"user_id\":" + std::to_string(user_id) +
+                                   ",\"videos\":" + std::to_string(stats.videos) +
+                                   ",\"likes\":" + std::to_string(stats.likes) +
+                                   ",\"followers\":" + std::to_string(stats.followers) +
+                                   ",\"following\":" + std::to_string(stats.following) + "}");
+               });
+
+    router.Add(http::Method::Get, "/api/notifications",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto user_id = QueryInt(request, "user_id", 0);
+                   if (user_id == 0) {
+                       return Json(http::Status::BadRequest,
+                                   "{\"error\":\"user_id_required\"}");
+                   }
+                   const int limit = static_cast<int>(QueryInt(request, "limit", 30));
+                   const auto before = QueryInt(request, "before_id", 0);
+                   const NotificationPage page =
+                       m_dao.ListNotifications(user_id, limit, before);
+                   return Json(http::Status::Ok,
+                               NotificationsJson(page.items, page.unread));
                });
 
     router.Add(http::Method::Get, "/api/routes",

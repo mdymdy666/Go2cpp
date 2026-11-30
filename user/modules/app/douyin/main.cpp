@@ -1,12 +1,12 @@
-// Go2Cpp 抖音骨架入口。
+// Go2Cpp 抖音入口。
 //
-// 本轮（骨架 + 数据）职责：
-//   1. --config 读取 config.ini，解析 data_dir / schema / host / port；
+// 职责：
+//   1. --config 读取 config.ini，解析 data_dir / schema_path / static_dir / host / port；
 //   2. 打开 SQLite（WAL）、执行 store/schema.sql；
-//   3. 注册 server/ 的路由并打印清单；
-//   4. --check 做数据验收（30 用户 / 60 视频 / 全部有声 / 1-5 标签）。
-// HTTP 监听在下一轮接入 go2cpp::bento::HttpServer（见 README「接入 HTTP」），
-// 本轮不启动端口，避免「看起来在跑、实际没接线」的假象。
+//   3. 注册 server/ 的 13 条 API 路由并打印清单；
+//   4. --check 做数据验收（30 用户 / 60 视频 / 全部有声 / 1-5 标签）；
+//   5. --serve 启动 go2cpp::bento::HttpServer（默认 127.0.0.1:30080），
+//      把 Router 与 static/、data/media/ 一起挂出去；未启用 bento 的构建只提示跳过。
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "media/media_pipeline.h"
+#include "server/bento_adapter.h"
 #include "server/handlers.h"
 #include "server/router.h"
 #include "store/dao.h"
@@ -69,7 +70,7 @@ Config LoadConfig(const std::string& path) {
     if (values.count("data_dir") != 0) config.data_dir = values["data_dir"];
     if (values.count("schema_path") != 0) config.schema_path = values["schema_path"];
     if (values.count("static_dir") != 0) config.static_dir = values["static_dir"];
-    // 相对路径一律相对配置文件所在目录，避免从仓库根启动时找错 data/。
+    // 相对路径一律相对配置文件所在目录，避免从仓库根启动时找错 data/ 或 static/。
     const std::string base = DirName(path);
     if (!config.data_dir.empty() && config.data_dir.front() != '/' && base != ".") {
         config.data_dir = base + "/" + config.data_dir;
@@ -77,14 +78,18 @@ Config LoadConfig(const std::string& path) {
     if (!config.schema_path.empty() && config.schema_path.front() != '/' && base != ".") {
         config.schema_path = base + "/" + config.schema_path;
     }
+    if (!config.static_dir.empty() && config.static_dir.front() != '/' && base != ".") {
+        config.static_dir = base + "/" + config.static_dir;
+    }
     return config;
 }
 
 void PrintUsage() {
-    std::cout << "用法: douyin [--config <path>] [--data-dir <dir>] [--check]\n"
+    std::cout << "用法: douyin [--config <path>] [--data-dir <dir>] [--check] [--serve]\n"
                  "  --config     INI 配置（默认 config.ini）\n"
                  "  --data-dir   覆盖 data 目录\n"
-                 "  --check      只做数据验收（SQL 计数 + 音轨标记），不启动服务\n";
+                 "  --check      只做数据验收（SQL 计数 + 音轨标记），不启动服务\n"
+                 "  --serve      启动 HTTP 服务（127.0.0.1:30080，Ctrl-C/SIGTERM 退出）\n";
 }
 
 bool CheckData(douyin::Database& db) {
@@ -138,6 +143,7 @@ int main(int argc, char** argv) {
     std::string config_path = "config.ini";
     std::string data_override;
     bool check_only = false;
+    bool serve = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
@@ -150,6 +156,8 @@ int main(int argc, char** argv) {
             data_override = argv[++i];
         } else if (arg == "--check") {
             check_only = true;
+        } else if (arg == "--serve") {
+            serve = true;
         } else {
             std::cerr << "未知参数: " << arg << '\n';
             PrintUsage();
@@ -161,8 +169,13 @@ int main(int argc, char** argv) {
     if (!data_override.empty()) {
         config.data_dir = data_override;
     }
+    if (config.port <= 0 || config.port > 65535) {
+        std::cerr << "端口非法: " << config.port << "（期望 1..65535）\n";
+        return 2;
+    }
     std::cout << "douyin 骨架: host=" << config.host << " port=" << config.port
-              << " data=" << config.data_dir << " schema=" << config.schema_path << '\n';
+              << " data=" << config.data_dir << " schema=" << config.schema_path
+              << " static=" << config.static_dir << '\n';
 
     std::string error;
     auto db = douyin::Database::Open(config.data_dir + "/douyin.db", &error);
@@ -195,6 +208,29 @@ int main(int argc, char** argv) {
         return ok ? 0 : 1;
     }
 
-    std::cout << "HTTP 监听未启用：本轮为数据/路由骨架，接入方式见 README「接入 HTTP」\n";
+#if defined(DOUYIN_HAVE_BENTO_HTTP)
+    if (serve) {
+        douyin::ServerConfig server_config;
+        server_config.host = config.host;
+        server_config.port = static_cast<std::uint16_t>(config.port);
+        server_config.static_dir = config.static_dir;
+        server_config.media_dir = config.data_dir + "/media";
+        std::string serve_error;
+        const int code = douyin::Serve(server_config, router, &serve_error);
+        if (code != 0) {
+            std::cerr << "HTTP 启动失败: " << serve_error << '\n';
+        }
+        return code;
+    }
+#else
+    if (serve) {
+        std::cerr << "本构建未启用 go2cpp_bento_http：请用顶层 "
+                     "-DGO2CPP_WITH_BENTO=ON 重新构建（见 README「构建与启动」）\n";
+        return 1;
+    }
+#endif
+
+    std::cout << "HTTP 监听未启用：加 --serve 启动（默认 127.0.0.1:" << config.port
+              << "）\n";
     return 0;
 }

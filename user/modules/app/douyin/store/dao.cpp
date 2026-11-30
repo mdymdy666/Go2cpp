@@ -273,6 +273,66 @@ bool Dao::AddFollow(std::int64_t follower_id, std::int64_t followee_id) {
     return true;
 }
 
+UserStats Dao::GetUserStats(std::int64_t user_id) {
+    UserStats stats;
+    auto result = m_db.raw()->Query(
+        "SELECT (SELECT COUNT(*) FROM videos WHERE author_id = ?), "
+        "(SELECT COALESCE(SUM(like_count), 0) FROM videos WHERE author_id = ?), "
+        "(SELECT COUNT(*) FROM follows WHERE followee_id = ?), "
+        "(SELECT COUNT(*) FROM follows WHERE follower_id = ?)",
+        user_id, user_id, user_id, user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return stats;
+    }
+    auto rows = std::move(result).Value();
+    if (rows.Next()) {
+        stats.videos = rows.Int64(0);
+        stats.likes = rows.Int64(1);
+        stats.followers = rows.Int64(2);
+        stats.following = rows.Int64(3);
+    }
+    return stats;
+}
+
+NotificationPage Dao::ListNotifications(std::int64_t user_id, int limit,
+                                        std::int64_t before_id) {
+    NotificationPage page;
+    const std::string sql =
+        "SELECT id, type, content, is_read, created_at FROM notifications "
+        "WHERE user_id = ?" + std::string(before_id > 0 ? " AND id < ?" : "") +
+        " ORDER BY created_at DESC, id DESC LIMIT ?";
+    auto result = before_id > 0
+                      ? m_db.raw()->Query(sql, user_id, before_id,
+                                          static_cast<std::int64_t>(limit))
+                      : m_db.raw()->Query(sql, user_id, static_cast<std::int64_t>(limit));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return page;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        Notification item;
+        item.id = rows.Int64(0);
+        item.type = rows.Text(1);
+        item.content = rows.Text(2);
+        item.is_read = rows.Int64(3) != 0;
+        item.created_at = rows.Int64(4);
+        page.items.push_back(std::move(item));
+    }
+    auto unread = m_db.raw()->Query(
+        "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0", user_id);
+    if (unread) {
+        auto unread_rows = std::move(unread).Value();
+        if (unread_rows.Next()) {
+            page.unread = unread_rows.Int64(0);
+        }
+    } else {
+        m_last_error = unread.Err().ToString();
+    }
+    return page;
+}
+
 Counts Dao::Stats() {
     Counts counts;
     const std::pair<const char*, std::int64_t*> queries[] = {
