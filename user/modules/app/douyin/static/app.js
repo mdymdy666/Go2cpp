@@ -888,6 +888,11 @@ async function profilePage(route) {
     ? (likesPrivate ? '' : emptyView('心', '还没有喜欢的作品', '在视频详情页点「喜欢」就会出现在这里。', ''))
     : emptyView('作', state.profileTab === 'favorites' ? '还没有收藏' : '还没有作品',
         state.profileTab === 'favorites' ? '在视频详情页点「收藏」，就会出现在这里。' : '这个账号还没有发布视频。', '');
+  const listNote = state.profileTab === 'favorites'
+    ? '收藏按收藏时间倒序；仅自己可见。'
+    : state.profileTab === 'likes'
+      ? '喜欢按时间倒序；可在设置里关闭公开。'
+      : '作品按「置顶 → 最新」排序；私密作品仅自己可见。';
   const bodyBlock = likesPrivate
     ? emptyView('锁', '喜欢列表已设为私密', '该用户把「喜欢」设为仅自己可见。', '')
     : (works.length ? `<div class="works-grid">${grid}</div>` : emptyText);
@@ -923,7 +928,7 @@ async function profilePage(route) {
     </div>
     ${tabs}
     ${bodyBlock}
-    <p style="text-align:center;color:#999;font-size:12px;margin:16px 0">作品按「置顶 → 最新」排序；私密作品仅自己可见。</p>`;
+    <p style="text-align:center;color:#999;font-size:12px;margin:16px 0">${listNote}</p>`;
 }
 
 /* ---------------- 本轮（C）：设置页 / 关系列表 / 管理后台 ---------------- */
