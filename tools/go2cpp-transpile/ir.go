@@ -65,6 +65,13 @@ type StructField struct {
 	Type types.Type
 }
 
+// Method 是值接收者方法 func (p T) M()。
+type Method struct {
+	RecvType string
+	RecvName string
+	Fn       *Func
+}
+
 type Package struct {
 	Name        string
 	SrcDir      string
@@ -74,6 +81,7 @@ type Package struct {
 	HasGo       bool
 	NeedsStdlib bool // lowering 用到了内联标准库 helper
 	Structs     []*StructType
+	Methods     []*Method
 }
 
 type Func struct {
@@ -114,6 +122,13 @@ type Ident struct {
 }
 
 // SelectorExpr 是跨包函数引用（pkg.Func）；Phase B 只支持包级函数。
+// MapLit 是 map[K]V{...} 字面量。
+type MapLit struct {
+	ExprBase
+	Keys []Expr
+	Vals []Expr
+}
+
 // StructLit 是 T{...} 字面量（位置式）。
 type StructLit struct {
 	ExprBase
@@ -268,6 +283,7 @@ type RangeStmt struct {
 	Body    *BlockStmt
 	Elem    types.Type
 	IsSlice bool
+	IsMap   bool
 }
 
 type ReturnStmt struct {
@@ -341,6 +357,14 @@ func BuildIR(project *Project) (*Package, error) {
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
+				if d.Recv != nil {
+					m, err := b.methodDecl(d)
+					if err != nil {
+						return nil, err
+					}
+					pkg.Methods = append(pkg.Methods, m)
+					continue
+				}
 				fn, err := b.funcDecl(d)
 				if err != nil {
 					return nil, err
@@ -393,9 +417,6 @@ func (b *irBuilder) pos(p token.Pos) Pos { return posOf(b.fset, b.srcDir, p) }
 
 func (b *irBuilder) funcDecl(d *ast.FuncDecl) (*Func, error) {
 	at := b.pos(d.Pos())
-	if d.Recv != nil {
-		return nil, unsupported(at, "方法（带 receiver 的函数）")
-	}
 	if d.Name.Name == "init" {
 		return nil, unsupported(at, "init 函数")
 	}
@@ -436,6 +457,30 @@ func (b *irBuilder) funcDecl(d *ast.FuncDecl) (*Func, error) {
 	}
 	fn.Body = body
 	return fn, nil
+}
+
+func (b *irBuilder) methodDecl(d *ast.FuncDecl) (*Method, error) {
+	at := b.pos(d.Pos())
+	if len(d.Recv.List) != 1 {
+		return nil, unsupported(at, "方法接收者数量 %d", len(d.Recv.List))
+	}
+	rt := b.info.TypeOf(d.Recv.List[0].Type)
+	if _, isPtr := rt.(*types.Pointer); isPtr {
+		return nil, unsupported(at, "指针接收者（P4 只支持值接收者）")
+	}
+	named, ok := types.Unalias(rt).(*types.Named)
+	if !ok {
+		return nil, unsupported(at, "方法接收者必须是命名 struct 类型")
+	}
+	recvName := ""
+	if len(d.Recv.List[0].Names) > 0 {
+		recvName = d.Recv.List[0].Names[0].Name
+	}
+	fn, err := b.funcDecl(d)
+	if err != nil {
+		return nil, err
+	}
+	return &Method{RecvType: named.Obj().Name(), RecvName: recvName, Fn: fn}, nil
 }
 
 func (b *irBuilder) fieldList(fl *ast.FieldList, unnamedPrefix string) ([]Param, error) {
@@ -826,9 +871,37 @@ func (b *irBuilder) rangeStmt(st *ast.RangeStmt) (Stmt, error) {
 		out.Body = body
 		return out, nil
 	}
+	if mt, ok := types.Unalias(xt).(*types.Map); ok {
+		out := &RangeStmt{StmtBase: StmtBase{At: at}, Tok: st.Tok, Elem: mt.Elem(), IsMap: true}
+		x, err := b.expr(st.X)
+		if err != nil {
+			return nil, err
+		}
+		out.X = x
+		if st.Key != nil {
+			id, err := b.rangeIdent(st.Key)
+			if err != nil {
+				return nil, err
+			}
+			out.Key = id
+		}
+		if st.Value != nil {
+			id, err := b.rangeIdent(st.Value)
+			if err != nil {
+				return nil, err
+			}
+			out.Value = id
+		}
+		body, err := b.block(st.Body)
+		if err != nil {
+			return nil, err
+		}
+		out.Body = body
+		return out, nil
+	}
 	ch, ok := types.Unalias(xt).(*types.Chan)
 	if !ok {
-		return nil, unsupported(at, "range 只支持 channel 与 slice，实际是 %s", typeName(xt))
+		return nil, unsupported(at, "range 只支持 channel/slice/map，实际是 %s", typeName(xt))
 	}
 	out := &RangeStmt{StmtBase: StmtBase{At: at}, Tok: st.Tok, Elem: ch.Elem()}
 	x, err := b.expr(st.X)
@@ -1095,9 +1168,29 @@ func (b *irBuilder) compositeLit(x *ast.CompositeLit) (Expr, error) {
 			return &StructLit{ExprBase: ExprBase{At: at, Typ: t}, TypeName: named.Obj().Name(), Elems: elems}, nil
 		}
 	}
+	if mt, ok := types.Unalias(t).(*types.Map); ok {
+		lit := &MapLit{ExprBase: ExprBase{At: at, Typ: mt}}
+		for _, e := range x.Elts {
+			kv, isKV := e.(*ast.KeyValueExpr)
+			if !isKV {
+				return nil, unsupported(at, "map 字面量元素必须是 key: value")
+			}
+			k, err := b.expr(kv.Key)
+			if err != nil {
+				return nil, err
+			}
+			v, err := b.expr(kv.Value)
+			if err != nil {
+				return nil, err
+			}
+			lit.Keys = append(lit.Keys, k)
+			lit.Vals = append(lit.Vals, v)
+		}
+		return lit, nil
+	}
 	sl, ok := types.Unalias(t).(*types.Slice)
 	if !ok {
-		return nil, unsupported(at, "复合字面量类型 %s（P3 只支持 []T 与 struct 字面量）", typeName(t))
+		return nil, unsupported(at, "复合字面量类型 %s（P4 支持 []T / struct / map）", typeName(t))
 	}
 	var elems []Expr
 	for _, e := range x.Elts {
@@ -1158,6 +1251,18 @@ func (b *irBuilder) callExpr(e *ast.CallExpr) (Expr, error) {
 				}
 				if len(out.Args) != 2 {
 					return nil, unsupported(at, "append 只支持 append(s, x) 两个参数")
+				}
+				return out, nil
+			case "delete":
+				for _, a := range e.Args {
+					x, err := b.expr(a)
+					if err != nil {
+						return nil, err
+					}
+					out.Args = append(out.Args, x)
+				}
+				if len(out.Args) != 2 {
+					return nil, unsupported(at, "delete 需要 2 个参数")
 				}
 				return out, nil
 			case "close", "len", "cap", "println", "print":

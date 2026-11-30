@@ -123,6 +123,8 @@ positive stdlib_path
 positive stdlib_os
 positive slice_basic
 positive slice_struct
+positive map_basic
+positive method_basic
 positive select_nil
 positive stdlib
 negative neg_reflect "main.go:3"
@@ -528,6 +530,52 @@ if grep -q 'std::sort' "$SS/main.cpp" 2>/dev/null; then pass "slice_struct std::
 if grep -q 'Point{' "$SS/main.cpp" 2>/dev/null; then pass "slice_struct struct literal"; else fail "slice_struct struct literal"; fi
 if grep -q 'for (const auto& v :' "$SS/main.cpp" 2>/dev/null; then pass "slice_struct range-for"; else fail "slice_struct range-for"; fi
 
+
+MB="$OUT/map_basic/gen"
+if grep -q 'std::unordered_map' "$MB/main.cpp" 2>/dev/null; then pass "map type"; else fail "map type"; fi
+if grep -q '.erase(' "$MB/main.cpp" 2>/dev/null; then pass "map delete"; else fail "map delete"; fi
+if "$CXX" -std=c++20 -I"$ROOT/include" "$MB/main.cpp" \
+    -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+    -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+    -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+    -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+    -lpthread -o "$MB/bin" 2>"$MB/link.log"; then
+  pass "map_basic link"
+  MBCPP=$("$MB/bin" 2>&1)
+  MBGO=$(cd "$HERE/testdata/map_basic" && /usr/local/go/bin/go run . 2>&1)
+  if [ "$MBCPP" = "$MBGO" ]; then pass "map_basic output"; else fail "map_basic output"; fi
+else
+  fail "map_basic link"
+fi
+
+
+ME="$OUT/method_basic/gen"
+if grep -q 'Sum()' "$ME/main.hpp" 2>/dev/null; then pass "method decl"; else fail "method decl"; fi
+if grep -q '\*this' "$ME/main.hpp" 2>/dev/null; then pass "method receiver"; else fail "method receiver"; fi
+if "$CXX" -std=c++20 -I"$ROOT/include" "$ME/main.cpp" \
+    -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+    -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+    -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+    -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+    -lpthread -o "$ME/bin" 2>"$ME/link.log"; then
+  pass "method_basic link"
+  MECPP=$("$ME/bin" 2>&1)
+  MEGO=$(cd "$HERE/testdata/method_basic" && /usr/local/go/bin/go run . 2>&1)
+  if [ "$MECPP" = "$MEGO" ]; then pass "method_basic output"; else fail "method_basic output"; fi
+else
+  fail "method_basic link"
+fi
+
+
+if grep -q 'find(' "$MB/main.cpp" 2>/dev/null; then pass "map find"; else fail "map find"; fi
+if grep -q 'for (const auto& \[' "$MB/main.cpp" 2>/dev/null; then pass "map range"; else fail "map range"; fi
+if grep -q 'bool ok' "$MB/main.cpp" 2>/dev/null; then pass "map comma-ok"; else fail "map comma-ok"; fi
+if grep -q 'std::unordered_map<std::string' "$MB/main.cpp" 2>/dev/null; then pass "map key type"; else fail "map key type"; fi
+if grep -q 'struct Point' "$ME/main.hpp" 2>/dev/null; then pass "method struct"; else fail "method struct"; fi
+if grep -q '(p).Sum()' "$ME/main.cpp" 2>/dev/null; then pass "method call"; else fail "method call"; fi
+if grep -q 'return (' "$ME/main.hpp" 2>/dev/null; then pass "method body"; else fail "method body"; fi
+
+if grep -q "Point p = Point{1, 2}" "$ME/main.cpp" 2>/dev/null; then pass "method literal"; else fail "method literal"; fi
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then
   exit 1

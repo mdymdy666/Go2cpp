@@ -23,6 +23,12 @@ type CppFunc struct {
 	Body       []string
 }
 
+// CppMethod 是降到 C++ 的值接收者方法。
+type CppMethod struct {
+	RecvType string
+	Fn       *CppFunc
+}
+
 // CppPackage 是 emit.go 的输入。
 type CppPackage struct {
 	Name        string
@@ -35,6 +41,7 @@ type CppPackage struct {
 	StdImports  []string
 	NeedsStdlib bool
 	Structs     []*StructType
+	Methods     []*CppMethod
 	Funcs       []*CppFunc
 	HasMain     bool
 	HasGo       bool
@@ -66,6 +73,14 @@ func LowerPackage(pkg *Package, namespaces map[string]string) (*CppPackage, erro
 		}
 		cpp.Funcs = append(cpp.Funcs, f)
 	}
+	for _, m := range pkg.Methods {
+		l := &lowerer{pkg: pkg, namespaces: namespaces, nonNil: make(map[string]bool), recvName: m.RecvName}
+		f, err := lowerFuncWith(pkg, m.Fn, namespaces, l)
+		if err != nil {
+			return nil, err
+		}
+		cpp.Methods = append(cpp.Methods, &CppMethod{RecvType: m.RecvType, Fn: f})
+	}
 	cpp.NeedsStdlib = pkg.NeedsStdlib
 	cpp.Structs = pkg.Structs
 	return cpp, nil
@@ -83,6 +98,7 @@ type lowerer struct {
 	pkg        *Package
 	namespaces map[string]string // importPath -> C++ 命名空间
 	nonNil     map[string]bool   // make 直接产生的 chan 变量（静态非 nil，跳过守卫）
+	recvName   string            // 值接收者方法里的 receiver 名
 	lines      []string
 	indent     int
 	tmp        int
@@ -90,6 +106,10 @@ type lowerer struct {
 
 func lowerFunc(pkg *Package, fn *Func, namespaces map[string]string) (*CppFunc, error) {
 	l := &lowerer{pkg: pkg, namespaces: namespaces, nonNil: make(map[string]bool)}
+	return lowerFuncWith(pkg, fn, namespaces, l)
+}
+
+func lowerFuncWith(pkg *Package, fn *Func, namespaces map[string]string, l *lowerer) (*CppFunc, error) {
 	out := &CppFunc{}
 	if fn.IsMain {
 		out.Name = "go_main"
@@ -230,6 +250,18 @@ func (l *lowerer) stmt(s Stmt) error {
 
 func (l *lowerer) exprStmt(s *ExprStmt) error {
 	if call, ok := s.X.(*CallExpr); ok {
+		if call.Builtin == "delete" {
+			m, err := l.expr(call.Args[0])
+			if err != nil {
+				return err
+			}
+			k, err := l.expr(call.Args[1])
+			if err != nil {
+				return err
+			}
+			l.emit("(%s).erase(%s);", m, k)
+			return nil
+		}
 		if sel, ok := call.Fun.(*SelectorExpr); ok && sel.X != nil {
 			if key, ok := stdMethodKey(sel.X.Type(), sel.Sel); ok {
 				switch key {
@@ -359,6 +391,43 @@ func (l *lowerer) printCall(call *CallExpr) error {
 }
 
 func (l *lowerer) assign(s *AssignStmt) error {
+	// v, ok := m[k] / _, ok := m[k] -> find() 语义（Go 读不存在的键不插入）。
+	if s.Define && len(s.Lhs) == 2 && len(s.Rhs) == 1 {
+		if idx, ok := s.Rhs[0].(*IndexExpr); ok {
+			if _, isMap := types.Unalias(idx.X.Type()).(*types.Map); isMap {
+				base, err := l.expr(idx.X)
+				if err != nil {
+					return err
+				}
+				key, err := l.expr(idx.Index)
+				if err != nil {
+					return err
+				}
+				tmp := l.newTmp("__map")
+				l.emit("auto %s = (%s).find(%s);", tmp, base, key)
+				varName := ""
+				if id, ok := s.Lhs[0].(*Ident); ok && id.Name != "_" {
+					varName = cppIdent(id.Name)
+				}
+				okName := ""
+				if id, ok := s.Lhs[1].(*Ident); ok && id.Name != "_" {
+					okName = cppIdent(id.Name)
+				}
+				if okName != "" {
+					l.emit("bool %s = %s != (%s).end();", okName, tmp, base)
+				}
+				if varName != "" {
+					mapType := types.Unalias(idx.X.Type()).(*types.Map)
+					valT, err := cppType(mapType.Elem(), idx.Pos())
+					if err != nil {
+						return err
+					}
+					l.emit("%s %s = %s != (%s).end() ? %s->second : %s{};", valT, varName, tmp, base, tmp, valT)
+				}
+				return nil
+			}
+		}
+	}
 	// s = append(s, x) -> s.push_back(x)（P3 只支持同一切片变量）。
 	if len(s.Lhs) == 1 && len(s.Rhs) == 1 {
 		if call, ok := s.Rhs[0].(*CallExpr); ok && call.Builtin == "append" && len(call.Args) == 2 {
@@ -674,6 +743,30 @@ func (l *lowerer) forStmt(s *ForStmt) error {
 }
 
 func (l *lowerer) rangeStmt(s *RangeStmt) error {
+	if s.IsMap {
+		x, err := l.expr(s.X)
+		if err != nil {
+			return err
+		}
+		keyName, valName := "", ""
+		if s.Key != nil && s.Key.Name != "_" {
+			keyName = cppIdent(s.Key.Name)
+		}
+		if s.Value != nil && s.Value.Name != "_" {
+			valName = cppIdent(s.Value.Name)
+		}
+		if keyName == "" || valName == "" {
+			return unsupported(s.Pos(), "map range 只支持 for k, v := range m")
+		}
+		l.emit("for (const auto& [%s, %s] : %s) {", keyName, valName, x)
+		l.indent++
+		if err := l.blockBody(s.Body); err != nil {
+			return err
+		}
+		l.indent--
+		l.emit("}")
+		return nil
+	}
 	if s.IsSlice {
 		x, err := l.expr(s.X)
 		if err != nil {
@@ -973,7 +1066,36 @@ func (l *lowerer) expr(e Expr) (string, error) {
 		if x.Name == "_" {
 			return "", unsupported(x.Pos(), "空白标识符 _ 不能作为值")
 		}
+		if l.recvName != "" && x.Name == l.recvName {
+			return "(*this)", nil
+		}
 		return cppIdent(x.Name), nil
+	case *MapLit:
+		mt, ok := types.Unalias(x.Type()).(*types.Map)
+		if !ok {
+			return "", unsupported(x.Pos(), "map 字面量类型异常")
+		}
+		keyT, err := cppType(mt.Key(), x.Pos())
+		if err != nil {
+			return "", err
+		}
+		valT, err := cppType(mt.Elem(), x.Pos())
+		if err != nil {
+			return "", err
+		}
+		parts := make([]string, 0, len(x.Keys))
+		for i := range x.Keys {
+			k, err := l.expr(x.Keys[i])
+			if err != nil {
+				return "", err
+			}
+			v, err := l.expr(x.Vals[i])
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, "{"+k+", "+v+"}")
+		}
+		return "std::unordered_map<" + keyT + ", " + valT + ">{" + strings.Join(parts, ", ") + "}", nil
 	case *StructLit:
 		parts := make([]string, 0, len(x.Elems))
 		for _, e := range x.Elems {
@@ -1052,9 +1174,14 @@ func (l *lowerer) expr(e Expr) (string, error) {
 			if err != nil {
 				return "", err
 			}
+			if named, ok := types.Unalias(x.X.Type()).(*types.Named); ok {
+				if obj := named.Obj(); obj.Pkg() != nil && obj.Pkg().Path() == l.pkg.ImportPath {
+					return "(" + recv + ")." + cppIdent(x.Sel), nil
+				}
+			}
 			key, ok := stdMethodKey(x.X.Type(), x.Sel)
 			if !ok {
-				return "", unsupported(x.Pos(), "方法 %s（Phase C 只支持 sync/context 的已登记方法）", x.Sel)
+				return "", unsupported(x.Pos(), "方法 %s（P4 只支持用户 struct 值与已登记标准库方法）", x.Sel)
 			}
 			switch key {
 			case "context.Context.Done":
@@ -1192,6 +1319,9 @@ func (l *lowerer) call(c *CallExpr) (string, error) {
 		if _, ok := types.Unalias(c.Args[0].Type()).(*types.Slice); ok {
 			return fmt.Sprintf("(%s).size()", arg), nil
 		}
+		if _, ok := types.Unalias(c.Args[0].Type()).(*types.Map); ok {
+			return fmt.Sprintf("(%s).size()", arg), nil
+		}
 		if b, ok := types.Unalias(c.Args[0].Type()).(*types.Basic); ok && b.Info()&types.IsString != 0 {
 			return fmt.Sprintf("(%s).size()", arg), nil
 		}
@@ -1267,6 +1397,16 @@ func cppType(t types.Type, at Pos) (string, error) {
 			}
 		}
 		return "", unsupported(at, "命名类型 %s（Phase C 只支持 sync/context/time 的已登记类型）", typeName(t))
+	case *types.Map:
+		key, err := cppType(tt.Key(), at)
+		if err != nil {
+			return "", err
+		}
+		val, err := cppType(tt.Elem(), at)
+		if err != nil {
+			return "", err
+		}
+		return "std::unordered_map<" + key + ", " + val + ">", nil
 	case *types.Slice:
 		elem, err := cppType(tt.Elem(), at)
 		if err != nil {
