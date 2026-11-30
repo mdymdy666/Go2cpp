@@ -56,6 +56,8 @@ struct Comment {
     std::int64_t user_id = 0;
     std::string user_nickname;
     std::int64_t parent_id = 0;  ///< 0 表示一级评论（DB 里是 NULL）
+    std::string parent_user;     ///< 父评论作者昵称（空 = 父评论不在结果集内）
+    std::string parent_content_preview;  ///< 父评论前 20 字（可为空）
     std::string content;
     std::int64_t like_count = 0;
     std::int64_t created_at = 0;
@@ -145,7 +147,10 @@ inline std::string ToJson(const Comment& comment) {
            ",\"user_id\":" + std::to_string(comment.user_id) +
            ",\"user\":\"" + JsonEscape(comment.user_nickname) +
            "\",\"parent_id\":" + std::to_string(comment.parent_id) +
-           ",\"content\":\"" + JsonEscape(comment.content) +
+           ",\"parent_user\":\"" + JsonEscape(comment.parent_user) +
+           "\",\"parent_content_preview\":\"" +
+           JsonEscape(comment.parent_content_preview) +
+           "\",\"content\":\"" + JsonEscape(comment.content) +
            "\",\"like_count\":" + std::to_string(comment.like_count) +
            ",\"created_at\":" + std::to_string(comment.created_at) + "}";
 }

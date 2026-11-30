@@ -208,9 +208,13 @@ std::vector<Comment> Dao::ListComments(std::int64_t video_id, int limit) {
     std::vector<Comment> comments;
     auto result = m_db.raw()->Query(
         "SELECT c.id, c.video_id, c.user_id, u.nickname, COALESCE(c.parent_id, 0), "
-        "c.content, c.like_count, c.created_at FROM comments c "
-        "JOIN users u ON u.id = c.user_id WHERE c.video_id = ? "
-        "ORDER BY c.created_at ASC LIMIT ?",
+        "c.content, c.like_count, c.created_at, COALESCE(pu.nickname, ''), "
+        "COALESCE(CASE WHEN length(p.content) > 20 THEN "
+        "substr(p.content, 1, 20) || '…' ELSE p.content END, '') "
+        "FROM comments c JOIN users u ON u.id = c.user_id "
+        "LEFT JOIN comments p ON p.id = c.parent_id "
+        "LEFT JOIN users pu ON pu.id = p.user_id WHERE c.video_id = ? "
+        "ORDER BY c.created_at ASC, c.id ASC LIMIT ?",
         video_id, static_cast<std::int64_t>(limit));
     if (!result) {
         m_last_error = result.Err().ToString();
@@ -227,6 +231,8 @@ std::vector<Comment> Dao::ListComments(std::int64_t video_id, int limit) {
         comment.content = rows.Text(5);
         comment.like_count = rows.Int64(6);
         comment.created_at = rows.Int64(7);
+        comment.parent_user = rows.Text(8);
+        comment.parent_content_preview = rows.Text(9);
         comments.push_back(std::move(comment));
     }
     return comments;

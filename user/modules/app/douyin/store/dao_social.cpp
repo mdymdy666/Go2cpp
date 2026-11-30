@@ -71,6 +71,8 @@ Comment ReadComment(const storage::Rows& row) {
     comment.content = row.Text(5);
     comment.like_count = row.Int64(6);
     comment.created_at = row.Int64(7);
+    comment.parent_user = row.Text(8);
+    comment.parent_content_preview = row.Text(9);
     return comment;
 }
 
@@ -327,8 +329,12 @@ bool Dao::VideoExists(std::int64_t video_id) {
 std::optional<Comment> Dao::GetComment(std::int64_t comment_id) {
     auto result = m_db.raw()->Query(
         "SELECT c.id, c.video_id, c.user_id, u.nickname, COALESCE(c.parent_id, 0), "
-        "c.content, c.like_count, c.created_at FROM comments c "
-        "JOIN users u ON u.id = c.user_id WHERE c.id = ?",
+        "c.content, c.like_count, c.created_at, COALESCE(pu.nickname, ''), "
+        "COALESCE(CASE WHEN length(p.content) > 20 THEN "
+        "substr(p.content, 1, 20) || '…' ELSE p.content END, '') "
+        "FROM comments c JOIN users u ON u.id = c.user_id "
+        "LEFT JOIN comments p ON p.id = c.parent_id "
+        "LEFT JOIN users pu ON pu.id = p.user_id WHERE c.id = ?",
         comment_id);
     if (!result) {
         m_last_error = result.Err().ToString();
