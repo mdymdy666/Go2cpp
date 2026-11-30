@@ -40,6 +40,8 @@
 | 3.4 | 冷启动：新用户首屏 ≥20 条、新作者作品有基础曝光（≥100 播放） | 新账号可被看到 |
 | 3.5 | 降级：推荐服务不可用时回退「时间序」Feed | 降级可用 |
 
+> 实现状态（2026-11-30，A agent）：**3.1–3.5 本轮实现**，见文末「本轮实现状态（A agent：Feed / 搜索）」。
+
 ### 4. 互动体系（Engagement）
 
 | # | 要求 | 验收 |
@@ -59,6 +61,8 @@
 | 5.3 | 联想：输入 2 字符起联想（标题/标签/用户） | 联想 ≤200 ms |
 | 5.4 | 筛选：按时间/热度/时长排序 | 筛选生效 |
 | 5.5 | 无结果：友好空态 + 推荐替代内容 | 空态有引导 |
+
+> 实现状态（2026-11-30，A agent）：**5.1–5.5 本轮实现**，见文末「本轮实现状态（A agent：Feed / 搜索）」。
 
 ### 6. 消息与通知（Messaging & Notifications）
 
@@ -370,3 +374,32 @@
 | 9.5 青少年 | ✅ **本轮实现（简单版）** | `GET/PUT /api/users/me/teen-mode`（开关 + 0–180 分钟）；存储 + 评论敏感词过滤占位 |
 
 验证：集成测试 `passed=51 failed=0`；Playwright headless 截图 `16-messages.png` / `17-report.png` / `18-admin-review.png`，0 console/page/5xx 错误。
+
+## 本轮实现状态（A agent：Feed / 搜索，2026-11-30，HEAD `bd46f44` + 本轮提交）
+
+| 需求 | 状态 | 实现 / 验收 |
+|---|---|---|
+| 3.1 Feed 双 Tab | ✅ **本轮实现** | `GET /api/feed?tab=recommend\|following`；following 匿名 401、user01 登录返回 20 条关注作者作品；前端 `#/feed` 推荐/关注切换 |
+| 3.2 排序 | ✅ **本轮实现** | 推荐 `(like*2+comment*3+play/100) × exp(-hours/48) × (author_videos<3?1.5:1.0)`；关注 Tab 按 `created_at` 倒序；curl 验证首屏顺序与 total |
+| 3.3 去重 | ✅ **本轮实现** | 服务端 `cursor`（排名绝对下标）+ `exclude=id1,id2`；前端 localStorage 24h 已看集合；headless 滚动 56 张卡片、56 unique、0 重复 |
+| 3.4 冷启动 | ✅ **本轮实现** | 现库 65 条 published、首屏 8 条（可上拉 ≥20）；`author_video_count<3` ×1.5；新作 30 分钟保底曝光（E2E 刚发布作品 Feed 第一位） |
+| 3.5 降级 | ✅ **本轮实现（代码路径）** | 推荐排序异常 catch → 时间序 + `degraded:true`；读失败且库内有数据同样回退（当前数据未触发故障，如实标注） |
+| 5.1 服务端搜索 | ✅ **本轮实现** | `GET /api/search?q&type=video\|user\|tag&sort&limit&offset`；标题/简介/标签/作者昵称匹配；curl `q=猫` 视频 5 条、用户 2 条、标签 1 条 |
+| 5.2 热搜榜 | ✅ **本轮实现** | `GET /api/search/hot?limit&date`；published 聚合播放量/视频数，默认前 10；`date=YYYY-MM-DD` 当日榜；curl 10 条 |
+| 5.3 联想 | ✅ **本轮实现** | `GET /api/search/suggest?q`；标签/用户/标题前缀，≤10 条，q≥2 字节；curl `猫`→2、`旅`→1 |
+| 5.4 筛选 | ✅ **本轮实现** | `sort=time\|hot\|duration`；前端「最热/最新/时长」；curl 三种排序有序 |
+| 5.5 空态 | ✅ **本轮实现** | 无结果 `{"items":[],"suggestions":[...]}`（热搜标签兜底）；前端空态 +「热门推荐」6 条 |
+
+验证证据（2026-11-30，服务 `127.0.0.1:30080`）：
+
+- curl/urllib：`/api/feed?tab=following` 匿名 401、user01 登录 20 条；`/api/feed?limit=5` total=65、degraded=false；`exclude` 3 个 id 后无交集；`?q=猫` count=5；`/api/search/hot` 10 条；`/api/search/suggest?q=猫` 2 条。
+- headless Playwright：`static/screenshots/14-search-hot.png`（热搜榜 10 + 热门标签 + 随便看看）、`15-feed-following.png`（关注 Tab、24 条、时间倒序）；CONSOLE/PAGE/HTTP 错误均为 0。
+- E2E：`scripts/e2e_flow.py` 注册→上传→发布→Feed 首位→评论→收藏→通知→登出全过，`CONSOLE_ERRORS 0 / PAGE_ERRORS 0 / HTTP_ERRORS 0`。
+
+实现偏差（如实）：
+
+1. 3.2 热度使用本轮给定公式（未含播放完成率 / 个性化偏好，留待后续）。
+2. 3.3「连续 100 条」受种子库 65 条 published 限制，验证为全量滚动无重复；去重 = 服务端 `exclude` + 前端 24h 已看集合。
+3. 3.4「≥100 播放」未做播放量注入，只做排序加权 + 新作保底曝光。
+4. 3.5 降级路径未在真实故障下触发，仅代码回退 + `degraded` 字段标记。
+5. 关注 Tab 不做 24h 去重（需求原文「除非关注作者新作」）。

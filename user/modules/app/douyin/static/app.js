@@ -396,7 +396,9 @@ async function feedPage() {
     return pageHead(tab === 'following' ? '关注' : '推荐', 'Feed 加载失败', '') +
       feedTabsHtml(tab) + errorView(error);
   }
-  const items = (feed.items || []).filter((video) => !state.feed.items.some((x) => x.id === video.id));
+  // 首页去重由服务端 exclude + cursor 保证；这里不再按 state.feed.items 过滤，
+  // 否则注册等场景的并发 render（hashchange + 手动 render）会把整页误判成重复。
+  const items = feed.items || [];
   markSeen(items);
   state.feed.items = items;
   state.feed.count = items.length;

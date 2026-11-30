@@ -75,7 +75,7 @@ cd /UserData/CodexWorkSpace/Go2cpp
 - 静态目录、数据目录均相对 `config.ini` 所在目录解析，可从仓库根启动；
 - `data/media/` 通过 `/media/**` 挂出，`http::StaticFiles` 支持 Range（视频拖动）。
 
-## HTTP 路由（35 条，v3 新增 26 条见文末）
+## HTTP 路由（38 条，v3/v4 新增见文末）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -87,7 +87,10 @@ cd /UserData/CodexWorkSpace/Go2cpp
 | GET | `/api/users/:id/stats` | **UI 补充**：作品/获赞/粉丝/关注 |
 | GET | `/api/tags?limit` | 标签库（按视频数倒序） |
 | GET | `/api/videos?limit&before_id` | 视频列表（id 游标） |
-| GET | `/api/feed?limit&before_id` | published 视频流（created_at 倒序） |
+| GET | `/api/feed?tab=recommend\|following&limit&cursor&exclude` | 推荐（热度×时效衰减×新作者加权）/ 关注（需登录，时间倒序）；`exclude` 去重，`next_cursor` 游标 |
+| GET | `/api/search?q&type=video\|user\|tag&sort=time\|hot\|duration&limit&offset` | 服务端搜索；空结果带 `suggestions`；`browse=1` 返回热门视频 |
+| GET | `/api/search/hot?limit&date` | 热搜榜（published 播放量/视频数聚合，默认前 10；`date=YYYY-MM-DD` 当日） |
+| GET | `/api/search/suggest?q&limit` | 联想（标签/用户/标题前缀，≤10 条，q≥2 字节） |
 | GET | `/api/videos/:id` | 视频详情（含标签） |
 | GET | `/api/videos/:id/comments?limit` | 评论（含二级回复；每条含 `parent_id` / `parent_user` / `parent_content_preview`，前端按 `parent_id` 分组嵌套） |
 | POST | `/api/videos/:id/like?user_id=` | 幂等点赞，计数上限 500 |
@@ -246,7 +249,7 @@ HTTP_ERRORS 0`。
 ## 已知限制
 
 - 上传/转码、发表评论、收藏、通知已读、编辑资料：**v2 已接线**（见文末「v2 补全」）；
-- 搜索为前端在 `/api/videos?limit=60` 上过滤（无 `/api/search`，60 条规模足够）；
+- 搜索：v4 已改为服务端 `/api/search`（视频/用户/标签 + 热搜/联想/排序），不再前端过滤；
 - 登录/鉴权：**v2 已接入 HMAC token**（见文末）；点赞只增不减（无取消接口）；
 - `videos` 播放依赖浏览器 H.264 支持；Playwright Chromium 本机可播放；
 - `data/douyin.db` 会因冒烟点赞（幂等）产生一次 `like_count +1`；
@@ -525,3 +528,37 @@ cmake --build .build-douyin-asan --target douyin -j 12
 > `videos.visibility/pinned_at/taken_down`）与 `audit_logs`/`analytics_events` 表——**不改** `store/schema.sql`
 > （多 agent 共用该文件）。改密/全端登出的 token 版本表在内存中，重启后旧 token 会复活（与现有吊销记录同一边界）。
 > 登录成功额外返回 `last_login_at` / `last_login_ip` / `unusual_login {new_ip,inactive_days,first_login}`。
+
+## v4 补全（A 轮）：Feed 推荐/关注 + 服务端搜索（2026-11-30）
+
+> 覆盖「搜索为前端过滤」的旧描述；实现见本轮提交（基于 `bd46f44`）。
+
+### Feed（需求 3.1–3.5）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/feed?tab=recommend\|following&limit&cursor&exclude` | 推荐 / 关注双 Tab；`following` 需 `Authorization: Bearer`（匿名 401）；`cursor` 为排名绝对下标；`exclude=id1,id2` 跳过已看；响应含 `next_cursor` / `has_more` / `total` / `degraded` |
+
+- 推荐分数：`(like_count*2 + comment_count*3 + play_count/100) × exp(-hours/48) × (author_published<3 ? 1.5 : 1.0)`；
+- 新作 30 分钟内保底曝光 `5000 × decay`（冷启动 3.4，保证刚发布作品首屏可见）；
+- 降级（3.5）：排序异常 / 读失败回退 `created_at` 时间序，响应 `degraded:true`；
+- 关注 Tab：`order by created_at desc`，不做 24h 去重（「除非关注作者新作」）。
+
+### 搜索（需求 5.1–5.5）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/search?q&type=video\|user\|tag&sort=time\|hot\|duration&limit&offset` | 视频（标题/简介/标签/作者昵称）、用户（昵称/用户名）、标签（名称 + 播放量聚合）；无结果 `items:[]` + `suggestions:[...]`；`browse=1`（无可选 q）返回热门视频供「随便看看」 |
+| GET | `/api/search/hot?limit&date` | 热搜榜：published 视频按标签聚合播放量/视频数，默认前 10；`date=YYYY-MM-DD` 取当日，非法日期 400 |
+| GET | `/api/search/suggest?q&limit` | 联想：标签/用户包含匹配 + 标题前缀，≤10 条，q≥2 字节 |
+
+### 前端
+
+- `#/feed`：推荐/关注双 Tab；已看 id 存 `localStorage.douyin_seen_v1`（24h TTL），请求自动带 `exclude` 与服务端 `cursor` 分页；
+- `#/search`：热搜榜 + 热门标签 + 随便看看；输入 2 字符起联想（240ms 防抖）；视频/用户/标签三种结果；最热/最新/时长筛选；无结果空态 + 热门推荐替代。
+
+### 验证证据
+
+- headless：`14-search-hot.png`、`15-feed-following.png`，0 console/page/HTTP 错误；
+- `scripts/e2e_flow.py`：注册→上传→发布→Feed 首位→评论→收藏→通知→登出，0 错误；
+- curl：following 匿名 401 / 登录 20 条；`?q=猫` 5 条；hot 10 条；suggest `猫` 2 条。
