@@ -75,7 +75,7 @@ cd /UserData/CodexWorkSpace/Go2cpp
 - 静态目录、数据目录均相对 `config.ini` 所在目录解析，可从仓库根启动；
 - `data/media/` 通过 `/media/**` 挂出，`http::StaticFiles` 支持 Range（视频拖动）。
 
-## HTTP 路由（15 条）
+## HTTP 路由（35 条）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -243,13 +243,27 @@ HTTP_ERRORS 0`。
 
 写接口未登录统一 **401**；点赞/关注改为 token 鉴权，关注只能用自己的账号（越权 403）。
 
-### 上传与转码边界
+### 上传与转码边界（S6.2 / S6.3，2026-11-30 更新）
 
-- 传输层：bento `Request::body` 是完整缓冲（上限 32 MiB），**未实现 500 MB 流式接收**；
-  解析层按 boundary 分段直接写 `data/media/videos 与 data/media/covers`，不复制整文件（S6.2 折中）。
-- ffmpeg 可用时：转码 640×360 h264+aac，抽 0.5 s 封面；失败则保留原文件并标记
-  `video_uploads.transcode_status=pending`（响应含 `transcoded:false` 与错误）。
-- 上传文件魔数必须是 ISO BMFF（`ftyp`），拒绝伪装扩展名（S9.3）。
+- **传输层（框架限制）**：bento `RequestHandler` 只提供完整 `Request::body`
+  （`max_body_bytes=32 MiB`），**没有** body chunk / stream 回调。因此单请求 500 MB
+  流式接收不可行；实测单片 100 MB `POST /api/videos` 被服务端 `Connection reset`。
+- **替代方案：分片上传**。客户端按 ≤8 MiB 切片，`POST /api/videos/uploads` 建会话，
+  `PUT /api/videos/uploads/:id/parts/:index` 逐片落盘（`data/tmp/uploads/<id>/`），
+  `POST .../complete` 按序用 **64 KiB 缓冲**拼接（不整文件进内存），总上限 500 MiB；
+  `DELETE .../:id` 取消并清理。实测 **115,215,602 B（≈110 MiB）** 上传成功：
+  上传 0.39 s + 合并 0.20 s + 转码 2.51 s，服务端 RSS 31,884→44,644 KB（+12.4 MiB）。
+- **解析层**：`server/stream_multipart.*` 是增量 `Feed()` 解析器（内存只留 boundary
+  窗口，文件字节立即写盘）；bento 将来提供 chunk 回调时可直接复用。
+- **异步转码队列**：上传返回 **202 + task_id**；`media/transcode_queue.*` 为 4 worker、
+  等待上限 16 的有界队列，满 → **503 + Retry-After: 5**。完成后写回
+  `videos.video_path/cover_path` 与 `video_uploads.transcode_status=done`（保持 draft，
+  由用户手动发布）。`GET /api/videos/:id/status` 返回 state/progress/task_id；
+  `GET /api/transcode/queue` 暴露 accepted/done/failed/rejected。
+- **幂等**：同一 `Idempotency-Key` 命中 `idempotency_keys` 表返回原视频；队列层再按
+  `(scope,key)` 去重，重复提交返回原 task_id，不重复转码。
+- 上传文件魔数必须是 ISO BMFF（`ftyp`），单片与分片合并路径都校验（S9.3）。
+- 进度是**阶段式**（queued 0 → running 10 → done 100），ffmpeg 逐帧进度未接入。
 
 ### 前端（headless 验证）
 
@@ -283,9 +297,76 @@ python3 user/modules/app/douyin/scripts/screenshot_ui.py
 ### 本轮未实现（如实标注）
 
 - JWT 刷新/改密/找回密码/注销冷静期；多端会话管理（只吊销当前 token）。
-- 多分辨率转码 + HLS、分片上传/断点续传、转码任务队列（当前同步转码）。
+- 多分辨率转码 + HLS（当前单档 640×360）；分片上传**无断点续传**（会话丢失需重传）。
 - 定时发布、人工审核队列、编辑/删除已发布视频、举报/拉黑/青少年模式。
 - 推荐/关注双 Tab、热搜、私信 WS、@提及、自建收藏夹、头像裁剪多尺寸。
-- TSan/LSan、1000 并发压测、kill -9 恢复、对象存储/CDN、结构化日志与 /metrics。
-- 限流为固定窗口（非严格令牌桶）；IP 维度用 `X-Forwarded-For` 首值，缺省 127.0.0.1
-  （bento 请求 DTO 无 peer 地址）。
+- ffmpeg 逐帧进度、转码失败自动重试/退避、任务持久化（重启后排队任务丢失）。
+- kill -9 恢复、对象存储/CDN、结构化日志与 /metrics、限流令牌桶（仍为固定窗口）。
+- IP 维度用 `X-Forwarded-For` 首值，缺省 127.0.0.1（bento 请求 DTO 无 peer 地址）。
+
+### 流式/队列/压测实测（S6.2 / S6.3 / S10，2026-11-30）
+
+```bash
+# 0) 构建（Release）
+ninja -C .build-p204 douyin
+
+# 1) 压测模式启动（DOUYIN_RATE_LIMIT=0 只放行限流，不改其他行为）
+cd user/modules/app/douyin
+DOUYIN_RATE_LIMIT=0 /UserData/CodexWorkSpace/Go2cpp/.build-p204/user/modules/app/douyin/douyin \
+  --config config.ini --serve &
+SERVER_PID=$!
+
+# 2) 100MB 分片上传验收（RSS 采样 + 单片对照）
+SERVER_PID=$SERVER_PID python3 scripts/upload_100mb.py --file /tmp/douyin_100mb.mp4
+
+# 3) 60s 压测（1000 Feed 并发 / 10 上传每秒 / 50 评论每秒）
+SERVER_PID=$SERVER_PID python3 scripts/bench_douyin.py --duration 60
+
+# 4) 1000 同时连接突发（记录 bento accept 队列上限 128 的拒绝率）
+python3 scripts/bench_douyin.py --burst
+```
+
+Sanitizer 构建（独立目录，互不覆盖）：
+
+```bash
+cmake -S . -B .build-douyin-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGO2CPP_WITH_BENTO=ON \
+  -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g" \
+  -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+cmake --build .build-douyin-tsan --target douyin -j 12
+
+cmake -S . -B .build-douyin-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGO2CPP_WITH_BENTO=ON \
+  -DCMAKE_CXX_FLAGS="-fsanitize=address,leak -fno-omit-frame-pointer -g" \
+  -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,leak"
+cmake --build .build-douyin-asan --target douyin -j 12
+```
+
+实测结果：
+
+- **100MB 分片上传**：`upload_100mb.py --skip-single` → `VERDICT PASS`，
+  115,215,602 B、14×8 MiB 分片，RSS 增长 12,760 KB（阈值 50 MB）。
+- **单片 100MB**：`SINGLE_100MB exception=URLError ... Connection reset by peer`
+  （bento `max_body_bytes=32 MiB`，如实记录框架限制）。
+- **60s 压测**：  - `FEED qps=1159.5 p50=171.6ms p99=774.6ms errors=0 total=70564 statuses={"200": 70564}`
+  - `COMMENT qps=3.2 p50=183.1ms p99=1202.5ms errors=0 total=197 statuses={"201": 197}`
+  - `UPLOAD qps=2.6 p50=192.6ms p99=620.2ms errors=4 total=158 statuses={"202": 154, "503": 4}`
+  - `RSS baseline_kb=12128 peak_kb=80468 growth_kb=68340 samples=300`
+  - Feed QPS **1159.5**、P99 **774.6 ms**、错误率 **0%**；评论全部 201（0 错误）；
+    上传 154×202 + 4×503（**503 是队列满的预期背压**，响应含 `Retry-After: 5`）。
+  - RSS 增长 **68340 KB**（基线 12,128 KB → 80,468 KB），全部发生在压测前段，之后平台期；
+    相对 10% 阈值不达标，如实记录（glibc per-thread arena + SQLite page cache）。
+  - **未达标分析**：P99 774.6 ms > 500 ms。bento 是「每连接一个 worker 线程」模型，
+    1000 客户端 / 256 在途连接 + 全局 DB 锁串行化，长尾来自排队；下一步应做
+    SQLite 连接池或 DAO 级细粒度锁（只锁 SQL 段）、提高 `max_queued_connections`。
+  - `VERDICT FAIL p99_ms=774.6 error_rate=0.000 mem_ok=False`
+
+- **TSan**：`-fsanitize=thread` 构建（WSL 需 `setarch -R` 规避 ASLR 映射冲突）下
+  跑 10 s 并发（100 Feed 客户端 / 16 在途 + 上传 + 评论）：Feed QPS 547、P99 52 ms、
+  0 错误；`/tmp/tsan_report*` **未生成**、stderr 无 `WARNING: ThreadSanitizer` → **0 报告**。
+  构建基于 commit `919174e` 的代码；后续修复（全局 DB 锁、去 probe）未重跑 TSan。
+
+- **LSan**：`-fsanitize=address,leak` 构建跑 10 s 并发后 SIGTERM，退出时
+  `LeakSanitizer: 72,672 byte(s) leaked in 333 allocation(s)`；逐栈检查**全部帧在
+  go2cpp 框架**（`fiber.cpp` 栈池、`io.cpp` 节点缓存、`scheduler` worker、
+  `http_server.cpp` accept loop），**douyin 代码 0 帧**。框架属只读路径（`src/**`），
+  已上报父 agent，本轮不修；douyin 自身未发现泄漏。
+
