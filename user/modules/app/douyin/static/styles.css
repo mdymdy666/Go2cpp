@@ -429,7 +429,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 
 /* 主页作品/收藏网格：自适应列宽 + 固定 16:9 封面 + 标题/作者/时长/播放量（BUG-4）。 */
 .works-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px 12px; padding: 0 16px 24px; align-items: start; }
-.work-card { display: flex; flex-direction: column; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.07); }
+.work-card { display: flex; flex-direction: column; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18); }
 .work { position: relative; display: block; aspect-ratio: 16 / 9; overflow: hidden; background: #000; }
 .work img { width: 100%; height: 100%; object-fit: cover; }
 .work .duration {
@@ -459,9 +459,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .work-body { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 5px; }
 .work-title { margin: 0; font-size: 13px; line-height: 1.35; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .work-title a { color: inherit; text-decoration: none; }
-.work-meta { display: flex; gap: 10px; color: #999; font-size: 11px; white-space: nowrap; overflow: hidden; }
+.work-meta { display: flex; gap: 10px; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; }
 .work-meta span:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; }
-.work-pin { font-size: 11px; padding: 3px 0; border: 1px solid #e5e5e5; background: #fff; border-radius: 4px; cursor: pointer; }
+.work-pin { font-size: 11px; padding: 3px 0; color: var(--text); border: 1px solid var(--line-strong); background: var(--card-2); border-radius: 4px; cursor: pointer; }
 
 /* ---------- 搜索 ---------- */
 .search-bar { display: flex; gap: 8px; padding: 16px; }
