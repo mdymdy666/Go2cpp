@@ -30,8 +30,9 @@
           "note": "Go 的流式写语义改为构造完整 Response；chunked/流式暂不支持"
         },
         "func Get(url string) (resp *Response, err error)": {
-          "go2cpp": "TODO: bento http::Client（本轮未实现）",
-          "status": "missing"
+          "go2cpp": "http::Client::get(url) -> Result{ok(), response->body}",
+          "status": "implemented-pattern",
+          "note": "生成 client：GET 后打印 body；Post 仍 missing"
         },
         "func Post(url, contentType string, body io.Reader) (resp *Response, err error)": {
           "go2cpp": "TODO: bento http::Client",
@@ -72,9 +73,9 @@
           "status": "implemented-pattern"
         },
         "func Dial(network, address string) (Conn, error)": {
-          "go2cpp": "Socket::CreateTCP() + Socket::connect(Address)",
-          "status": "missing",
-          "note": "Phase D 后续：客户端连接与读写映射"
+          "go2cpp": "Socket::CreateTCP() + Socket::connect(IPv4Address) + send/recv/close",
+          "status": "implemented-pattern",
+          "note": "生成 client：tcp 单次写读；多连接/超时参数未映射"
         }
       }
     }
