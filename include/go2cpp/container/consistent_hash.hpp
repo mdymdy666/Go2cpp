@@ -151,6 +151,10 @@ class Map {
      *
      * @note 每次调用后对环整体排序，复杂度 O((N+R) log(N+R))；
      *       只在成员变更时调用，不在 `Get` 热路径上。
+     * @note 异常安全（D4）：单个节点铺虚拟节点途中抛 `std::bad_alloc`（或用户
+     *       哈希抛出）时，本节点已 push 的虚拟节点与 `m_nodes` 登记会整体回滚，
+     *       调用方可以原样重试；不会出现「节点已登记但环上缺席」的状态。
+     *       已成功加入的**其它**节点不受影响（多 key 调用是逐 key 的弱保证）。
      */
     void Add(std::initializer_list<std::string_view> keys) {
         bool changed = false;
@@ -161,12 +165,24 @@ class Map {
                 continue;  // 幂等：该真实节点已经铺过
             }
             const std::string& name = *inserted.first;
-            virtual_key.reserve(name.size() + 2 + 20);
-            for (std::size_t replica = 0; replica < m_replicas; ++replica) {
-                virtual_key.assign(name);
-                virtual_key.push_back('#');
-                virtual_key.append(std::to_string(replica));
-                m_ring.push_back(VirtualNode{m_hash(virtual_key), &name});
+            const std::size_t ring_before = m_ring.size();
+            try {
+                virtual_key.reserve(name.size() + 2 + 20);
+                for (std::size_t replica = 0; replica < m_replicas; ++replica) {
+                    virtual_key.assign(name);
+                    virtual_key.push_back('#');
+                    virtual_key.append(std::to_string(replica));
+                    m_ring.push_back(VirtualNode{m_hash(virtual_key), &name});
+                }
+            } catch (...) {
+                // 强异常保证：本节点的虚拟节点一个都不留，并把真实节点从
+                // `m_nodes` 注销，否则后续 `Add` 会因幂等跳过该名字，节点
+                // 永久缺席环（D4）。
+                // 收缩 `vector` 不分配内存，析构 `VirtualNode` 不抛；
+                // `unordered_set::erase` 只析构元素，同样不抛。
+                m_ring.resize(ring_before);
+                m_nodes.erase(inserted.first);
+                throw;
             }
             changed = true;
         }

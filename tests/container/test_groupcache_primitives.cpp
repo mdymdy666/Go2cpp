@@ -19,6 +19,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -66,6 +68,26 @@ double NsPerOp(Clock::time_point start, std::size_t operations) {
 
 using go2cpp::concurrency::Group;
 using go2cpp::container::Map;
+
+/**
+ * @brief D4 异常注入：前 `budget` 次调用正常哈希，之后抛 `std::bad_alloc`。
+ * @details `budget` 为负表示不抛。用共享计数让测试在 `Add` 铺第 4 个虚拟
+ *          节点时精确失败——此时 `m_nodes.insert` 已成功、环上已有 3 个该
+ *          节点的虚拟节点，正好覆盖「节点已登记但环未铺完」的回滚分支。
+ */
+struct ThrowingHash {
+    std::shared_ptr<int> budget;  ///< 剩余成功次数；<0 表示关闭注入
+
+    std::uint32_t operator()(std::string_view data) const {
+        if (*budget >= 0) {
+            if (*budget == 0) {
+                throw std::bad_alloc();
+            }
+            --*budget;
+        }
+        return go2cpp::hash::Crc32::ChecksumIEEE(go2cpp::hash::AsBytes(data));
+    }
+};
 
 // ---------------------------------------------------------------------------
 // singleflight
@@ -363,6 +385,46 @@ void TestConsistentHashCopyMoveSemantics() {
     GC_CHECK(empty_moved.Size() == 0);
 }
 
+/**
+ * @brief D4 回归：`Add` 铺虚拟节点中途抛 `bad_alloc` 时整体回滚。
+ * @details 旧实现在 `m_nodes.insert` 成功后直接 `m_ring.push_back`；push/哈希
+ *          抛出时该名字已登记，后续 `Add` 因幂等跳过 → 节点永久缺席环。
+ *          修复后异常时环尺寸回到调用前、真实节点注销，重试可成功铺满。
+ */
+void TestConsistentHashAddExceptionSafety() {
+    auto budget = std::make_shared<int>(-1);
+    Map map(10, ThrowingHash{budget});
+    map.Add({"alpha"});
+    GC_REQUIRE(map.Size() == 10);
+    const std::string before = map.Get("user:42");
+    GC_REQUIRE(!before.empty());
+
+    // 允许 3 次哈希（replica 0..2），第 4 次抛 bad_alloc：m_nodes 已插入
+    // "beta"，环上已有 3 个 beta 虚拟节点。
+    *budget = 3;
+    bool threw = false;
+    try {
+        map.Add({"beta"});
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    *budget = -1;  // Get 也走同一个哈希，先关闭注入再查询
+    GC_CHECK(threw);
+    GC_CHECK(map.Size() == 10);            // 已 push 的 3 个虚拟节点被回滚
+    GC_CHECK(map.Get("user:42") == before);  // 查询结果不受影响
+
+    // 关闭注入后重试：若 m_nodes 未注销，幂等分支会跳过 beta，Size 仍为 10。
+    map.Add({"beta"});
+    GC_CHECK(map.Size() == 20);
+    const std::string owner = map.Get("user:42");
+    GC_CHECK(owner == "alpha" || owner == "beta");
+
+    // 环仍自洽：连续查询/再加节点都不崩。
+    map.Add({"gamma"});
+    GC_CHECK(map.Size() == 30);
+    GC_CHECK(!map.Get("user:42").empty());
+}
+
 void TestConsistentHashBasics() {
     Map empty;
     GC_CHECK(empty.Size() == 0);
@@ -547,6 +609,7 @@ int main() {
     TestSingleflightForget();
     TestConsistentHashBasics();
     TestConsistentHashCopyMoveSemantics();
+    TestConsistentHashAddExceptionSafety();
     TestConsistentHashDistribution();
     TestConsistentHashMigration();
     BenchmarkSingleflight();
