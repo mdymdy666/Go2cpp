@@ -3243,7 +3243,13 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
         relay::SplicePipe splice_pipe(public_base->NativeFd(),
                                       stream->NativeFd());
         ErrorPtr splice_error;
-        (void)splice_pipe.Run(m_stop_ctx, &splice_error);
+        if (!splice_pipe.Run(m_stop_ctx, &splice_error)) {
+            // #14：splice 失败此前被 (void) 吞掉，raw 数据面故障不可观测。
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
+                << "server splice ended: "
+                << (splice_error ? splice_error->Message()
+                                 : std::string("(cancelled)"));
+        }
     } else {
         relay::RelayPipe pipe(&public_tap, &tunnel_tap, pipe_config);
         ErrorPtr pipe_error;
@@ -3420,7 +3426,12 @@ void TunnelServer::ServeRawStream(const TcpConn::Ptr& conn,
     if (relay::SplicePipe::Supported()) {
         relay::SplicePipe splice_pipe(conn->fd(), data_conn->fd());
         ErrorPtr splice_error;
-        (void)splice_pipe.Run(m_stop_ctx, &splice_error);
+        if (!splice_pipe.Run(m_stop_ctx, &splice_error)) {
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
+                << "raw splice ended: "
+                << (splice_error ? splice_error->Message()
+                                 : std::string("(cancelled)"));
+        }
     } else {
         std::string relay_error;
         if (!RelayBytes(*conn, *data_conn, &relay_error, m_config.idle_timeout_ms)) {
