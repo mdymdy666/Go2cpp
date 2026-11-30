@@ -85,6 +85,8 @@ struct Notification {
     std::int64_t id = 0;
     std::string type;
     std::string content;
+    /// BUG-10：触发者昵称（历史通知正文缺少主语时由前端补显）。
+    std::string actor;
     bool is_read = false;
     std::int64_t created_at = 0;
 };
@@ -178,6 +180,7 @@ inline std::string ToJson(const Comment& comment) {
 inline std::string ToJson(const Notification& item) {
     return "{\"id\":" + std::to_string(item.id) + ",\"type\":\"" +
            JsonEscape(item.type) + "\",\"content\":\"" + JsonEscape(item.content) +
+           "\",\"actor\":\"" + JsonEscape(item.actor) +
            "\",\"is_read\":" + (item.is_read ? "true" : "false") +
            ",\"created_at\":" + std::to_string(item.created_at) + "}";
 }

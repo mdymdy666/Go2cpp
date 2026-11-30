@@ -255,7 +255,7 @@ async function api(path, options = {}) {
   } catch (error) {
     if (error.name === 'AbortError') throw new ApiError(0, '请求超时（20s）');
     if (error instanceof ApiError) throw error;
-    throw new ApiError(0, error.message || '网络不可达');
+    throw new ApiError(0, '网络连接不可用，请检查网络后重试');
   } finally {
     clearTimeout(timer);
   }
@@ -345,11 +345,17 @@ function loginPrompt(title = '需要登录') {
 }
 
 function errorView(error) {
-  const status = error instanceof ApiError && error.status ? `HTTP ${error.status} · ` : '';
+  // BUG-8：面向用户的错误页只给可行动提示，不暴露内网地址、启动命令或原始英文错误。
+  const status = error instanceof ApiError ? Number(error.status) || 0 : 0;
+  const offline = status === 0;
+  const title = offline ? '网络连接不可用' : status === 404 ? '内容不存在' : '服务暂时不可用';
+  const text = offline
+    ? '请检查网络连接后重试。'
+    : status === 404 ? '该内容可能已被删除或下架。' : '请稍后重试，或返回首页继续浏览。';
   return `<section class="state"><span class="state-icon">!</span>
-    <h2>加载失败</h2><p>${esc(status + (error && error.message ? error.message : '未知错误'))}</p>
+    <h2>${esc(title)}</h2><p>${esc(text)}</p>
     <button class="primary-btn" type="button" data-action="retry">重试</button>
-    <p class="hint">如果持续失败，请确认 douyin --serve 运行在 127.0.0.1:30080</p></section>`;
+    <p class="hint">多次失败可稍后再试，已保存的内容不会丢失。</p></section>`;
 }
 
 function pageHead(title, subtitle, right = '') {
@@ -665,7 +671,7 @@ async function videoPage(route) {
         poster="${esc(asset(video.cover))}">
         <source src="${esc(asset(video.video))}" type="video/mp4">
       </video>
-      <div class="player-fallback">视频加载失败<br><span class="hint">${esc(video.video)}</span></div>
+      <div class="player-fallback">视频暂时无法播放<br><span class="hint">请稍后重试，或浏览其他作品</span></div>
       <!-- BUG-2：倍速条与播放器同属 sticky 容器，滚动时整体固定，避免被视频盖住。 -->
       <div class="player-tools" id="playerTools">
         <div class="speed-group" role="group" aria-label="播放倍速">
@@ -771,25 +777,30 @@ async function followUser(button) {
     toast('不能关注自己');
     return;
   }
-  if (button.dataset.following === 'true') {
-    toast('已经关注过该作者');
-    return;
-  }
+  const following = button.dataset.following === 'true';
   button.disabled = true;
   try {
-    await api(`/api/users/${meId()}/follow?followee_id=${followee}`, { method: 'POST' });
-    button.dataset.following = 'true';
-    button.textContent = '已关注';
-    button.classList.add('done');
+    if (following) {
+      await api(`/api/users/${meId()}/follow?followee_id=${followee}`, { method: 'DELETE' });
+      button.dataset.following = 'false';
+      button.textContent = '关注';
+      button.classList.remove('done');
+    } else {
+      await api(`/api/users/${meId()}/follow?followee_id=${followee}`, { method: 'POST' });
+      button.dataset.following = 'true';
+      button.textContent = '已关注';
+      button.classList.add('done');
+    }
     const fans = $('[data-follower-count]');
     if (fans) {
-      const next = Number(fans.dataset.raw || 0) + 1;
+      const before = Number(fans.dataset.raw || 0);
+      const next = Math.max(0, before + (following ? -1 : 1));
       fans.dataset.raw = String(next);
       fans.textContent = fmtCount(next);
     }
-    toast('关注成功', 'ok');
+    toast(following ? '已取消关注' : '关注成功', 'ok');
   } catch (error) {
-    toast('关注失败：' + error.message, 'err');
+    toast((following ? '取消关注失败：' : '关注失败：') + error.message, 'err');
   } finally {
     button.disabled = false;
   }
@@ -1117,6 +1128,7 @@ async function profilePage(route) {
     <div class="profile-actions">
       ${isMe
         ? `<a class="ghost-btn" href="#/history">观看历史</a>
+           <a class="ghost-btn" href="#/history?tab=later">稍后再看</a>
            <a class="ghost-btn" href="#/settings">设置</a>
            <a class="ghost-btn" href="#/notify-settings">通知设置</a>
            <a class="ghost-btn" href="#/recycle">回收站</a>
@@ -1144,7 +1156,8 @@ function fmtDateTime(seconds) {
 }
 
 function panelStyle() {
-  return 'background:#fff;border-radius:12px;padding:14px 16px;margin:12px 0;box-shadow:0 1px 3px rgba(0,0,0,.06)';
+  // BUG-7：卡片必须跟随主题变量；原先硬编码 #fff 导致夜间模式白底白字（1.11:1）。
+  return 'background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:12px 0;box-shadow:0 1px 3px rgba(0,0,0,.06)';
 }
 
 async function settingsPage() {
@@ -1158,8 +1171,8 @@ async function settingsPage() {
   }
   let isAdmin = false;
   try {
-    await api('/api/admin/users?limit=1');
-    isAdmin = true;
+    const who = await api('/api/admin/whoami');
+    isAdmin = Boolean(who.is_admin);
   } catch (error) {
     isAdmin = false;
   }
@@ -1249,6 +1262,16 @@ async function relationsPage(route) {
 
 async function adminPage(route) {
   if (!AUTH.token) return loginPrompt('管理后台');
+  // BUG-6：普通用户即使手输 #/admin 也不渲染后台，后端 /api/admin/* 同时返回 403。
+  try {
+    const who = await api('/api/admin/whoami');
+    state.isAdmin = Boolean(who.is_admin);
+  } catch {
+    state.isAdmin = false;
+  }
+  if (!state.isAdmin) {
+    return emptyView('权', '无权限', '当前账号没有管理员权限，请联系站点管理员。', '');
+  }
   const offset = Number(route.query.get('offset') || 0);
   let stats = null;
   let users = { items: [], total: 0 };
@@ -1310,9 +1333,9 @@ async function adminPage(route) {
       <td>${esc(item.target_type)}#${item.target_id}</td>
       <td>${esc(item.detail || '—')}</td>
     </tr>`).join('');
-  const tableStyle = 'width:100%;border-collapse:collapse;font-size:12px;background:#fff';
-  const th = 'text-align:left;padding:6px;border-bottom:1px solid #eee;color:#666;font-weight:600';
-  const td = 'padding:6px;border-bottom:1px solid #f4f4f4;vertical-align:top';
+  const tableStyle = 'width:100%;border-collapse:collapse;font-size:12px;background:var(--card);color:var(--text)';
+  const th = 'text-align:left;padding:6px;border-bottom:1px solid var(--line);color:var(--muted);font-weight:600';
+  const td = 'padding:6px;border-bottom:1px solid var(--line);vertical-align:top';
   return `<div class="page-head"><h1>管理后台</h1><p class="page-sub">用户 / 内容 / 统计 / 审计</p></div>
     ${cards}
     <section style="${panelStyle()}">
@@ -1848,9 +1871,11 @@ function notificationItemsHtml(items) {
   }
   return `<div class="notif-list">${items.map((item) => {
     const meta = NOTIFY_META[item.type] || { icon: '•', label: item.type };
+    const content = item.content || meta.label;
+    const actor = item.actor && !String(content).startsWith(item.actor) ? item.actor + ' ' : '';
     return `<article class="notif${item.is_read ? '' : ' unread'}" data-action="read-notification" data-id="${item.id}">
       <span class="notif-icon ${esc(item.type)}">${meta.icon}</span>
-      <div class="notif-body"><p>${esc(item.content || meta.label)}</p><time>${timeAgo(item.created_at)}</time></div>
+      <div class="notif-body"><p>${esc(actor + content)}</p><time>${timeAgo(item.created_at)}</time></div>
       ${item.is_read ? '' : '<span class="unread-dot"></span>'}
     </article>`;
   }).join('')}</div>`;
@@ -2506,9 +2531,16 @@ async function publishPage() {
 /* BUG-8：按「已选文件 / 已有草稿」同步按钮可用性，避免空点无反馈。 */
 function syncPublishButtons() {
   const submit = $('#publishSubmit');
-  if (submit) submit.disabled = !AUTH.token || !state.publishFile || state.publishTooLong;
+  if (submit) {
+    submit.disabled = !AUTH.token || !state.publishFile || state.publishTooLong;
+    submit.title = !AUTH.token ? '请先登录' : !state.publishFile ? '请先选择视频文件'
+      : state.publishTooLong ? '视频超过 60 分钟' : '';
+  }
   const toFeed = $('#publishToFeed');
-  if (toFeed) toFeed.disabled = !state.publishVideoId;
+  if (toFeed) {
+    toFeed.disabled = !state.publishVideoId;
+    toFeed.title = state.publishVideoId ? '' : '请先上传并保存草稿';
+  }
   const notice = $('#publishNotice');
   if (notice && !state.publishFile) {
     notice.className = 'notice';
@@ -3045,7 +3077,13 @@ document.addEventListener('click', (event) => {
     }
     case 'search-submit': {
       const input = $('#searchInput');
-      if (input) runSearch(input.value, true);
+      if (!input) break;
+      if (!input.value.trim()) {
+        toast('请输入搜索关键词', 'err');
+        input.focus();
+        break;
+      }
+      runSearch(input.value, true);
       break;
     }
     case 'search-clear': {
@@ -3212,6 +3250,10 @@ document.addEventListener('click', (event) => {
 });
 
 window.addEventListener('hashchange', render);
+// BUG-13：举报/分享弹窗支持 Esc 关闭，不必只能点「取消」。
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeModal();
+});
 $('#refreshBtn')?.addEventListener('click', () => { render(); refreshHealth(); });
 $('#apiStatus')?.addEventListener('click', refreshHealth);
 

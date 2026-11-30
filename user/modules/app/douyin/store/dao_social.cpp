@@ -397,9 +397,11 @@ std::optional<Comment> Dao::AddComment(std::int64_t video_id, std::int64_t user_
         return fail("video_not_found");
     }
     const std::int64_t author_id = video_rows.Int64(0);
+    // BUG-3：回复通知的收件人是「被回复评论的作者」，不是视频作者/回复者。
+    std::int64_t reply_to_user = 0;
     if (parent_id > 0) {
         auto parent = m_db.raw()->Query(
-            "SELECT video_id FROM comments WHERE id = ?", parent_id);
+            "SELECT video_id, user_id FROM comments WHERE id = ?", parent_id);
         if (!parent) {
             transaction.Rollback();
             return fail(parent.Err().ToString());
@@ -413,6 +415,7 @@ std::optional<Comment> Dao::AddComment(std::int64_t video_id, std::int64_t user_
             transaction.Rollback();
             return fail("parent_comment_video_mismatch");
         }
+        reply_to_user = parent_rows.Int64(1);
     }
     auto inserted = m_db.raw()->Exec(
         "INSERT INTO comments(video_id, user_id, parent_id, content, like_count, "
@@ -437,15 +440,20 @@ std::optional<Comment> Dao::AddComment(std::int64_t video_id, std::int64_t user_
             nickname = actor_rows.Text(0);
         }
     }
+    const std::int64_t recipient =
+        parent_id > 0 ? reply_to_user : author_id;
     const char* type = parent_id > 0 ? "reply" : "comment";
-    auto notify = m_db.raw()->Exec(
-        "INSERT INTO notifications(user_id, type, actor_id, video_id, content, is_read, "
-        "created_at) VALUES(?, ?, ?, ?, ?, 0, strftime('%s','now'))",
-        author_id, std::string(type), user_id, video_id,
-        nickname + (parent_id > 0 ? " 回复了你的评论" : " 评论了你的视频"));
-    if (!notify) {
-        transaction.Rollback();
-        return fail(notify.Err().ToString());
+    // 自己回复/评论自己的内容不再生成「自己通知自己」的脏通知。
+    if (recipient > 0 && recipient != user_id) {
+        auto notify = m_db.raw()->Exec(
+            "INSERT INTO notifications(user_id, type, actor_id, video_id, content, "
+            "is_read, created_at) VALUES(?, ?, ?, ?, ?, 0, strftime('%s','now'))",
+            recipient, std::string(type), user_id, video_id,
+            nickname + (parent_id > 0 ? " 回复了你的评论" : " 评论了你的视频"));
+        if (!notify) {
+            transaction.Rollback();
+            return fail(notify.Err().ToString());
+        }
     }
     if (auto commit = transaction.Commit()) {
         return fail(commit.ToString());

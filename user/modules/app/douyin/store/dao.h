@@ -194,13 +194,19 @@ public:
                                       std::int64_t viewer_id = 0);
 
     /// @brief 幂等点赞：已存在返回 true 且不重复计数。
-    bool AddLike(std::int64_t user_id, std::int64_t video_id);
+    /// @param created 可选出参：本次是否真的新增点赞（用于只通知一次作者）。
+    bool AddLike(std::int64_t user_id, std::int64_t video_id, bool* created = nullptr);
     /// @brief 幂等取消点赞：不存在返回 true 且不重复减计数（BUG-1）。
     bool RemoveLike(std::int64_t user_id, std::int64_t video_id);
     /// @brief 当前用户是否已点赞（详情页回显按钮状态，BUG-1）。
     bool IsLiked(std::int64_t user_id, std::int64_t video_id);
     /// @brief 幂等关注。
-    bool AddFollow(std::int64_t follower_id, std::int64_t followee_id);
+    /// @param created 可选出参：本次是否真的新增关注（用于只通知被关注者一次）。
+    bool AddFollow(std::int64_t follower_id, std::int64_t followee_id,
+                   bool* created = nullptr);
+    /// @brief 取消关注（BUG-2）：幂等，未关注时 removed=false 且返回 true。
+    bool RemoveFollow(std::int64_t follower_id, std::int64_t followee_id,
+                      bool* removed = nullptr);
 
     /// @brief 用户主页聚合计数（作品数/获赞/粉丝/关注）。
     UserStats GetUserStats(std::int64_t user_id);

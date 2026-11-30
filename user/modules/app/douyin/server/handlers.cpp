@@ -1095,6 +1095,34 @@ bool AdminCheck(AuthService& auth, Dao& dao, const http::Request& request,
 
 }  // namespace
 
+bool Api::IsPlayableVideo(const Video& video) const {
+    if (video.video_path.empty() ||
+        video.video_path.find("..") != std::string::npos) {
+        return false;
+    }
+    std::error_code ec;
+    const fs::path path = fs::path(m_data_dir) / video.video_path;
+    if (!fs::is_regular_file(path, ec)) {
+        return false;
+    }
+    const auto size = fs::file_size(path, ec);
+    return !ec && size > 0;
+}
+
+void Api::DropUnplayableVideos(std::vector<Video>* videos) const {
+    if (videos == nullptr) {
+        return;
+    }
+    std::vector<Video> playable;
+    playable.reserve(videos->size());
+    for (Video& video : *videos) {
+        if (IsPlayableVideo(video)) {
+            playable.push_back(std::move(video));
+        }
+    }
+    *videos = std::move(playable);
+}
+
 void Api::Register(Router& router) {
     // 本轮（C）：幂等补齐账号安全/隐私/运营所需列与表（启动时执行一次）。
     {
@@ -1167,7 +1195,9 @@ void Api::Register(Router& router) {
     router.Add(http::Method::Get, "/api/videos", [this](const http::Request& request, const PathParams&) {
         const int limit = static_cast<int>(QueryInt(request, "limit", 20));
         const auto before = QueryInt(request, "before_id", 0);
-        return Json(http::Status::Ok, VideoListJson(dao().ListVideos(limit, before)));
+        std::vector<Video> videos = dao().ListVideos(limit, before);
+        DropUnplayableVideos(&videos);
+        return Json(http::Status::Ok, VideoListJson(videos));
     });
 
     router.Add(http::Method::Get, "/api/feed", [this](const http::Request& request,
@@ -1201,6 +1231,7 @@ void Api::Register(Router& router) {
             }
             // 关注 Tab 是用户主动进入的「关注作者时间线」，不做 24h 已看去重；
             // 去重只约束推荐 Tab（需求 3.3 的「除非关注作者新作」）。
+            DropUnplayableVideos(&following);
             return Json(http::Status::Ok,
                         FeedPageJson(following, limit, cursor, {}, "following", false,
                                      ab.variant));
@@ -1209,11 +1240,13 @@ void Api::Register(Router& router) {
         try {
             std::vector<Video> candidates =
                 dao().ListFeed(5000, 0, viewer_id);
+            DropUnplayableVideos(&candidates);
             if (candidates.empty() && dao().Stats().videos > 0 &&
                 !dao().LastError().empty()) {
                 // 读不到已发布视频但库里仍有数据：按需求 3.5 回退时间序并标记降级。
-                const std::vector<Video> fallback =
+                std::vector<Video> fallback =
                     dao().ListFeed(limit, before_id, viewer_id);
+                DropUnplayableVideos(&fallback);
                 return Json(http::Status::Ok,
                             FallbackFeedJson(fallback, "recommend", ab.variant));
             }
@@ -1229,8 +1262,9 @@ void Api::Register(Router& router) {
                         FeedPageJson(ordered, limit, cursor, exclude, "recommend", false,
                                      ab.variant));
         } catch (const std::exception&) {
-            const std::vector<Video> fallback =
+            std::vector<Video> fallback =
                 dao().ListFeed(limit, before_id, viewer_id);
+            DropUnplayableVideos(&fallback);
             return Json(http::Status::Ok,
                         FallbackFeedJson(fallback, "recommend", ab.variant));
         }
@@ -1323,6 +1357,7 @@ void Api::Register(Router& router) {
         }
 
         std::vector<Video> published = dao().ListFeed(5000, 0, viewer_id);
+        DropUnplayableVideos(&published);
         std::vector<Video> hits;
         for (const Video& video : published) {
             // 标题 / 作者 / 标签是强关联；简介先剥离 #话题 再匹配，
@@ -1785,8 +1820,12 @@ void Api::Register(Router& router) {
                    std::string probe_error;
                    if (!pipeline.Probe(input_abs, &probe, &probe_error) ||
                        probe.duration_seconds <= 0.0) {
-                       return ErrorJson(http::Status::BadRequest, "invalid_media",
-                                        "无法读取视频时长：" + probe_error);
+                       // BUG-1：内部命令/ffprobe 细节只写服务端日志，不回显给用户。
+                       std::fprintf(stderr, "[douyin] media probe failed: %s\n",
+                                    probe_error.c_str());
+                       return ErrorJson(http::Status::BadRequest, "media_unavailable",
+                                        "视频处理服务暂不可用，请稍后重试；"
+                                        "本次未创建作品，可重新上传");
                    }
                    const std::int64_t duration_ms =
                        static_cast<std::int64_t>(probe.duration_seconds * 1000.0);
@@ -2219,8 +2258,12 @@ void Api::Register(Router& router) {
                    if (!pipeline.Probe(merged_abs, &probe, &probe_error) ||
                        probe.duration_seconds <= 0.0) {
                        fs::remove(merged_abs, ec);
-                       return ErrorJson(http::Status::BadRequest, "invalid_media",
-                                        "无法读取视频时长：" + probe_error);
+                       // BUG-1：内部命令细节只进服务端日志，不回显给用户。
+                       std::fprintf(stderr, "[douyin] media probe failed: %s\n",
+                                    probe_error.c_str());
+                       return ErrorJson(http::Status::BadRequest, "media_unavailable",
+                                        "视频处理服务暂不可用，请稍后重试；"
+                                        "本次未创建作品，可重新上传");
                    }
                    const std::int64_t duration_ms =
                        static_cast<std::int64_t>(probe.duration_seconds * 1000.0);
@@ -2615,7 +2658,35 @@ void Api::Register(Router& router) {
                        return ErrorJson(http::Status::InternalError, "follow_failed",
                                         dao().LastError());
                    }
-                   return Json(http::Status::Ok, "{\"ok\":true}");
+                   return Json(http::Status::Ok, "{\"ok\":true,\"following\":true}");
+               });
+
+    // BUG-2：取消关注（幂等）。与 POST /api/users/:id/follow 对称，
+    // 供前端「已关注」按钮点击后真正删除 follows 行。
+    router.Add(http::Method::Delete, "/api/users/:id/follow",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const auto follower = ParamInt(params, "id");
+                   if (follower != auth->user_id) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden",
+                                        "只能取消自己的关注");
+                   }
+                   const auto followee = QueryInt(request, "followee_id",
+                                                  JsonInt(request.body, "followee_id", 0));
+                   if (followee == 0 || followee == follower) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_follow_pair");
+                   }
+                   bool removed = false;
+                   if (!dao().RemoveFollow(follower, followee, &removed)) {
+                       return ErrorJson(http::Status::InternalError, "unfollow_failed",
+                                        dao().LastError());
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"following\":false,\"removed\":" +
+                                   std::string(removed ? "true" : "false") + "}");
                });
 
     // ================= 本轮（C）：1.4 账号安全 / 1.5 注销 =================

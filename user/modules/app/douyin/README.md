@@ -534,7 +534,7 @@ cmake --build .build-douyin-asan --target douyin -j 12
 - **30 天到期物理删除**：`scripts/purge_deleted.py --days 30 [--dry-run]` 删除
   `status='deleted' AND deleted_at < now-30d` 的视频，并按外键顺序清理
   评论/点赞/收藏/标签映射/通知/转码/回收站/审核/举报；可挂 cron/systemd timer。
-- **管理员**：`DOUYIN_ADMIN_USERS`（逗号分隔，默认 `user01`），`security::IsAdminUsername()`
+- **管理员**：`DOUYIN_ADMIN_USERS`（逗号分隔，**默认无管理员**；安全默认，需显式配置），`security::IsAdminUsername()`
   为唯一判定入口；`EnsureAccountSchema()` 启动时同步 `users.is_admin`。
 
 ### 本轮收口（A/B/C 遗留，2026-11-30）
@@ -547,7 +547,7 @@ cmake --build .build-douyin-asan --target douyin -j 12
 | 10.4 运营 | 本轮实现（管理员白名单可配置） | `server/security.cpp` `IsAdminUsername` |
 
 - **9.5 青少年模式**：只存储 + 内容过滤占位（开启后评论列表过滤敏感词评论）；未做真实时长计时/内容分级。
-- **9.2 管理员**：环境变量 `DOUYIN_ADMIN_USERS`（逗号分隔），默认 `user01`；非管理员 403。
+- **9.2 管理员**：环境变量 `DOUYIN_ADMIN_USERS`（逗号分隔），**默认无管理员**（安全默认）；非管理员 403。
 - **9.3 举报**：同一举报人对同一目标仅保留一条 pending（重复举报返回已有回执）；24h 由 `due_at` 记录，未做后台超时告警。
 
 ### 前端（新增 6 个路由）
@@ -599,7 +599,7 @@ cmake --build .build-douyin-asan --target douyin -j 12
 | POST | `/api/events` | 埋点 `{event,target,ts}` → `analytics_events` | 匿名/登录；event 白名单 |
 | GET | `/api/ab/variant` | `feed_rank_v1` 按 user_id FNV-1a 分桶 → `control`/`treatment`；`/api/feed` 用同一分桶决定排序 | 匿名/登录 |
 
-> 管理员白名单：`DOUYIN_ADMIN_USERS`（逗号分隔，默认 `user01`），由
+> 管理员白名单：`DOUYIN_ADMIN_USERS`（逗号分隔，**默认无管理员**，需显式配置），由
 > `Dao::EnsureAccountSchema()` 启动时同步 `users.is_admin`；接口层 `AdminCheck` 与
 > `Dao::IsAdmin` 共用 `douyin::IsAdminUsername()`，未命中统一 403；
 > 同一函数补齐本轮列（`users.deleted_at/last_login_*/likes_visible/default_visibility/is_admin`、

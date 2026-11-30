@@ -183,7 +183,9 @@ std::vector<Video> Dao::ListFeed(int limit, std::int64_t before_id,
     const std::string sql = std::string("SELECT ") + kVideoColumns +
                             " FROM videos v JOIN users u ON u.id = v.author_id"
                             " WHERE v.status = 'published'"
-                            " AND v.visibility = 'public' AND v.taken_down = 0" +
+                            " AND v.visibility = 'public' AND v.taken_down = 0"
+                            " AND NOT EXISTS (SELECT 1 FROM video_uploads t"
+                            " WHERE t.video_id = v.id AND t.transcode_status = 'failed')" +
                             (viewer_id > 0
                                  ? " AND NOT EXISTS (SELECT 1 FROM user_blocks b"
                                    " WHERE (b.blocker_id = ? AND b.blocked_id = v.author_id)"
@@ -325,7 +327,10 @@ std::vector<Comment> Dao::ListComments(std::int64_t video_id, int limit,
     return comments;
 }
 
-bool Dao::AddLike(std::int64_t user_id, std::int64_t video_id) {
+bool Dao::AddLike(std::int64_t user_id, std::int64_t video_id, bool* created) {
+    if (created != nullptr) {
+        *created = false;
+    }
     auto exists = m_db.raw()->Query(
         "SELECT 1 FROM likes WHERE user_id = ? AND video_id = ?", user_id, video_id);
     if (!exists) {
@@ -350,6 +355,29 @@ bool Dao::AddLike(std::int64_t user_id, std::int64_t video_id) {
     if (!updated) {
         m_last_error = updated.Err().ToString();
         return false;
+    }
+    // BUG-4：点赞成功只通知一次视频作者（自己赞自己不通知），
+    // 通知正文带触发者昵称，作者能在消息中心直接看出「是谁赞的」。
+    auto author = m_db.raw()->Query(
+        "SELECT v.author_id, u.nickname FROM videos v JOIN users u ON u.id = ? "
+        "WHERE v.id = ?",
+        user_id, video_id);
+    if (author) {
+        auto author_rows = std::move(author).Value();
+        if (author_rows.Next()) {
+            const std::int64_t author_id = author_rows.Int64(0);
+            const std::string nickname = author_rows.Text(1);
+            if (author_id != user_id) {
+                m_db.raw()->Exec(
+                    "INSERT INTO notifications(user_id, type, actor_id, video_id, "
+                    "content, is_read, created_at) VALUES(?, 'like', ?, ?, ?, 0, "
+                    "strftime('%s','now'))",
+                    author_id, user_id, video_id, nickname + " 赞了你的作品");
+            }
+        }
+    }
+    if (created != nullptr) {
+        *created = true;
     }
     return true;
 }
@@ -394,7 +422,11 @@ bool Dao::IsLiked(std::int64_t user_id, std::int64_t video_id) {
     return rows.Next();
 }
 
-bool Dao::AddFollow(std::int64_t follower_id, std::int64_t followee_id) {
+bool Dao::AddFollow(std::int64_t follower_id, std::int64_t followee_id,
+                    bool* created) {
+    if (created != nullptr) {
+        *created = false;
+    }
     auto inserted = m_db.raw()->Exec(
         "INSERT OR IGNORE INTO follows(follower_id, followee_id, created_at) "
         "VALUES(?, ?, strftime('%s','now'))",
@@ -402,6 +434,43 @@ bool Dao::AddFollow(std::int64_t follower_id, std::int64_t followee_id) {
     if (!inserted) {
         m_last_error = inserted.Err().ToString();
         return false;
+    }
+    const bool did_create = inserted.Value().changes > 0;
+    // BUG-9：只有「首次关注」才通知被关注者，重复关注不产生重复通知。
+    if (did_create && follower_id != followee_id) {
+        auto actor = m_db.raw()->Query("SELECT nickname FROM users WHERE id = ?",
+                                       follower_id);
+        if (actor) {
+            auto actor_rows = std::move(actor).Value();
+            if (actor_rows.Next()) {
+                m_db.raw()->Exec(
+                    "INSERT INTO notifications(user_id, type, actor_id, video_id, "
+                    "content, is_read, created_at) VALUES(?, 'follow', ?, NULL, ?, 0, "
+                    "strftime('%s','now'))",
+                    followee_id, follower_id, actor_rows.Text(0) + " 关注了你");
+            }
+        }
+    }
+    if (created != nullptr) {
+        *created = did_create;
+    }
+    return true;
+}
+
+bool Dao::RemoveFollow(std::int64_t follower_id, std::int64_t followee_id,
+                       bool* removed) {
+    if (removed != nullptr) {
+        *removed = false;
+    }
+    auto deleted = m_db.raw()->Exec(
+        "DELETE FROM follows WHERE follower_id = ? AND followee_id = ?",
+        follower_id, followee_id);
+    if (!deleted) {
+        m_last_error = deleted.Err().ToString();
+        return false;
+    }
+    if (removed != nullptr) {
+        *removed = deleted.Value().changes > 0;
     }
     return true;
 }
@@ -432,9 +501,11 @@ NotificationPage Dao::ListNotifications(std::int64_t user_id, int limit,
                                         std::int64_t before_id) {
     NotificationPage page;
     const std::string sql =
-        "SELECT id, type, content, is_read, created_at FROM notifications "
-        "WHERE user_id = ?" + std::string(before_id > 0 ? " AND id < ?" : "") +
-        " ORDER BY created_at DESC, id DESC LIMIT ?";
+        "SELECT n.id, n.type, n.content, n.is_read, n.created_at, "
+        "COALESCE(u.nickname, '') FROM notifications n "
+        "LEFT JOIN users u ON u.id = n.actor_id WHERE n.user_id = ?" +
+        std::string(before_id > 0 ? " AND n.id < ?" : "") +
+        " ORDER BY n.created_at DESC, n.id DESC LIMIT ?";
     auto result = before_id > 0
                       ? m_db.raw()->Query(sql, user_id, before_id,
                                           static_cast<std::int64_t>(limit))
@@ -451,6 +522,7 @@ NotificationPage Dao::ListNotifications(std::int64_t user_id, int limit,
         item.content = rows.Text(2);
         item.is_read = rows.Int64(3) != 0;
         item.created_at = rows.Int64(4);
+        item.actor = rows.Text(5);
         page.items.push_back(std::move(item));
     }
     auto unread = m_db.raw()->Query(
@@ -626,7 +698,7 @@ bool Dao::EnsureAccountSchema(std::string* error) {
         }
         return false;
     }
-    // 管理员白名单：DOUYIN_ADMIN_USERS（逗号分隔，默认 user01）。
+    // 管理员白名单：DOUYIN_ADMIN_USERS（逗号分隔；默认无管理员，安全默认）。
     // 启动时同步 is_admin 列，保证 Dao::IsAdmin 与接口层 AdminCheck 同源；
     // 先清零再按白名单授予，环境变量调整后下次启动即生效。
     auto reset = m_db.raw()->Exec("UPDATE users SET is_admin = 0 WHERE is_admin = 1");

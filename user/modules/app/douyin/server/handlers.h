@@ -41,6 +41,11 @@ public:
     }
 
 private:
+    /// @brief BUG-7：视频文件真实存在且非空（过滤转码失败/文件丢失的坏视频）。
+    bool IsPlayableVideo(const Video& video) const;
+    /// @brief 原地剔除不可播放的视频，避免坏内容进入 Feed/搜索。
+    void DropUnplayableVideos(std::vector<Video>* videos) const;
+
     Dao& m_dao;
     AuthService& m_auth;
     std::string m_data_dir;

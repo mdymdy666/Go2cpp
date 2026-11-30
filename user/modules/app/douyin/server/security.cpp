@@ -278,7 +278,9 @@ std::string TrimAdminName(std::string text) {
 
 std::vector<std::string> AdminUsernames() {
     const char* raw = std::getenv("DOUYIN_ADMIN_USERS");
-    const std::string list = (raw != nullptr && *raw != '\0') ? raw : "user01";
+    // BUG-6：安全默认——不配置就没有管理员，避免普通演示账号 user01 默认拿到
+    // 审核后台权限。需要后台能力时显式设置 DOUYIN_ADMIN_USERS=userXX。
+    const std::string list = (raw != nullptr && *raw != '\0') ? raw : "";
     std::vector<std::string> names;
     std::size_t begin = 0;
     while (begin <= list.size()) {
@@ -292,9 +294,6 @@ std::vector<std::string> AdminUsernames() {
             break;
         }
         begin = comma + 1;
-    }
-    if (names.empty()) {
-        names.push_back("user01");
     }
     return names;
 }
