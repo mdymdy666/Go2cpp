@@ -432,8 +432,8 @@ async function loadMoreFeed() {
       tab: state.feed.tab,
       limit: String(PAGE_SIZE),
       cursor: String(state.feed.cursor),
-      exclude: seenParam(),
     });
+    if (state.feed.tab !== 'following') params.set('exclude', seenParam());
     const data = await api('/api/feed?' + params.toString());
     const items = (data.items || []).filter(
       (video) => !state.feed.items.some((x) => x.id === video.id));
@@ -1288,7 +1288,7 @@ async function searchResultsHtml(query, type, data) {
   if (!items.length) {
     let fallback = '';
     if (type === 'video') {
-      const popular = await api('/api/search?type=video&sort=hot&limit=6').catch(() => null);
+      const popular = await api('/api/search?type=video&sort=hot&limit=6&browse=1').catch(() => null);
       if (popular && (popular.items || []).length) {
         fallback = `<h2 class="section-title">热门推荐</h2>
           <div class="search-results">${popular.items.map(resultCard).join('')}</div>`;
@@ -1315,11 +1315,13 @@ async function searchDefaultBody() {
   const [hot, tags, popular] = await Promise.all([
     api('/api/search/hot?limit=10').catch(() => null),
     ensureTags().catch(() => []),
-    api('/api/search?type=video&sort=hot&limit=6').catch(() => null),
+    api('/api/search?type=video&sort=hot&limit=6&browse=1').catch(() => null),
   ]);
   const videos = (popular && popular.items) || [];
-  const chips = (tags || []).slice(0, 16).map((tag) => `<button class="chip" type="button" data-action="search-tag" data-tag="${esc(tag.name)}">
-      #${esc(tag.name)}<b>${tag.video_count}</b></button>`).join('');
+  const hotTags = (hot && hot.items) || [];
+  const chipTags = hotTags.length ? hotTags : (tags || []).slice(0, 16);
+  const chips = chipTags.map((tag) => `<button class="chip" type="button" data-action="search-tag" data-tag="${esc(tag.name)}">
+      #${esc(tag.name)}<b>${tag.play_count ? fmtCount(tag.play_count) + '播放' : tag.video_count}</b></button>`).join('');
   return `${hotListHtml(hot)}
     <h2 class="section-title">热门标签</h2>
     <div class="tag-cloud">${chips || '<span class="hint">标签库为空</span>'}</div>

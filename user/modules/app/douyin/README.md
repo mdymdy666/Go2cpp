@@ -496,3 +496,32 @@ cmake --build .build-douyin-asan --target douyin -j 12
 4. 青少年模式的真实时长限制 / 内容分级（占位）。
 5. 管理员操作审计日志（10.5 归其他 agent；本轮审核/举报处理未写 `audit_logs`）。
 6. 举报下架的视频作者可从回收站恢复（未区分「管理员下架」与「作者删除」）。
+
+## 本轮（C）新增：账号安全 / 注销 / 隐私 / 运营（20 条）
+
+| 方法 | 路径 | 说明 | 权限/边界 |
+|---|---|---|---|
+| PUT | `/api/auth/password` | 旧密码 + 新密码改密；**改密后全部旧 token 401** | 登录；6–72 字符；新旧不能相同 |
+| POST | `/api/auth/logout-all` | 全端登出（token 版本递增） | 登录 |
+| POST | `/api/auth/delete-account` | 注销 `{password}` → `status='deleted'` + `deleted_at`，30 天冷静期，登录 403 `account_deleted` | 登录；需密码确认 |
+| GET/PUT | `/api/users/me/privacy` | `likes_visible`（7.3）/ `default_visibility`（7.5） | 登录 |
+| PUT | `/api/videos/:id/pin` | `{pinned}` 置顶/取消，≤3（第 4 个 409 `pin_limit`） | 作者本人 |
+| PUT | `/api/videos/:id/visibility` | `public` / `followers` / `private` | 作者本人 |
+| GET | `/api/users/:id/videos` | 主页作品：置顶优先 + 三档可见性过滤 | 匿名/登录 |
+| GET | `/api/users/:id/likes` | 喜欢 Tab；非本人且 `likes_visible=0` → 403 `likes_private` | 匿名/登录 |
+| GET | `/api/users/:id/followers` / `following` | 粉丝/关注列表（`limit`/`before_id`） | 匿名 |
+| DELETE | `/api/users/me/followers/:id` | 移除粉丝 | 登录 |
+| GET | `/api/admin/users` | 后台用户分页（`limit`/`offset`/`q`，含作品/粉丝数） | 管理员 |
+| POST | `/api/admin/users/:id/ban` | `{banned, reason}` 封禁/解封（写审计） | 管理员 |
+| GET | `/api/admin/videos` | 后台视频分页（`filter=published\|taken_down`） | 管理员 |
+| POST | `/api/admin/videos/:id/take-down` | `{taken_down}` 下架/恢复（写审计） | 管理员 |
+| GET | `/api/admin/stats` | DAU/播放/互动率/次日留存 + 近 7 天序列（SQL 聚合） | 管理员 |
+| GET | `/api/admin/audit` | 审计日志（who/when/what） | 管理员 |
+| POST | `/api/events` | 埋点 `{event,target,ts}` → `analytics_events` | 匿名/登录；event 白名单 |
+| GET | `/api/ab/variant` | `feed_rank_v1` 按 user_id FNV-1a 分桶 → `control`/`treatment` | 匿名/登录 |
+
+> 演示态管理员：seed 的 `user01`（id=1），由 `Dao::EnsureAccountSchema()` 幂等置 `is_admin=1`；
+> 同一函数补齐本轮列（`users.deleted_at/last_login_*/likes_visible/default_visibility/is_admin`、
+> `videos.visibility/pinned_at/taken_down`）与 `audit_logs`/`analytics_events` 表——**不改** `store/schema.sql`
+> （多 agent 共用该文件）。改密/全端登出的 token 版本表在内存中，重启后旧 token 会复活（与现有吊销记录同一边界）。
+> 登录成功额外返回 `last_login_at` / `last_login_ip` / `unusual_login {new_ip,inactive_days,first_login}`。

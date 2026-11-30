@@ -56,6 +56,12 @@ public:
     /// @brief 吊销 token（登出）。已过期/非法 token 也返回 false。
     bool RevokeToken(std::string_view token);
 
+    /// @brief 吊销该用户的**全部** token（改密/全端登出/注销，需求 1.4）。
+    /// @details token 的 nonce 带「用户 token 版本」前缀，递增版本后旧 token
+    ///          在 VerifyToken 里被判定为过期；版本表在内存中（与现有吊销记录
+    ///          同一边界：重启后失效，README 已注明）。
+    void RevokeUserTokens(std::int64_t user_id);
+
     /// @brief 从 Authorization: Bearer 中提取并校验 token。
     std::optional<TokenView> Authenticate(std::string_view authorization) const;
 
@@ -96,6 +102,7 @@ private:
     mutable std::mutex m_mutex;
     mutable std::unordered_map<std::string, Bucket> m_buckets;
     mutable std::unordered_map<std::string, std::int64_t> m_revoked;  // nonce → exp
+    mutable std::unordered_map<std::int64_t, std::int64_t> m_token_epoch;  // uid → 版本
     mutable std::unordered_map<std::int64_t, LockState> m_locks;
     mutable std::int64_t m_last_sweep = 0;
 };

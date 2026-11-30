@@ -143,9 +143,11 @@ std::vector<Tag> Dao::ListTags(int limit) {
 
 std::vector<Video> Dao::ListVideos(int limit, std::int64_t before_id) {
     std::vector<Video> videos;
+    // 7.5 隐私：列表只出公开且未下架的作品（私密/仅粉丝不进公共列表）。
     const std::string sql = std::string("SELECT ") + kVideoColumns +
                             " FROM videos v JOIN users u ON u.id = v.author_id" +
-                            (before_id > 0 ? " WHERE v.id < ?" : "") +
+                            " WHERE v.visibility = 'public' AND v.taken_down = 0" +
+                            (before_id > 0 ? " AND v.id < ?" : "") +
                             " ORDER BY v.id DESC LIMIT ?";
     auto result = before_id > 0
                       ? m_db.raw()->Query(sql, before_id, static_cast<std::int64_t>(limit))
@@ -167,7 +169,8 @@ std::vector<Video> Dao::ListFeed(int limit, std::int64_t before_id) {
     std::vector<Video> videos;
     const std::string sql = std::string("SELECT ") + kVideoColumns +
                             " FROM videos v JOIN users u ON u.id = v.author_id"
-                            " WHERE v.status = 'published'" +
+                            " WHERE v.status = 'published'"
+                            " AND v.visibility = 'public' AND v.taken_down = 0" +
                             (before_id > 0 ? " AND v.id < ?" : "") +
                             " ORDER BY v.created_at DESC, v.id DESC LIMIT ?";
     auto result = before_id > 0
@@ -186,10 +189,29 @@ std::vector<Video> Dao::ListFeed(int limit, std::int64_t before_id) {
     return videos;
 }
 
+std::vector<std::int64_t> Dao::ListFollowingIds(std::int64_t follower_id) {
+    std::vector<std::int64_t> ids;
+    auto result = m_db.raw()->Query(
+        "SELECT followee_id FROM follows WHERE follower_id = ? "
+        "ORDER BY created_at DESC, id DESC",
+        follower_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return ids;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        ids.push_back(rows.Int64(0));
+    }
+    return ids;
+}
+
 std::optional<Video> Dao::GetVideo(std::int64_t id) {
+    // 7.5：私密视频详情对所有人（含匿名）不可见；仅粉丝档详情由主页接口管控。
     const std::string sql = std::string("SELECT ") + kVideoColumns +
                             " FROM videos v JOIN users u ON u.id = v.author_id"
-                            " WHERE v.id = ?";
+                            " WHERE v.id = ? AND v.visibility <> 'private'"
+                            " AND v.taken_down = 0";
     auto result = m_db.raw()->Query(sql, id);
     if (!result) {
         m_last_error = result.Err().ToString();
@@ -364,6 +386,828 @@ Counts Dao::Stats() {
         }
     }
     return counts;
+}
+
+// =====================================================================
+// 本轮（C）：账号安全 / 隐私 / 运营
+// 说明：所有新列与新表由 EnsureAccountSchema() 幂等补齐（见下方），
+// 不修改 store/schema.sql（多 agent 共用，避免冲突）；查询全部参数化。
+// =====================================================================
+
+namespace {
+
+/// @brief 查 PRAGMA table_info 判断列是否存在（ALTER TABLE 前幂等检查）。
+bool ColumnExists(storage::DB* db, const char* table, const char* column,
+                  bool* exists, std::string* error) {
+    const std::string sql = std::string("PRAGMA table_info(") + table + ")";
+    auto result = db->Query(sql);
+    if (!result) {
+        if (error != nullptr) {
+            *error = result.Err().ToString();
+        }
+        return false;
+    }
+    *exists = false;
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        if (rows.Text(1) == column) {
+            *exists = true;
+            break;
+        }
+    }
+    return true;
+}
+
+/// @brief 缺列才 ALTER TABLE ADD COLUMN（带默认值，旧数据自动补齐）。
+bool EnsureColumn(storage::DB* db, const char* table, const char* column,
+                  const char* ddl, std::string* error) {
+    bool exists = false;
+    if (!ColumnExists(db, table, column, &exists, error)) {
+        return false;
+    }
+    if (exists) {
+        return true;
+    }
+    const std::string sql =
+        std::string("ALTER TABLE ") + table + " ADD COLUMN " + ddl;
+    auto result = db->Exec(sql);
+    if (!result) {
+        if (error != nullptr) {
+            *error = result.Err().ToString();
+        }
+        return false;
+    }
+    return true;
+}
+
+/// @brief 把「置顶/可见性」附加列拼到主页/后台查询的 SELECT 列表尾部。
+std::string VideoColumnsWithPrivacy() {
+    return std::string(kVideoColumns) + ", v.pinned_at, v.visibility, v.taken_down";
+}
+
+constexpr const char* kPrivacyVisibleSql =
+    "(v.visibility = 'public' OR ? = 1 OR "
+    "(v.visibility = 'followers' AND EXISTS("
+    "SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.followee_id = v.author_id)))";
+
+bool ValidVisibility(std::string_view visibility) {
+    return visibility == "public" || visibility == "followers" ||
+           visibility == "private";
+}
+
+}  // namespace
+
+bool Dao::EnsureAccountSchema(std::string* error) {
+    struct ColumnSpec {
+        const char* table;
+        const char* column;
+        const char* ddl;
+    };
+    const ColumnSpec columns[] = {
+        {"users", "deleted_at", "deleted_at INTEGER NOT NULL DEFAULT 0"},
+        {"users", "last_login_at", "last_login_at INTEGER NOT NULL DEFAULT 0"},
+        {"users", "last_login_ip", "last_login_ip TEXT NOT NULL DEFAULT ''"},
+        {"users", "likes_visible", "likes_visible INTEGER NOT NULL DEFAULT 1"},
+        {"users", "default_visibility",
+         "default_visibility TEXT NOT NULL DEFAULT 'public'"},
+        {"users", "is_admin", "is_admin INTEGER NOT NULL DEFAULT 0"},
+        {"videos", "visibility", "visibility TEXT NOT NULL DEFAULT 'public'"},
+        {"videos", "pinned_at", "pinned_at INTEGER NOT NULL DEFAULT 0"},
+        {"videos", "taken_down", "taken_down INTEGER NOT NULL DEFAULT 0"},
+    };
+    for (const auto& spec : columns) {
+        if (!EnsureColumn(m_db.raw(), spec.table, spec.column, spec.ddl, error)) {
+            return false;
+        }
+    }
+    // 两张新表：审计日志（10.5）与埋点（10.3）。CREATE IF NOT EXISTS 幂等。
+    const char* tables =
+        "CREATE TABLE IF NOT EXISTS audit_logs ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  actor_id INTEGER NOT NULL DEFAULT 0,"
+        "  action TEXT NOT NULL,"
+        "  target_type TEXT NOT NULL DEFAULT '',"
+        "  target_id INTEGER NOT NULL DEFAULT 0,"
+        "  detail TEXT NOT NULL DEFAULT '',"
+        "  created_at INTEGER NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);"
+        "CREATE TABLE IF NOT EXISTS analytics_events ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  user_id INTEGER NOT NULL DEFAULT 0,"
+        "  event TEXT NOT NULL,"
+        "  target TEXT NOT NULL DEFAULT '',"
+        "  ts INTEGER NOT NULL,"
+        "  created_at INTEGER NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS idx_events_ts ON analytics_events(ts);"
+        "CREATE INDEX IF NOT EXISTS idx_events_user ON analytics_events(user_id, ts);";
+    auto created = m_db.raw()->Exec(tables);
+    if (!created) {
+        if (error != nullptr) {
+            *error = created.Err().ToString();
+        }
+        return false;
+    }
+    // 演示态管理员：seed 的第一个账号 user01（id=1）。README 有说明。
+    // 只在确实没有管理员时补，避免覆盖运营手工设置。
+    auto admin = m_db.raw()->Exec(
+        "UPDATE users SET is_admin = 1 WHERE id = 1 AND username = 'user01' "
+        "AND NOT EXISTS (SELECT 1 FROM users WHERE is_admin = 1)");
+    if (!admin) {
+        if (error != nullptr) {
+            *error = admin.Err().ToString();
+        }
+        return false;
+    }
+    return true;
+}
+
+bool Dao::GetLoginMeta(std::int64_t user_id, LoginMeta* meta) {
+    auto result = m_db.raw()->Query(
+        "SELECT last_login_at, last_login_ip FROM users WHERE id = ?", user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return false;
+    }
+    if (meta != nullptr) {
+        meta->last_login_at = rows.Int64(0);
+        meta->last_login_ip = rows.Text(1);
+    }
+    return true;
+}
+
+bool Dao::TouchLogin(std::int64_t user_id, std::string_view ip) {
+    auto result = m_db.raw()->Exec(
+        "UPDATE users SET last_login_at = strftime('%s','now'), last_login_ip = ? "
+        "WHERE id = ?",
+        std::string(ip), user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    return true;
+}
+
+bool Dao::UpdatePassword(std::int64_t user_id, std::string_view password_hash) {
+    auto result = m_db.raw()->Exec(
+        "UPDATE users SET password_hash = ? WHERE id = ?",
+        std::string(password_hash), user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    return result.Value().changes > 0;
+}
+
+bool Dao::SoftDeleteUser(std::int64_t user_id) {
+    auto result = m_db.raw()->Exec(
+        "UPDATE users SET status = 'deleted', deleted_at = strftime('%s','now') "
+        "WHERE id = ? AND status <> 'deleted'",
+        user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    return result.Value().changes > 0;
+}
+
+bool Dao::IsAdmin(std::int64_t user_id) {
+    auto result = m_db.raw()->Query(
+        "SELECT 1 FROM users WHERE id = ? AND is_admin = 1 AND status = 'active'",
+        user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    return rows.Next();
+}
+
+bool Dao::GetPrivacy(std::int64_t user_id, PrivacySettings* out) {
+    auto result = m_db.raw()->Query(
+        "SELECT likes_visible, default_visibility FROM users WHERE id = ?", user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return false;
+    }
+    if (out != nullptr) {
+        out->likes_visible = rows.Int64(0) != 0;
+        out->default_visibility = rows.Text(1);
+    }
+    return true;
+}
+
+bool Dao::SetLikesVisible(std::int64_t user_id, bool visible) {
+    auto result = m_db.raw()->Exec(
+        "UPDATE users SET likes_visible = ? WHERE id = ?", visible ? 1 : 0, user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    return result.Value().changes > 0;
+}
+
+bool Dao::SetDefaultVisibility(std::int64_t user_id, std::string_view visibility) {
+    if (!ValidVisibility(visibility)) {
+        m_last_error = "invalid_visibility";
+        return false;
+    }
+    auto result = m_db.raw()->Exec(
+        "UPDATE users SET default_visibility = ? WHERE id = ?",
+        std::string(visibility), user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    return result.Value().changes > 0;
+}
+
+bool Dao::SetVideoPinned(std::int64_t video_id, std::int64_t author_id, bool pinned,
+                         std::string* error) {
+    auto result = m_db.raw()->Query(
+        "SELECT author_id, pinned_at FROM videos WHERE id = ?", video_id);
+    if (!result) {
+        if (error != nullptr) {
+            *error = result.Err().ToString();
+        }
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        if (error != nullptr) {
+            *error = "video_not_found";
+        }
+        return false;
+    }
+    if (rows.Int64(0) != author_id) {
+        if (error != nullptr) {
+            *error = "forbidden";
+        }
+        return false;
+    }
+    const std::int64_t pinned_at = rows.Int64(1);
+    if (pinned && pinned_at == 0) {
+        auto count = m_db.raw()->Query(
+            "SELECT COUNT(*) FROM videos WHERE author_id = ? AND pinned_at > 0 "
+            "AND id <> ?",
+            author_id, video_id);
+        if (!count) {
+            if (error != nullptr) {
+                *error = count.Err().ToString();
+            }
+            return false;
+        }
+        auto count_rows = std::move(count).Value();
+        const std::int64_t total = count_rows.Next() ? count_rows.Int64(0) : 0;
+        if (total >= 3) {
+            if (error != nullptr) {
+                *error = "pin_limit";
+            }
+            return false;
+        }
+        auto update = m_db.raw()->Exec(
+            "UPDATE videos SET pinned_at = strftime('%s','now') WHERE id = ?",
+            video_id);
+        if (!update) {
+            if (error != nullptr) {
+                *error = update.Err().ToString();
+            }
+            return false;
+        }
+        return true;
+    }
+    if (!pinned && pinned_at != 0) {
+        auto update = m_db.raw()->Exec(
+            "UPDATE videos SET pinned_at = 0 WHERE id = ?", video_id);
+        if (!update) {
+            if (error != nullptr) {
+                *error = update.Err().ToString();
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Dao::SetVideoVisibility(std::int64_t video_id, std::int64_t author_id,
+                             std::string_view visibility, std::string* error) {
+    if (!ValidVisibility(visibility)) {
+        if (error != nullptr) {
+            *error = "invalid_visibility";
+        }
+        return false;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT author_id FROM videos WHERE id = ?", video_id);
+    if (!result) {
+        if (error != nullptr) {
+            *error = result.Err().ToString();
+        }
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        if (error != nullptr) {
+            *error = "video_not_found";
+        }
+        return false;
+    }
+    if (rows.Int64(0) != author_id) {
+        if (error != nullptr) {
+            *error = "forbidden";
+        }
+        return false;
+    }
+    auto update = m_db.raw()->Exec(
+        "UPDATE videos SET visibility = ? WHERE id = ?", std::string(visibility),
+        video_id);
+    if (!update) {
+        if (error != nullptr) {
+            *error = update.Err().ToString();
+        }
+        return false;
+    }
+    return true;
+}
+
+std::vector<Dao::UserVideoRow> Dao::ListUserVideos(std::int64_t author_id,
+                                                   std::int64_t viewer_id,
+                                                   bool is_self, int limit) {
+    std::vector<UserVideoRow> videos;
+    const std::string sql =
+        std::string("SELECT ") + VideoColumnsWithPrivacy() +
+        " FROM videos v JOIN users u ON u.id = v.author_id"
+        " WHERE v.author_id = ? AND v.taken_down = 0"
+        " AND v.status IN ('published', 'reviewing')"
+        " AND (v.status = 'published' OR ? = 1)"
+        " AND " +
+        kPrivacyVisibleSql +
+        " ORDER BY (v.pinned_at > 0) DESC, v.pinned_at DESC, v.created_at DESC, "
+        "v.id DESC LIMIT ?";
+    auto result = m_db.raw()->Query(sql, author_id, is_self ? 1 : 0, is_self ? 1 : 0,
+                                    viewer_id,
+                                    static_cast<std::int64_t>(limit));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return videos;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        UserVideoRow row;
+        row.video = ReadVideo(rows);
+        row.video.tags = LoadTags(row.video.id);
+        row.pinned = rows.Int64(19) > 0;
+        row.visibility = rows.Text(20);
+        videos.push_back(std::move(row));
+    }
+    return videos;
+}
+
+std::vector<Video> Dao::ListUserLikes(std::int64_t user_id, int limit) {
+    std::vector<Video> videos;
+    const std::string sql =
+        std::string("SELECT ") + kVideoColumns +
+        " FROM likes l JOIN videos v ON v.id = l.video_id"
+        " JOIN users u ON u.id = v.author_id"
+        " WHERE l.user_id = ? AND v.status = 'published' AND v.taken_down = 0"
+        " AND v.visibility = 'public'"
+        " ORDER BY l.created_at DESC, l.id DESC LIMIT ?";
+    auto result = m_db.raw()->Query(sql, user_id,
+                                    static_cast<std::int64_t>(limit));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return videos;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        Video video = ReadVideo(rows);
+        video.tags = LoadTags(video.id);
+        videos.push_back(std::move(video));
+    }
+    return videos;
+}
+
+std::vector<User> Dao::ListFollowers(std::int64_t user_id, int limit,
+                                     std::int64_t before_id) {
+    std::vector<User> users;
+    const std::string sql =
+        std::string("SELECT u.id, u.username, u.nickname, u.avatar_path, u.bio, "
+                    "u.created_at, u.status FROM follows f "
+                    "JOIN users u ON u.id = f.follower_id "
+                    "WHERE f.followee_id = ? AND u.status <> 'deleted'") +
+        (before_id > 0 ? " AND f.id < ?" : "") + " ORDER BY f.id DESC LIMIT ?";
+    auto result = before_id > 0
+                      ? m_db.raw()->Query(sql, user_id, before_id,
+                                          static_cast<std::int64_t>(limit))
+                      : m_db.raw()->Query(sql, user_id,
+                                          static_cast<std::int64_t>(limit));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return users;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        users.push_back(ReadUser(rows));
+    }
+    return users;
+}
+
+std::vector<User> Dao::ListFollowing(std::int64_t user_id, int limit,
+                                     std::int64_t before_id) {
+    std::vector<User> users;
+    const std::string sql =
+        std::string("SELECT u.id, u.username, u.nickname, u.avatar_path, u.bio, "
+                    "u.created_at, u.status FROM follows f "
+                    "JOIN users u ON u.id = f.followee_id "
+                    "WHERE f.follower_id = ? AND u.status <> 'deleted'") +
+        (before_id > 0 ? " AND f.id < ?" : "") + " ORDER BY f.id DESC LIMIT ?";
+    auto result = before_id > 0
+                      ? m_db.raw()->Query(sql, user_id, before_id,
+                                          static_cast<std::int64_t>(limit))
+                      : m_db.raw()->Query(sql, user_id,
+                                          static_cast<std::int64_t>(limit));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return users;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        users.push_back(ReadUser(rows));
+    }
+    return users;
+}
+
+bool Dao::RemoveFollower(std::int64_t owner_id, std::int64_t follower_id,
+                         bool* removed) {
+    auto result = m_db.raw()->Exec(
+        "DELETE FROM follows WHERE followee_id = ? AND follower_id = ?", owner_id,
+        follower_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    if (removed != nullptr) {
+        *removed = result.Value().changes > 0;
+    }
+    return true;
+}
+
+bool Dao::IsFollowing(std::int64_t follower_id, std::int64_t followee_id) {
+    auto result = m_db.raw()->Query(
+        "SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?",
+        follower_id, followee_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    return rows.Next();
+}
+
+bool Dao::SetUserStatus(std::int64_t user_id, std::string_view status,
+                        std::string* error) {
+    if (status != "active" && status != "banned") {
+        if (error != nullptr) {
+            *error = "invalid_status";
+        }
+        return false;
+    }
+    auto result = m_db.raw()->Exec("UPDATE users SET status = ? WHERE id = ?",
+                                   std::string(status), user_id);
+    if (!result) {
+        if (error != nullptr) {
+            *error = result.Err().ToString();
+        }
+        return false;
+    }
+    if (result.Value().changes == 0) {
+        if (error != nullptr) {
+            *error = "user_not_found";
+        }
+        return false;
+    }
+    return true;
+}
+
+bool Dao::SetVideoTakenDown(std::int64_t video_id, bool down, std::string* error) {
+    auto result = m_db.raw()->Exec(
+        "UPDATE videos SET taken_down = ? WHERE id = ?", down ? 1 : 0, video_id);
+    if (!result) {
+        if (error != nullptr) {
+            *error = result.Err().ToString();
+        }
+        return false;
+    }
+    if (result.Value().changes == 0) {
+        if (error != nullptr) {
+            *error = "video_not_found";
+        }
+        return false;
+    }
+    return true;
+}
+
+std::vector<Dao::AdminUserRow> Dao::ListUsersForAdmin(int limit, int offset,
+                                                      std::string_view query,
+                                                      std::int64_t* total) {
+    std::vector<AdminUserRow> rows_out;
+    const std::string like = "%" + std::string(query) + "%";
+    auto count = m_db.raw()->Query(
+        "SELECT COUNT(*) FROM users WHERE (? = '' OR username LIKE ? OR "
+        "nickname LIKE ?)",
+        std::string(query), like, like);
+    if (!count) {
+        m_last_error = count.Err().ToString();
+        return rows_out;
+    }
+    {
+        auto count_rows = std::move(count).Value();
+        if (total != nullptr) {
+            *total = count_rows.Next() ? count_rows.Int64(0) : 0;
+        }
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT u.id, u.username, u.nickname, u.avatar_path, u.bio, u.created_at, "
+        "u.status, (SELECT COUNT(*) FROM videos WHERE author_id = u.id), "
+        "(SELECT COUNT(*) FROM follows WHERE followee_id = u.id) "
+        "FROM users u WHERE (? = '' OR u.username LIKE ? OR u.nickname LIKE ?) "
+        "ORDER BY u.id DESC LIMIT ? OFFSET ?",
+        std::string(query), like, like, static_cast<std::int64_t>(limit),
+        static_cast<std::int64_t>(offset));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return rows_out;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        AdminUserRow row;
+        row.user = ReadUser(rows);
+        row.video_count = rows.Int64(7);
+        row.follower_count = rows.Int64(8);
+        rows_out.push_back(std::move(row));
+    }
+    return rows_out;
+}
+
+std::vector<Dao::AdminVideoRow> Dao::ListVideosForAdmin(int limit, int offset,
+                                                        std::string_view filter,
+                                                        std::int64_t* total) {
+    std::vector<AdminVideoRow> rows_out;
+    std::string where;
+    if (filter == "taken_down") {
+        where = " WHERE v.taken_down = 1";
+    } else if (filter == "published") {
+        where = " WHERE v.status = 'published' AND v.taken_down = 0";
+    }
+    const std::string base =
+        std::string("SELECT ") + kVideoColumns +
+        ", v.taken_down, v.visibility FROM videos v JOIN users u ON u.id = v.author_id";
+    auto count = m_db.raw()->Query(
+        "SELECT COUNT(*) FROM videos v" + where);
+    if (!count) {
+        m_last_error = count.Err().ToString();
+        return rows_out;
+    }
+    {
+        auto count_rows = std::move(count).Value();
+        if (total != nullptr) {
+            *total = count_rows.Next() ? count_rows.Int64(0) : 0;
+        }
+    }
+    auto result = m_db.raw()->Query(
+        base + where + " ORDER BY v.id DESC LIMIT ? OFFSET ?",
+        static_cast<std::int64_t>(limit), static_cast<std::int64_t>(offset));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return rows_out;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        AdminVideoRow row;
+        row.video = ReadVideo(rows);
+        row.video.tags = LoadTags(row.video.id);
+        row.taken_down = rows.Int64(19) != 0;
+        row.visibility = rows.Text(20);
+        rows_out.push_back(std::move(row));
+    }
+    return rows_out;
+}
+
+Dao::AdminStats Dao::GetAdminStats() {
+    AdminStats stats;
+    auto result = m_db.raw()->Query(
+        "SELECT "
+        "(SELECT COUNT(*) FROM users),"
+        "(SELECT COUNT(*) FROM users WHERE status = 'active'),"
+        "(SELECT COUNT(*) FROM users WHERE status = 'banned'),"
+        "(SELECT COUNT(*) FROM users WHERE status = 'deleted'),"
+        "(SELECT COUNT(*) FROM videos),"
+        "(SELECT COUNT(*) FROM videos WHERE status = 'published' AND taken_down = 0),"
+        "(SELECT COUNT(*) FROM videos WHERE taken_down = 1),"
+        "(SELECT COALESCE(SUM(play_count), 0) FROM videos),"
+        "(SELECT COALESCE(SUM(like_count), 0) FROM videos),"
+        "(SELECT COALESCE(SUM(comment_count), 0) FROM videos),"
+        "(SELECT COALESCE(SUM(favorite_count), 0) FROM videos),"
+        "(SELECT COUNT(*) FROM analytics_events),"
+        "(SELECT COUNT(*) FROM analytics_events WHERE event = 'play'),"
+        "(SELECT COUNT(*) FROM users WHERE created_at >= "
+        " CAST(strftime('%s','now','start of day') AS INTEGER))");
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return stats;
+    }
+    auto rows = std::move(result).Value();
+    if (rows.Next()) {
+        stats.users_total = rows.Int64(0);
+        stats.users_active = rows.Int64(1);
+        stats.users_banned = rows.Int64(2);
+        stats.users_deleted = rows.Int64(3);
+        stats.videos_total = rows.Int64(4);
+        stats.videos_published = rows.Int64(5);
+        stats.videos_taken_down = rows.Int64(6);
+        stats.plays = rows.Int64(7);
+        stats.likes = rows.Int64(8);
+        stats.comments = rows.Int64(9);
+        stats.favorites = rows.Int64(10);
+        stats.events_total = rows.Int64(11);
+        stats.play_events = rows.Int64(12);
+        stats.new_users_today = rows.Int64(13);
+    }
+    stats.interactions = stats.likes + stats.comments + stats.favorites;
+    const std::int64_t play_base = stats.plays > 0 ? stats.plays : 1;
+    stats.interaction_rate =
+        static_cast<double>(stats.interactions) / static_cast<double>(play_base);
+
+    // DAU：当日埋点 + 点赞/评论/收藏三类互动去重后的活跃用户数。
+    auto dau = m_db.raw()->Query(
+        "SELECT COUNT(DISTINCT user_id) FROM ("
+        " SELECT user_id FROM analytics_events WHERE user_id > 0 AND ts >= "
+        "  CAST(strftime('%s','now','start of day') AS INTEGER)"
+        " UNION SELECT user_id FROM likes WHERE created_at >= "
+        "  CAST(strftime('%s','now','start of day') AS INTEGER)"
+        " UNION SELECT user_id FROM comments WHERE created_at >= "
+        "  CAST(strftime('%s','now','start of day') AS INTEGER)"
+        " UNION SELECT user_id FROM favorites WHERE created_at >= "
+        "  CAST(strftime('%s','now','start of day') AS INTEGER))");
+    if (dau) {
+        auto dau_rows = std::move(dau).Value();
+        if (dau_rows.Next()) {
+            stats.dau = dau_rows.Int64(0);
+        }
+    } else {
+        m_last_error = dau.Err().ToString();
+    }
+
+    // 次日留存（简化）：昨日活跃集合中今天仍活跃的比例。
+    auto retention = m_db.raw()->Query(
+        "WITH activity(user_id, at) AS ("
+        " SELECT user_id, ts FROM analytics_events WHERE user_id > 0"
+        " UNION ALL SELECT user_id, created_at FROM likes"
+        " UNION ALL SELECT user_id, created_at FROM comments"
+        " UNION ALL SELECT user_id, created_at FROM favorites),"
+        " d0 AS (SELECT DISTINCT user_id FROM activity "
+        "  WHERE date(at,'unixepoch') = date('now','-1 day')),"
+        " d1 AS (SELECT DISTINCT user_id FROM activity "
+        "  WHERE date(at,'unixepoch') = date('now'))"
+        " SELECT (SELECT COUNT(*) FROM d0),"
+        " (SELECT COUNT(*) FROM d0 JOIN d1 ON d1.user_id = d0.user_id)");
+    if (retention) {
+        auto retention_rows = std::move(retention).Value();
+        if (retention_rows.Next()) {
+            const std::int64_t base = retention_rows.Int64(0);
+            const std::int64_t kept = retention_rows.Int64(1);
+            stats.retention_d1 =
+                base > 0 ? static_cast<double>(kept) / static_cast<double>(base)
+                         : 0.0;
+        }
+    } else {
+        m_last_error = retention.Err().ToString();
+    }
+    return stats;
+}
+
+std::vector<Dao::DailyStat> Dao::GetDailyStats(int days) {
+    std::vector<DailyStat> out;
+    if (days <= 0) {
+        days = 7;
+    }
+    if (days > 30) {
+        days = 30;
+    }
+    auto result = m_db.raw()->Query(
+        "WITH RECURSIVE d(day, i) AS ("
+        " SELECT date('now', ?), 0"
+        " UNION ALL SELECT date(day, '+1 day'), i + 1 FROM d WHERE i + 1 < ?),"
+        " activity(user_id, at, kind) AS ("
+        " SELECT user_id, ts, event FROM analytics_events WHERE user_id > 0"
+        " UNION ALL SELECT user_id, created_at, 'like' FROM likes"
+        " UNION ALL SELECT user_id, created_at, 'comment' FROM comments"
+        " UNION ALL SELECT user_id, created_at, 'favorite' FROM favorites)"
+        " SELECT d.day,"
+        " (SELECT COUNT(DISTINCT user_id) FROM activity "
+        "  WHERE date(at,'unixepoch') = d.day),"
+        " (SELECT COUNT(*) FROM analytics_events WHERE event = 'play' "
+        "  AND date(ts,'unixepoch') = d.day),"
+        " (SELECT COUNT(*) FROM activity WHERE kind IN "
+        "  ('like','comment','favorite','share') "
+        "  AND date(at,'unixepoch') = d.day)"
+        " FROM d ORDER BY d.day",
+        "-" + std::to_string(days - 1) + " day", static_cast<std::int64_t>(days));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return out;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        DailyStat stat;
+        stat.date = rows.Text(0);
+        stat.dau = rows.Int64(1);
+        stat.plays = rows.Int64(2);
+        stat.interactions = rows.Int64(3);
+        out.push_back(std::move(stat));
+    }
+    return out;
+}
+
+bool Dao::AddAuditLog(std::int64_t actor_id, std::string_view action,
+                      std::string_view target_type, std::int64_t target_id,
+                      std::string_view detail) {
+    auto result = m_db.raw()->Exec(
+        "INSERT INTO audit_logs(actor_id, action, target_type, target_id, detail, "
+        "created_at) VALUES(?, ?, ?, ?, ?, strftime('%s','now'))",
+        actor_id, std::string(action), std::string(target_type), target_id,
+        std::string(detail));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    return true;
+}
+
+std::vector<Dao::AuditLog> Dao::ListAuditLogs(int limit, int offset,
+                                              std::int64_t* total) {
+    std::vector<AuditLog> logs;
+    auto count = m_db.raw()->Query("SELECT COUNT(*) FROM audit_logs");
+    if (!count) {
+        m_last_error = count.Err().ToString();
+        return logs;
+    }
+    {
+        auto count_rows = std::move(count).Value();
+        if (total != nullptr) {
+            *total = count_rows.Next() ? count_rows.Int64(0) : 0;
+        }
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT a.id, a.actor_id, COALESCE(u.nickname, ''), a.action, "
+        "a.target_type, a.target_id, a.detail, a.created_at "
+        "FROM audit_logs a LEFT JOIN users u ON u.id = a.actor_id "
+        "ORDER BY a.id DESC LIMIT ? OFFSET ?",
+        static_cast<std::int64_t>(limit), static_cast<std::int64_t>(offset));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return logs;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        AuditLog log;
+        log.id = rows.Int64(0);
+        log.actor_id = rows.Int64(1);
+        log.actor_name = rows.Text(2);
+        log.action = rows.Text(3);
+        log.target_type = rows.Text(4);
+        log.target_id = rows.Int64(5);
+        log.detail = rows.Text(6);
+        log.created_at = rows.Int64(7);
+        logs.push_back(std::move(log));
+    }
+    return logs;
+}
+
+bool Dao::AddEvent(std::int64_t user_id, std::string_view event_name,
+                   std::string_view target, std::int64_t ts) {
+    if (event_name.empty() || event_name.size() > 64) {
+        m_last_error = "invalid_event";
+        return false;
+    }
+    const std::int64_t stamp = ts > 0 ? ts : 0;
+    auto result = m_db.raw()->Exec(
+        "INSERT INTO analytics_events(user_id, event, target, ts, created_at) "
+        "VALUES(?, ?, ?, CASE WHEN ? > 0 THEN ? ELSE strftime('%s','now') END, "
+        "strftime('%s','now'))",
+        user_id, std::string(event_name), std::string(target), stamp, stamp);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    return true;
 }
 
 }  // namespace douyin

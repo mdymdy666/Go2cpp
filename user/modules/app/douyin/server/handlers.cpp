@@ -1122,8 +1122,10 @@ void Api::Register(Router& router) {
                     following.push_back(std::move(video));
                 }
             }
+            // 关注 Tab 是用户主动进入的「关注作者时间线」，不做 24h 已看去重；
+            // 去重只约束推荐 Tab（需求 3.3 的「除非关注作者新作」）。
             return Json(http::Status::Ok,
-                        FeedPageJson(following, limit, cursor, exclude, "following", false));
+                        FeedPageJson(following, limit, cursor, {}, "following", false));
         }
 
         try {
@@ -1157,11 +1159,9 @@ void Api::Register(Router& router) {
         const int limit = std::max(
             1, static_cast<int>(std::min<std::int64_t>(QueryInt(request, "limit", 20), 50)));
         const int offset = static_cast<int>(QueryInt(request, "offset", 0));
-        if (raw_q.empty()) {
-            return ErrorJson(http::Status::BadRequest, "missing_q", "请输入搜索关键词");
-        }
+        const bool browse = QueryInt(request, "browse", 0) != 0;
         const std::string query = StripHash(raw_q);
-        if (query.empty()) {
+        if (query.empty() && !(browse && type == "video")) {
             return ErrorJson(http::Status::BadRequest, "missing_q", "请输入搜索关键词");
         }
         if (type != "video" && type != "user" && type != "tag") {

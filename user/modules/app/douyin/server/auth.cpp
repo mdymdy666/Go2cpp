@@ -56,7 +56,13 @@ AuthService::AuthService(Options options) : m_options(std::move(options)) {
 
 std::string AuthService::IssueToken(std::int64_t user_id) {
     const std::int64_t expires = NowSeconds() + m_options.token_ttl_seconds;
-    const std::string nonce = RandomHex(12);
+    std::int64_t epoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        epoch = m_token_epoch[user_id];
+    }
+    // nonce = "<epoch>-<随机>"：改密后 epoch 递增，旧 token 的版本落后即失效。
+    const std::string nonce = std::to_string(epoch) + "-" + RandomHex(12);
     const std::string payload =
         std::to_string(user_id) + "|" + std::to_string(expires) + "|" + nonce;
     const std::string encoded = Base64UrlEncode(payload);
@@ -94,14 +100,29 @@ std::optional<TokenView> AuthService::VerifyToken(std::string_view token) const 
     if (view.nonce.empty()) {
         return std::nullopt;
     }
+    // 账号安全（1.4）：改密/全端登出/注销后 token 版本递增，旧 token 全部失效。
+    std::int64_t token_epoch = 0;
+    const auto dash = view.nonce.find('-');
+    if (dash != std::string::npos) {
+        (void)ParseInt64(std::string_view(view.nonce).substr(0, dash), &token_epoch);
+    }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         const auto revoked = m_revoked.find(view.nonce);
         if (revoked != m_revoked.end() && revoked->second > NowSeconds()) {
             return std::nullopt;
         }
+        const auto current = m_token_epoch.find(view.user_id);
+        if (current != m_token_epoch.end() && current->second > token_epoch) {
+            return std::nullopt;
+        }
     }
     return view;
+}
+
+void AuthService::RevokeUserTokens(std::int64_t user_id) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    ++m_token_epoch[user_id];
 }
 
 bool AuthService::RevokeToken(std::string_view token) {
