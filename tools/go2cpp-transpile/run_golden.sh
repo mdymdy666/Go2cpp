@@ -125,6 +125,7 @@ positive slice_basic
 positive slice_struct
 positive map_basic
 positive method_basic
+positive sort_slice
 positive select_nil
 positive stdlib
 negative neg_reflect "main.go:3"
@@ -576,6 +577,30 @@ if grep -q '(p).Sum()' "$ME/main.cpp" 2>/dev/null; then pass "method call"; else
 if grep -q 'return (' "$ME/main.hpp" 2>/dev/null; then pass "method body"; else fail "method body"; fi
 
 if grep -q "Point p = Point{1, 2}" "$ME/main.cpp" 2>/dev/null; then pass "method literal"; else fail "method literal"; fi
+
+SO="$OUT/sort_slice/gen"
+if grep -q 'std::sort' "$SO/main.cpp" 2>/dev/null; then pass "sort_slice call"; else fail "sort_slice call"; fi
+if grep -q 'return ((a).X < (b).X)' "$SO/main.cpp" 2>/dev/null; then pass "sort_slice less subst"; else fail "sort_slice less subst"; fi
+if "$CXX" -std=c++20 -I"$ROOT/include" "$SO/main.cpp" \
+    -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+    -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+    -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+    -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+    -lpthread -o "$SO/bin" 2>"$SO/link.log"; then
+  pass "sort_slice link"
+  SOCPP=$("$SO/bin" 2>&1)
+  SOGO=$(cd "$HERE/testdata/sort_slice" && /usr/local/go/bin/go run . 2>&1)
+  if [ "$SOCPP" = "$SOGO" ]; then pass "sort_slice output"; else fail "sort_slice output"; fi
+else
+  fail "sort_slice link"
+fi
+
+
+if grep -q 'std::vector<Item> items' "$SO/main.cpp" 2>/dev/null; then pass "sort_slice vector"; else fail "sort_slice vector"; fi
+if grep -q 'std::sort' "$SO/main.cpp" 2>/dev/null && grep -q 'const auto& a' "$SO/main.cpp" 2>/dev/null; then pass "sort_slice lambda"; else fail "sort_slice lambda"; fi
+if grep -q 'struct Point {' "$ME/main.hpp" 2>/dev/null; then pass "method struct def"; else fail "method struct def"; fi
+if grep -q 'std::unordered_map' "$MB/main.cpp" 2>/dev/null; then pass "map include"; else fail "map include"; fi
+
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then
   exit 1

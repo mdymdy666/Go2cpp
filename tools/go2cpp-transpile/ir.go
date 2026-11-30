@@ -213,6 +213,7 @@ type FuncLit struct {
 	ExprBase
 	Body     *BlockStmt
 	Captures []string
+	Params   []string
 }
 
 type Stmt interface {
@@ -957,11 +958,19 @@ func (b *irBuilder) goStmt(st *ast.GoStmt) (Stmt, error) {
 }
 
 func (b *irBuilder) funcLit(lit *ast.FuncLit) (*FuncLit, error) {
-	if lit.Type.Params != nil && len(lit.Type.Params.List) > 0 {
-		return nil, unsupported(b.pos(lit.Pos()), "func 字面量带参数（P1 未实现）")
+	var params []string
+	if lit.Type.Params != nil {
+		for _, f := range lit.Type.Params.List {
+			for _, n := range f.Names {
+				params = append(params, n.Name)
+			}
+		}
 	}
-	if lit.Type.Results != nil && len(lit.Type.Results.List) > 0 {
-		return nil, unsupported(b.pos(lit.Pos()), "func 字面量带返回值（P1 未实现）")
+	if len(params) != 0 && len(params) != 2 {
+		return nil, unsupported(b.pos(lit.Pos()), "func 字面量只支持 0 或 2 个参数")
+	}
+	if lit.Type.Results != nil && len(lit.Type.Results.List) > 1 {
+		return nil, unsupported(b.pos(lit.Pos()), "func 字面量最多 1 个返回值")
 	}
 	body, err := b.block(lit.Body)
 	if err != nil {
@@ -975,6 +984,7 @@ func (b *irBuilder) funcLit(lit *ast.FuncLit) (*FuncLit, error) {
 		ExprBase: ExprBase{At: b.pos(lit.Pos()), Typ: b.info.TypeOf(lit)},
 		Body:     body,
 		Captures: caps,
+		Params:   params,
 	}, nil
 }
 

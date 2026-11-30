@@ -99,6 +99,9 @@ type lowerer struct {
 	namespaces map[string]string // importPath -> C++ 命名空间
 	nonNil     map[string]bool   // make 直接产生的 chan 变量（静态非 nil，跳过守卫）
 	recvName   string            // 值接收者方法里的 receiver 名
+	substSlice string            // sort.Slice less 里的切片变量名
+	substI     string            // less 的第一个参数名
+	substJ     string            // less 的第二个参数名
 	lines      []string
 	indent     int
 	tmp        int
@@ -290,6 +293,9 @@ func (l *lowerer) exprStmt(s *ExprStmt) error {
 			}
 		}
 		if sel, ok := call.Fun.(*SelectorExpr); ok && sel.X == nil && sel.PkgPath == "sort" {
+			if sel.Sel == "Slice" {
+				return l.sortSlice(call)
+			}
 			switch sel.Sel {
 			case "Ints", "Strings":
 				if len(call.Args) != 1 {
@@ -854,6 +860,12 @@ func (l *lowerer) returnStmt(s *ReturnStmt) error {
 
 func (l *lowerer) goStmt(s *GoStmt) error {
 	lit := s.Lit
+	if len(lit.Params) != 0 {
+		return unsupported(s.Pos(), "go 语句的 func 字面量不能带参数")
+	}
+	if len(lit.Params) != 0 {
+		return unsupported(s.Pos(), "go 语句的 func 字面量不能带参数")
+	}
 	caps := make([]string, 0, len(lit.Captures))
 	for _, c := range lit.Captures {
 		caps = append(caps, cppIdent(c))
@@ -965,6 +977,38 @@ func (l *lowerer) selectWithNilChan(s *SelectStmt) (bool, error) {
 //
 // 接收绑定从 SelectResult 取值：`v` 用 Value<T>().value_or(T{})（关闭的通道等价零值），
 // `ok` 用 .ok（与 Go 的 comma-ok 一致）。
+// sortSlice 生成 std::sort(begin, end, [](a,b){ less })；less 内的 items[i]/items[j]
+// 被替换为 lambda 参数 a/b。
+func (l *lowerer) sortSlice(call *CallExpr) error {
+	if len(call.Args) != 2 {
+		return unsupported(call.Pos(), "sort.Slice 需要 2 个参数")
+	}
+	id, ok := call.Args[0].(*Ident)
+	if !ok {
+		return unsupported(call.Pos(), "sort.Slice 的第一个参数必须是切片变量")
+	}
+	lit, ok := call.Args[1].(*FuncLit)
+	if !ok || len(lit.Params) != 2 {
+		return unsupported(call.Pos(), "sort.Slice 的 less 必须是 func(i, j int) bool")
+	}
+	if len(lit.Body.Stmts) != 1 {
+		return unsupported(call.Pos(), "sort.Slice 的 less 只支持单条 return")
+	}
+	ret, ok := lit.Body.Stmts[0].(*ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return unsupported(call.Pos(), "sort.Slice 的 less 只支持单条 return")
+	}
+	sub := &lowerer{pkg: l.pkg, namespaces: l.namespaces, nonNil: l.nonNil,
+		substSlice: id.Name, substI: lit.Params[0], substJ: lit.Params[1]}
+	expr, err := sub.expr(ret.Results[0])
+	if err != nil {
+		return err
+	}
+	base := cppIdent(id.Name)
+	l.emit("std::sort((%s).begin(), (%s).end(), [](const auto& a, const auto& b) { return %s; });", base, base, expr)
+	return nil
+}
+
 func (l *lowerer) selectStmt(s *SelectStmt) error {
 	if handled, err := l.selectWithNilChan(s); handled {
 		return err
@@ -1131,6 +1175,18 @@ func (l *lowerer) expr(e Expr) (string, error) {
 		}
 		return "std::vector<" + elem + ">{" + strings.Join(parts, ", ") + "}", nil
 	case *IndexExpr:
+		if l.substSlice != "" {
+			if id, ok := x.X.(*Ident); ok && id.Name == l.substSlice {
+				if idx, ok := x.Index.(*Ident); ok {
+					if idx.Name == l.substI {
+						return "a", nil
+					}
+					if idx.Name == l.substJ {
+						return "b", nil
+					}
+				}
+			}
+		}
 		base, err := l.expr(x.X)
 		if err != nil {
 			return "", err
