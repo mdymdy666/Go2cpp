@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """30 天冷静期到期后物理删除已软删视频及其关联数据。
 
-背景（C 线遗留）：DELETE /api/videos/:id 只做软删（status='deleted' +
-deleted_at=now，回收站 7 天内可恢复）；注销/删除的 30 天到期清理没有落地。
-本脚本可手动执行，也可由 cron / systemd timer 定时调用：
+背景（C 线遗留）：DELETE /api/videos/:id 只做软删（videos.status='deleted'，
+删除时间写在 video_deletions.deleted_at，回收站 7 天内可恢复）；30 天到期清理
+没有落地。本脚本可手动执行，也可由 cron / systemd timer 定时调用：
 
     python3 scripts/purge_deleted.py --days 30
     python3 scripts/purge_deleted.py --days 30 --dry-run
+
+删除时间来源：优先 `video_deletions.deleted_at`（当前 schema）；若旧库
+`videos` 自带 `deleted_at` 列则回退到该列。
 
 清理范围（按外键依赖顺序）：
   hidden_comments -> comments -> likes -> favorites -> video_tags
@@ -15,7 +18,7 @@ deleted_at=now，回收站 7 天内可恢复）；注销/删除的 30 天到期�
   -> videos 主行
 不删除磁盘上的媒体文件（避免误删共享素材）；如需回收请在确认后单独处理。
 
-退出码：0 成功（含无过期数据）；2 数据库不存在；1 执行失败。
+退出码：0 成功（含无过期数据）；2 数据库不存在/参数非法；1 执行失败。
 """
 
 import argparse
@@ -51,6 +54,29 @@ def table_exists(conn, name):
     return row is not None
 
 
+def candidate_query(conn):
+    """返回 (sql, 删除时间来源说明)；无可用删除时间列时返回 (None, 原因)。"""
+    if table_exists(conn, "video_deletions"):
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(video_deletions)")]
+        if "deleted_at" in columns:
+            return (
+                "SELECT v.id, v.title, d.deleted_at FROM videos v "
+                "JOIN video_deletions d ON d.video_id = v.id "
+                "WHERE v.status = 'deleted' AND d.deleted_at > 0 AND d.deleted_at < ? "
+                "ORDER BY d.deleted_at ASC",
+                "video_deletions.deleted_at",
+            )
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(videos)")]
+    if "deleted_at" in columns:
+        return (
+            "SELECT id, title, deleted_at FROM videos "
+            "WHERE status = 'deleted' AND deleted_at > 0 AND deleted_at < ? "
+            "ORDER BY deleted_at ASC",
+            "videos.deleted_at",
+        )
+    return (None, "既无 video_deletions.deleted_at 也无 videos.deleted_at")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="物理删除超过冷静期的视频")
     parser.add_argument("--db", default=str(DEFAULT_DB), help="SQLite 数据库路径")
@@ -70,13 +96,12 @@ def main(argv=None):
     conn = sqlite3.connect(str(db_path))
     conn.execute("PRAGMA foreign_keys = ON")
     try:
-        rows = conn.execute(
-            "SELECT id, title, deleted_at FROM videos "
-            "WHERE status = 'deleted' AND deleted_at > 0 AND deleted_at < ? "
-            "ORDER BY deleted_at ASC",
-            (cutoff,),
-        ).fetchall()
-        print(f"cutoff={cutoff} (now-{args.days}d) candidates={len(rows)}")
+        sql, source = candidate_query(conn)
+        if sql is None:
+            print(f"跳过：{source}")
+            return 0
+        rows = conn.execute(sql, (cutoff,)).fetchall()
+        print(f"cutoff={cutoff} (now-{args.days}d) source={source} candidates={len(rows)}")
         if not rows:
             return 0
         if args.dry_run:
@@ -88,10 +113,10 @@ def main(argv=None):
         for table, _sql in RELATED_DELETES:
             totals[table] = 0
         for video_id, title, _deleted_at in rows:
-            for table, sql in RELATED_DELETES:
+            for table, delete_sql in RELATED_DELETES:
                 if not table_exists(conn, table):
                     continue
-                cursor = conn.execute(sql, (video_id,))
+                cursor = conn.execute(delete_sql, (video_id,))
                 totals[table] += max(cursor.rowcount, 0)
             conn.execute(
                 "DELETE FROM videos WHERE id = ? AND status = 'deleted'", (video_id,)
