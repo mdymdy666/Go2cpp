@@ -122,7 +122,7 @@ int main() {
 
 ## 5. 风险与下一步
 
-1. **API 漂移**：README:229 的 `go2cpp::fiber::go` 不存在，实际用 `Scheduler::spawn`（scheduler.hpp:1155）；P1 开始前先冻结「转译目标 API 清单」并加编译门禁。
+1. **API 漂移**：README:236 的 `go2cpp::fiber::go` 不存在，实际用 `Scheduler::spawn`（scheduler.hpp:1155）；P1 开始前先冻结「转译目标 API 清单」并加编译门禁。
 2. **所有权/GC**：P1 限定「无指针逃逸/无环」，P2 再引入 `shared_ptr` 策略；不要一开始就做通用 GC。
 3. **接口/反射**：接口用显式虚基类 + `go/types` 方法集；反射在 P5 前保持“报错”，避免生成不可维护代码。
 4. **假验证**：每个阶段必须「golden Go 输入 → 生成 C++ → 编译 → 运行输出 diff」，不能只看 `-fsyntax-only`。
