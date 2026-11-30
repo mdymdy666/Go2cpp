@@ -366,6 +366,33 @@ void UnsetTestEnv(const char* name) { unsetenv(name); }
 #endif
 
 /// FromEnvBatch: one-pass environment scan with all-or-nothing commit.
+/// D-08 regression: an oversized config file must be rejected before it is
+/// read into memory (and no watcher may be left running).
+void ScenarioWatcherOversizeFileRejected() {
+    go2cpp_test::TempDir temp_dir("config-api-oversize");
+    if (temp_dir.empty()) {
+        return;
+    }
+    const std::string path = temp_dir.file("oversize.ini");
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        const std::string chunk(1024 * 1024, ' ');
+        for (int i = 0; i < 17; ++i) {
+            out.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        }
+        out << "a.b=1\n";
+    }
+    Config& config = Config::Instance();
+    std::string error;
+    config.StopWatcher();
+    const bool started =
+        config.StartWatcher(path, std::chrono::milliseconds(50), &error);
+    CHECK(!started);
+    CHECK(error.find("过大") != std::string::npos);
+    CHECK(!config.Watching());
+
+}
+
 void ScenarioFromEnvBatch() {
     auto& config = Config::Instance();
     auto port = config.Lookup<int>("batchenv.port", 8080, "env batch: port");
@@ -439,6 +466,7 @@ int main() {
     ScenarioEventChannel();
     ScenarioConfigStore();
     ScenarioConfigWatcherSurface();
+    ScenarioWatcherOversizeFileRejected();
     ScenarioFromEnvBatch();
     ScenarioEnvHelpers();
 

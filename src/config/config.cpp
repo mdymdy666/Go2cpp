@@ -346,6 +346,15 @@ bool IsEditLocked(const std::string& path, bool* locked, std::string* error) {
 bool ReadFileContents(const std::string& path, std::string* contents,
                       std::string* error) {
     if (!contents) return false;
+    // D-08：配置文件有大小上限，避免损坏/恶意超大文件把整文件读入内存
+    // 导致监听线程内存暴涨或 OOM（16 MiB 对文本配置已是极大值）。
+    constexpr std::uintmax_t kMaxConfigFileBytes = 16ULL * 1024 * 1024;
+    std::error_code size_ec;
+    const std::uintmax_t file_bytes = std::filesystem::file_size(path, size_ec);
+    if (!size_ec && file_bytes > kMaxConfigFileBytes) {
+        if (error) *error = "配置文件过大（上限 16 MiB）: " + path;
+        return false;
+    }
     std::ifstream stream(path, std::ios::in | std::ios::binary);
     if (!stream) {
         if (error) *error = "无法打开配置文件: " + path;
@@ -920,7 +929,8 @@ bool Config::StartWatcher(const std::string& path, std::chrono::milliseconds int
     const std::uint64_t generation =
         state->generation.fetch_add(1, std::memory_order_acq_rel) + 1;
     m_watching.store(true, std::memory_order_release);
-    m_watcher = std::thread([this, path, interval, initial_stamp, state, generation]() mutable {
+    try {
+        m_watcher = std::thread([this, path, interval, initial_stamp, state, generation]() mutable {
         struct ActiveGuard {
             std::shared_ptr<WatcherRuntime> runtime;
             explicit ActiveGuard(std::shared_ptr<WatcherRuntime> value) : runtime(std::move(value)) {
@@ -987,7 +997,16 @@ bool Config::StartWatcher(const std::string& path, std::chrono::milliseconds int
                 retry_pending = true;
             }
         }
-    });
+        });
+    } catch (const std::exception& exception) {
+        // D-04：线程创建失败（EAGAIN/资源耗尽）必须回滚运行标志与代际，
+        // 否则 Watching() 返回 true 却没有监听线程；异常也不能逸出。
+        state->generation.fetch_add(1, std::memory_order_acq_rel);
+        m_watching.store(false, std::memory_order_release);
+        m_watcher_cv.notify_all();
+        if (error) *error = std::string("启动配置监听线程失败: ") + exception.what();
+        return false;
+    }
     state->thread_id.store(m_watcher.get_id(), std::memory_order_release);
     return true;
 }
