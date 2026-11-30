@@ -1,5 +1,7 @@
 # Go 跨平台实现调研（源码级）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 目的：回应「跨平台其实挺难，看看 Go 怎么处理的」。
 > 源码：`/usr/local/go/src`（本机已装）。
 > 对照本项目：48 类系统调用、40 需适配（`docs/reports/cross-platform-syscall-audit.md`）。

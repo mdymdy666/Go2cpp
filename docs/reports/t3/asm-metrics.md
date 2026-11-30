@@ -1,5 +1,7 @@
 # metrics 三件套①：架构/objdump/六类验证（2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`），`feat/isolated`，
 > 基线 `c359751`，验证 HEAD `6e17ea6`（+ 本轮 `bench/metrics/`）。WSL2，`g++ 13.3`，`taskset -c 2`，`/proc/loadavg` 0.27–0.61。
 > ⑥ perf 无权限（`perf_event_paranoid=2`）；⑮ 无外网（见 §9），**不冒充真库**。

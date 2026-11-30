@@ -1,5 +1,7 @@
 # p2p D 阶段审查 r2（标准对照）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `2e1c4b8`。对照对象：`docs/reports/t3/module/p2p.md`（729 行，§0-§11）。
 > 方法：逐节核「结论 + file:line 证据」是否能在 HEAD 复现；只读，不改报告、不跑脚本。
 

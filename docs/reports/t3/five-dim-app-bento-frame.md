@@ -1,5 +1,7 @@
 # 未覆盖组 1 五维验收：bento / frame（app 不在本次范围）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **真树** `/UserData/CodexWorkSpace/Go2cpp`（WSL2，**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）。
 > **分支** `feat/isolated`｜**HEAD** `a5ae206（验证起点；落盘时 HEAD=41490de，他人只提交 docs，未重建 .build-p204）`｜**日期** 2026-11-27 13:00–13:25
 > **构建** `.build-p204`（Release，`GO2CPP_WITH_APP/BENTO/FRAME=ON`、`GO2CPP_BENTO_TESTS=ON`，未重配）

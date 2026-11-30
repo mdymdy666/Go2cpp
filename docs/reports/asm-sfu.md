@@ -1,5 +1,7 @@
 # 汇编级性能审查：SFU 转发（sfu）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 模块：`include/go2cpp/media/sfu.hpp`、`src/media/sfu.cpp`
 > 基准：`tests/media/test_sfu.cpp`（1e6 帧裸转发 + VideoChannel 端到端）
 > 日期：2026-11-01；状态：现行

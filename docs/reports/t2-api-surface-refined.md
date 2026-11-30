@@ -1,5 +1,7 @@
 # T2.1 精化：public API 面候选的真实性分析（2026-11-17）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
 > 上一轮词频法给出 628 个「production 零引用、tests 有引用」候选。本轮人工抽检 +

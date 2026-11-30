@@ -1,5 +1,7 @@
 # T2-5 正确性二轮：media / p2p 全量复跑
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 基线：WSL 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本），`feat/isolated` @ `f1edeeb`。
 - 构建：独立 `.build-t267`（Ninja，Release，`GO2CPP_BUILD_TESTS=ON`，`GO2CPP_WITH_MEDIA=ON`，`GO2CPP_WITH_P2P=ON`，CMake 3.28.3）。
 - 命令：`ctest --test-dir .build-t267 -R '^media_' -j4`；`ctest --test-dir .build-t267 -R '^p2p_' -j4`。

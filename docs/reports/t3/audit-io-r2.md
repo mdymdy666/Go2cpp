@@ -1,5 +1,7 @@
 # io 审计 R2（标准对照）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 标准：`docs/reports/t3/ACCEPTANCE-TEMPLATE.md` 8 节 + 安全 6 项；对照物 `docs/reports/t3/module/io.md`（缺失）。
 
 ## 8 节对照

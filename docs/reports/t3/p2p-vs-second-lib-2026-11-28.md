@@ -1,5 +1,7 @@
 # p2p C 阶段：第 2 个工业库 aiortc 五维对照（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `42acff5`（测量窗口）→ `61616f8`（并行纯 docs 提交，代码未变）。
 > 第 2 库：**aiortc 1.17.0**（TURN 由 **aioice 0.15.1** 的 `TurnClientUdpProtocol` 实现，pip venv 安装）。
 > 服务端：公网 coturn **4.6.1** `8.148.80.173:30000`（realm `go2cpp.test`，`go2cpp/testpass2026`，只读使用）。

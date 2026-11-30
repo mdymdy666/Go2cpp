@@ -1,5 +1,7 @@
 # P2-15：bento omni_server_m1 偶发失败/挂起调查（2026-11-16）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 现象（接手时已知）：Windows 上 `bento_test_omni_server_m1` 8 连跑 7 过 1 失败
 > （`TestMemoryCompatibility`：`link.Broadcast(4,...)==2`、两端
 > `PumpUntil(StreamCount()>=2)`、`stats.active>=2`），另有一次 200s 挂起

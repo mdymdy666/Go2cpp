@@ -1,5 +1,7 @@
 # C 阶段剩余 3 缺口收口（D10 决策：p50 采集 / 预分配分层 / 隔离核）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `37ec047`（未提交任何改动）。
 > 环境：WSL2 6.6.87.2-microsoft-standard-WSL2，12 核，`taskset -c 2`；独立构建 `.build-cclose`。
 > 采集：每模块 1 轮弃用预热 + 5 轮正式；每轮记录 `/proc/loadavg`。CV = 5 轮 p50（platform 为轮内 median）的总体标准差/均值×100%，**门槛仍为 5%，未下调**。

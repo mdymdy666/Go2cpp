@@ -1,5 +1,7 @@
 # 跨平台系统调用契约审计报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 项目：Go2Cpp（WSL 真树 `/UserData/CodexWorkSpace/Go2cpp`）
 > 范围：`src/` + `include/`，276851 行 C/C++；`grep -rn` 逐项定位。
 > 结论统计：**48 类**系统调用/内核接口 → **40 类需适配、8 类无需适配**（无「待定」）。

@@ -1,5 +1,7 @@
 # D 阶段批次 1 汇总（platform/network/concurrency/storage/tunnel）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 日期：2026-11-27。真树 `/UserData/CodexWorkSpace/Go2cpp`（非 E: 旧副本），`feat/isolated` @ `b622627`（任务指定 `e63423e`；实际 HEAD 多一个 media docs 提交）。
 > 产物：15 份审查报告（`docs/reports/t3/audit-<module>-r{1,2,3}.md`）+ 本汇总。
 > 方法：r1 缺陷猎手（逐文件 + 边界/并发/资源）、r2 标准对照（8 节 + 安全 6 项，判有证据/缺证据/不符）、r3 对抗性（为每条「无 P1」构造反例）。

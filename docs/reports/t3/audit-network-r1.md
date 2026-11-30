@@ -1,5 +1,7 @@
 # network D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `b622627`。范围：`src/network/**`（28 文件，含 `http2/`、`http3/`、`quic/`）28,895 行 + `include/go2cpp/network/**`。
 > 方法：按「HTTP/1 keep-alive → WS 帧 → SSE → HTTP/2 帧/HPACK/TLS → IO」主路径读实现，对每条边界做反推；未跑全量测试（时间预算），引用报告 §11 B4 复验（10/10）。
 > 审查者：batch5-audit（r1）。

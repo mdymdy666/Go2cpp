@@ -1,5 +1,7 @@
 # 高可用维度巡检报告（Go2Cpp）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - 分支：`feat/isolated`；HEAD：`d39f6600c52e01d06b6adca4b49333e5f1be9807`（`git log -1` 复核 = d39f660）
 - 范围：`src/tunnel`、`src/relay`、`src/rpc`、`src/p2p`、`src/distributed`、`src/storage`、`src/network`（含 `network/http2`、`quic` 的公共路径）及 tunnel 进程入口

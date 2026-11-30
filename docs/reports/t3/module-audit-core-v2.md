@@ -1,5 +1,7 @@
 # 核心组模块审计 v2（T3 · 8 节标准）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **真树** `/UserData/CodexWorkSpace/Go2cpp`（WSL2，**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）。
 > **分支** `feat/isolated`｜**HEAD** `5270313`（审计起点；本轮 P2 修复未提交，见 §8.2）。
 > **日期** 2026-11-26 15:00–15:40。

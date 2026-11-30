@@ -1,5 +1,7 @@
 # Channel / FastChannel 重命名：文档引用排查清单
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 仓库：`/UserData/CodexWorkSpace/Go2cpp`（真树；**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - 分支：`feat/isolated`；HEAD：`57a5ef1c1035d6d4d8118ca1016b9220feab9e2a`（`git log -1`，满足 ≥ `57a5ef1`）
 - 范围：`docs/**/*.md`、`important_docs/**/*.md`、根目录 `*.md`；**不含** `include/go2cpp/**/*.hpp` 注释（另一 agent 负责）

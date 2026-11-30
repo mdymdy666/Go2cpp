@@ -2,6 +2,8 @@
 
 # 媒体采集（X11 XShm）/ 渲染（SDL）架构+汇编+正确性报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 日期：2026-11-02
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL，非 E: 树）
 - 独立构建：`/tmp/build-media-cr`（Release，`-O3 -DNDEBUG`，gcc 13.3）+ `/tmp/build-sdl-cr`

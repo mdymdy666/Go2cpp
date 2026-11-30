@@ -1,5 +1,7 @@
 # tunnel per-token ACL / 多租户（C2）设计与实施计划
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 日期：2026-11-24；分支：`feat/isolated`；基线：`f446047`；状态：已实现（验证见 §6）
 - 改动：`src/tunnel/server.cpp`、`src/tunnel/server_main.cpp`、`include/go2cpp/tunnel/server.hpp`、`tests/tunnel/tunnel_features.inc`
 

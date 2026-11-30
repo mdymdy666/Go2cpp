@@ -2,6 +2,8 @@
 
 # 音频编解码三件套：汇编级 + 对标
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **工作树**：`/UserData/CodexWorkSpace/Go2cpp`（WSL2 ext4，**不是** E: 树）
 > **构建目录**：`/tmp/build-audio`（独立，不污染 `.build-bento-wsl`）
 > **工具链**：g++ 13.3.0 / Ninja / Release / `-O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror`

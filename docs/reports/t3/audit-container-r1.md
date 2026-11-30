@@ -1,5 +1,7 @@
 # container 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `9b78edb`；范围 `src/container/container.cpp`（39 行，仅自包含检查）+ `include/go2cpp/container/**`（13 hpp，约 6.9k 行）。
 - 重点：拷贝/移动语义、迭代器/句柄稳定性、OOM 异常安全、环形算术。
 

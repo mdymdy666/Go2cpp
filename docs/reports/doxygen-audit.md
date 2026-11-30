@@ -1,5 +1,7 @@
 # Doxygen 无警告 / 公开 API 注释完整性 — 易用性验收 E-2（文档）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 | 项 | 值 |
 |---|---|
 | 仓库（真树） | `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本） |

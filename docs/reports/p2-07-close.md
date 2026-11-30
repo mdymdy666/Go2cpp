@@ -1,5 +1,7 @@
 # P2-07 concurrency 两条 P2 关闭报告（2026-11-15）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
 > 来源：L35（2026-11-12）concurrency A4 第 2 轮转 backlog 的 2 条 P2。

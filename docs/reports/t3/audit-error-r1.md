@@ -1,5 +1,7 @@
 # error D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`9b78edb`。范围：`src/error/legacy.cpp`（415 行）+ `include/go2cpp/error/**`（9 头，3,992 行）。
 > 方法：读 `error.hpp` 深链/析构/Message、`code.hpp` 边界函数、`legacy.cpp` 展平；运行 `tests/error` 9 个既有二进制；cppcheck 0 命中。
 

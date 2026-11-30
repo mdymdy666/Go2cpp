@@ -1,5 +1,7 @@
 # relay 反汇编证据（asm-relay，阶段⑤，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `cc7483d`+（半关闭+ConnPool 后）。
 > 构建：独立 `.build-rly9`，`cmake -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON -G Ninja`，`libgo2cpp_relay_pipe.so.0.9.0`（GCC 13.3，`-O3` Release + 内联）。
 > 命令：`objdump -d --demangle .build-rly9/libgo2cpp_relay_pipe.so > /tmp/rly9_dis.txt`，按函数块统计指令行（`^ +[0-9a-f]+:`）。

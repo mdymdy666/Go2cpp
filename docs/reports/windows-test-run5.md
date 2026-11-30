@@ -1,5 +1,7 @@
 # Windows 本机运行级验证（第五轮：bufio/config_reflect + Yield 宏修复后）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 共 114 个测试 exe，**PASS 106 / FAIL 8**
 
 | exe | 结果 | rc | 耗时 | 失败摘要 |

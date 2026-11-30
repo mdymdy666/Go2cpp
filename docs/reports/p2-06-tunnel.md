@@ -1,5 +1,7 @@
 # P2-06 tunnel：Host 模式 502 修复（2026-11-15 深夜）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 来源：L34 tunnel A4 转 backlog 的 7 条 P2。本轮处理「Host 模式 502 缺口」。
 
 ## 1. 已修：Host 模式未注册子域名返回 502

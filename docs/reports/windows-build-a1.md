@@ -1,5 +1,7 @@
 # Windows 全量构建报告（A1 跨平台，2026-11-12）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 命令：robocopy 同步真树 → `E:\CodexWorkspace\Go2Cpp-sync`，再
 > `cmake --build E:\CodexWorkspace\Go2Cpp-sync-build --config Release -- /m:8`（MSVC 14.44）。
 > 原始日志：`/tmp/winbuild.log`（WSL）→ 本目录 `windows-build-a1.log`。

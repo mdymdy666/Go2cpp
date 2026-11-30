@@ -1,5 +1,7 @@
 # frame D 阶段审查 r2（标准对照）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`9b78edb`。对照 `docs/reports/t3/module/frame.md`（8/9/10/11 节，缺陷表在 §8、API 矩阵 §9、安全 §10）。
 
 ## 章节对照

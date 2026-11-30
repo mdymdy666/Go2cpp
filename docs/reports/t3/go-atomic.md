@@ -1,5 +1,7 @@
 # T3 · Go `sync/atomic` 94 符号导出
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 E: 旧副本），分支 `feat/isolated`；开工 HEAD `912bd70`，覆盖率基线/验证 `6c205df`，最终复跑 `94d4eb8`（tunnel 提交，不改 Go API 脚本）。未 commit。
 
 ## 1. 符号：94 = 39 func + 8 type + 47 method

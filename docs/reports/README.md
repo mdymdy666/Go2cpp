@@ -1,5 +1,7 @@
 # docs/reports 索引
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 本目录保存 Go2cpp 各专题的汇编级取证、工业库对标与开源复用报告。除特别注明外，数据均来自本机 WSL2 实测（AMD Ryzen 9 8945HX / 12 vCPU / GCC 13.3 / Release `-O3 -DNDEBUG`），判定口径默认「相对工业库 < 1.1×」。
 
 ## 2026-11-02 归档（15 份）

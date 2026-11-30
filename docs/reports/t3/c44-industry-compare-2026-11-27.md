@@ -1,5 +1,7 @@
 # C-4.4 工业库对照（10 模块 × 2 库 × 5 维）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（WSL2，**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，写作时 HEAD `4530cf5`。
 > 口径：C-4「≥2 工业库 × 5 维」；**性能比 = go2cpp 中位 ÷ 库中位**（<1 更快；≤1.1 胜出 / 1.1–2 可接受 / >2 差距）。
 > **本批未构建、未装库、未改代码**：只复用 A3 报告与历史 bench，各数字的源 HEAD 见 §5，均未在 `4530cf5` 复跑。

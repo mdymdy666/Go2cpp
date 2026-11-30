@@ -1,5 +1,7 @@
 # debug D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `2e1c4b8`。范围：`src/debug/**`（4 文件 11,455 行）+ `include/go2cpp/debug/**`（14 头）。
 > 方法：读 `debug_events` 暂存/发布、`debug_signal_dump` 锁序、`debug_breakpoints` waiting、`debug_server` Stop/订阅；grep 复核 §8.4 声称的 8 条修复；未跑测试。
 

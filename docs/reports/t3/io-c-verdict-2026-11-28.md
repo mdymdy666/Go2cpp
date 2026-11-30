@@ -1,5 +1,7 @@
 # io C 阶段收口：固定 IOManager worker 数（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 树/HEAD：`/UserData/CodexWorkSpace/Go2cpp` @ `6801b2d`（feat/isolated；工作区另有 `tests/bento/**` 他人改动，未触碰）
 - 环境：WSL2 12 vCPU，`taskset -c 1`（与官方 `run_5rounds.sh` 同口径），loadavg 0.24–0.87
 - 被测：`tests/bench/perf_uncovered/bench_io.cpp`（本轮新增 `GO2CPP_BENCH_IO_WORKERS` 固定 P/M 数与 20000 op 预热），独立二进制 `.build-io-c/bench_io`，链 `.build-c45` 共享库

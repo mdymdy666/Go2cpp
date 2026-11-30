@@ -1,5 +1,7 @@
 # tunnel 数据面：吞吐基准 + 汇编取证 + 热路径日志
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 日期：2026-11-04
 - 范围：`src/tunnel/mux.cpp`（转发路径）、`tests/tunnel/bench_tunnel.cpp`（新增基准）
 - 结论一句话：**tunnel 数据面单连接 500 MiB/s、4 并发 640 MiB/s（环回，直连基线 3.3 / 8.7 GiB/s）**；瓶颈是「每 32 KiB 一次 write + 一次线程唤醒 × 4 层转发」，**不是**每 chunk 的堆分配（malloc 计数前后不变，吞吐也不变）。

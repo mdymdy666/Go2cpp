@@ -1,5 +1,7 @@
 # bento D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `2e1c4b8`。范围：`src/bento/**`（45 cpp，约 28k 行）+ `include/go2cpp/bento/**`（50 头，约 15k 行）。
 > 方法：**抽样深读** `net/{http_server,ws_server,protocol,relay,peer_hub,session_table}`、`error/bridge`、`app/*` 索引；grep 复核 §8.1 的 4 条修复；其余文件只做针对性 grep（`memcpy`/`resize`/`static_cast<size_t>`/`SetNoDelay` 模式）。
 > 限制：45 个 cpp 未逐行读完，结论只覆盖抽读的 8 个文件；delegation depth=0。

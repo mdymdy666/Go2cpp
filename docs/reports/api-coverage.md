@@ -1,5 +1,7 @@
 # Go2cpp 公开 API 与测试覆盖对照表
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
 - **代码树**：`/UserData/CodexWorkSpace/Go2cpp`（真树；不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）

@@ -1,5 +1,7 @@
 # T3 v2 工具组工业级巡检报告（module-audit-tools-v2）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **真树** `/UserData/CodexWorkSpace/Go2cpp`（WSL2，非 `E:\CodexWorkspace\Go2Cpp` 旧副本）｜**分支** `feat/isolated`｜**HEAD** `5270313`（2026-11-26）｜**工作树** 仅未跟踪 `scripts/run_tunnel_pair.py`。
 > **范围**：`include/go2cpp/tools/**`（13 个头，header-only）、`src/tools/**`（`control_flow.cpp` 354 行）、`include/go2cpp/debug/**`（13 个头）、`src/debug/**`（4 个 cpp，11,455 行）、`tests/{tools,debug}/**`、`tests/bench/bench_kinline.cpp`、`docs/modules/{tools,debug}.md`。
 > **构建/方法**：独立 `.build-datav2`（Ninja/Release）；只构建 debug 4 个独立目标 + `go2cpp_kinline_bench`；工具组源码自基线 `d39f660` **零 diff**（`git diff --stat d39f660..HEAD -- include/go2cpp/tools src/tools tests/tools include/go2cpp/debug src/debug tests/debug docs/modules/{tools,debug}.md` 为空），因此复用 14:28 构建的 `.build-p204/go2cpp_tests` 做过滤运行是有效的（但仅部分成功，见 §1）。

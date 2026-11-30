@@ -1,5 +1,7 @@
 # tunnel 安全 / 鉴权 / 生产就绪审查（t3 · 2026-11-22）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 复核：开工 `git log -1` = **10c2cc8**；收尾时 HEAD 已前进到 **af14e9a**（docs(longrun) 提交，`git merge-base --is-ancestor 10c2cc8 HEAD` 通过）。
 > 工作树仍含他人未提交改动（client/server/protocol/net 等，3 个 agent 正在改）；本报告行号以**当前工作区**为准。只读审查，未改 `src/`/`include/`，未 commit。
 > 姊妹篇 `tunnel-audit.md` 讲可靠性（HEAD/并发/容量），本篇只讲安全面。

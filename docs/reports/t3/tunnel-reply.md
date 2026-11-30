@@ -1,5 +1,7 @@
 # tunnel 正式答复：关于「不用你们的东西」
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 致：反馈方；来自：tunnel 维护；2026-11-22。核对基准 `feat/isolated` @ `ca0407b`（一键回归 8/8 PASS，62.6s）。
 > 数字均出自 `docs/reports/t3/`（audit / stress / stress-final / security / tls / before-after）与 `docs/modules/tunnel.md`，命令可复跑。
 

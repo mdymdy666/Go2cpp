@@ -1,5 +1,7 @@
 # Go2Cpp 媒体 / WebRTC 实现 vs libwebrtc 官方对比
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 报告日期：2026-11-01
 > 对比对象：`go2cpp::media`（X11 采集 → delta-i420 / H.264 → VideoChannel 1200B 分片 → UDP → 重组 / JitterBuffer → 解码 → 渲染）+ `SfuRouter` + `signaling`
 > 参照系：libwebrtc（<https://webrtc.googlesource.com/src>）及其生态 SFU（mediasoup / Janus）

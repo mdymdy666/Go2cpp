@@ -2,6 +2,8 @@
 
 # gzip 解压 CRC 加速报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 日期：2026-11-02
 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL 树）
 构建目录：`/tmp/build-gzip`（Release，`-O3 -DNDEBUG`，Ninja）

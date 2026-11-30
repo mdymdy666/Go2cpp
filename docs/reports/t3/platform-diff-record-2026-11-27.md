@@ -1,5 +1,7 @@
 # 批次 2（A 阶段）跨平台差异记录 —— 抽样 24 处
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **仓库/HEAD**：`/UserData/CodexWorkSpace/Go2cpp` @ `d26f29c`（feat/isolated；本轮只读，未编译/未跑测试）
 - **抽样**：platform 15 + p2p 3 + bento 3 + tunnel 3 = 24 处（按 D4 影响面抽样，非全量 67 条）
 - **方法**：`grep -rn '_WIN32' src/ include/ cmake/` 定位，逐处 `sed` 读实现；按“Go 1.4 → ≥2 工业库 → 结论”顺序判定

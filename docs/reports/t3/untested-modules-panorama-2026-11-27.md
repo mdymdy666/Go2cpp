@@ -1,5 +1,7 @@
 # 未覆盖组可测试性/门禁盘点（2026-11-27）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 仓库：`/UserData/CodexWorkSpace/Go2cpp`（分支 `feat/isolated`，HEAD `f5486eb`）
 - 构建目录：`.build-p204`（完整配置，`GO2CPP_BUILD_TESTS=ON`，已注册 376 条用例）
 - 口径：`ctest -N -R '<模块名>'` 的 `Total Tests`；条件开关取 `.build-p204/CMakeCache.txt`

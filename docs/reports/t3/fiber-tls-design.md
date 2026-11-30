@@ -1,5 +1,7 @@
 # fiber emutls 设计试点方案（T3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 日期：2026-11-23 ｜ 分支 `feat/isolated` ｜ HEAD `48f1a93b`（`git log -1` 复核，工作树 41 项他人改动未触碰）
 - 方式：只读侦察（grep + MinGW 13 `.obj` 反汇编），**未改代码、未构建、未提交**
 - 目标：消除 MinGW GCC emutls 在 fiber park/wake 热路径上的 `__emutls_get_address` 调用（fiber cap0 3.11×、cap64 2.15×）

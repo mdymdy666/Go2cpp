@@ -1,5 +1,7 @@
 # Windows 交叉编译扫描（复查 v2）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线 v1（`8b1e081`）：244 cpp / **153 通过 / 91 失败**。
 > 本次（`09b5eab` 之后）：**176 通过 / 68 失败**。
 > 工具链：MinGW-w64 13-posix（`scripts/windows/install_mingw_cross.py`），`-fsyntax-only -w`。

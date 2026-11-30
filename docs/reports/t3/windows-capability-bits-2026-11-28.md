@@ -1,5 +1,7 @@
 # Windows 能力位 + MinGW 实测（A 阶段 D9，2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `37ec047`；E: 快照 `E:\CodexWorkspace\Go2Cpp`。工具链 MinGW-w64 g++ 13.2（`D:/mingw64-13`）、CMake 4.1.0 + Ninja、Release。
 > 口径：`.build-win-verify` 269 条 ctest = **266 passed + 2 failed + 1 skipped**（failed：`scenario-channel-deadlock`、`tunnel_public_tls`；skipped：`p2p_test_p2p_interprocess`，SKIP=77）。**2026-11-28 复验**：`tunnel_public_tls` 重编后 6 checks / 0 failures（ctest passed）；按单条推定全量为 267 passed + 1 failed + 1 skipped（未全量复跑）。
 > 能力位宏（`include/go2cpp/platform/compiler.hpp`）：MinGW 下 `GO2CPP_PLATFORM_WINDOWS=1`、`GO2CPP_CC_MINGW=1`、`GO2CPP_HAS_POLL=0`、`GO2CPP_CPU_SUPPORTS=0`、`GO2CPP_PID_T_DEFINED=1`。

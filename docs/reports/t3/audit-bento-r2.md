@@ -1,5 +1,7 @@
 # bento D 阶段审查 r2（标准对照）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `2e1c4b8`。对照对象：`docs/reports/t3/module/bento.md`（685 行，§0-§10）。只读。
 
 ## 8 节逐项

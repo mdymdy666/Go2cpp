@@ -1,5 +1,7 @@
 # C 阶段三次采集（D10-R3：distributed 低负载 warm/cold 对照）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `f16e4dd`。采集 2026-11-28 00:16–00:21。
 > 环境：WSL2 6.6.87.2，12 核，`taskset -c 2`；loadavg 门禁 1m<1.0 命中后开跑（起始 0.62），全程 0.57–1.31、中位 1.28（后段回升）。
 > 构建：独立 `.build-cc3`（99 步 0 error）。口径：吞吐 ops/s = 1e9/mean_ns，5 轮 CV<5%；**门槛未调**。

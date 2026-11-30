@@ -1,5 +1,7 @@
 # relay 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `d26f29c`；范围 `src/relay`（hub 63、lease 697、relay_pipe 1023、splice_pipe 574）、`include/go2cpp/relay`（4 hpp，约 1.4k 行）。
 - 已知 C7：`Hub::CloseKey` 的「Lookup 保证为空」不成立；台账判定为文档不一致并已修（`ea6616e`）。
 

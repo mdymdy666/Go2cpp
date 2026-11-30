@@ -1,5 +1,7 @@
 # path 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `d26f29c`；范围 `src/path/filepath.cpp`（1373）、`path.cpp`（292）、`match_impl.hpp`（313）、`include/go2cpp/path/*.hpp`。
 - 报告 `module/path.md` 列 D1-D7；本轮重点复核 D1，发现**报告与代码矛盾**。
 

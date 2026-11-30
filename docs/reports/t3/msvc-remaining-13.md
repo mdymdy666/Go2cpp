@@ -1,5 +1,7 @@
 # MSVC 剩余 13 项：3 轮复验、定性与修复（t3 · 2026-11-22）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`。
 > 编写时 `git log -1` = `43fd0ce`（08:30，并发 agent 只改了 `tests/debug/test_debug_api_extra.cpp`，与本清单无关）。
 > MSVC 二进制：`E:\CodexWorkspace\Go2Cpp-sync\build-msvc`，08:22 增量重建到

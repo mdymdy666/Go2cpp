@@ -1,5 +1,7 @@
 # network 模块心智负担审查
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 审查对象：`/UserData/CodexWorkSpace/Go2cpp`（WSL 真树）的 `include/go2cpp/network/` + `src/network/`
 - 审查方式：**只读**静态审查（未改任何代码、未 commit），逐条给 `file:line`
 - 审查视角：用户在测试里能过，但**实际开发会踩**的默认值/隐式行为；目标是「心智负担最小」

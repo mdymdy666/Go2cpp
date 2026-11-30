@@ -1,5 +1,7 @@
 # 协议遗留清单（6 协议 + OmniNetServer M1）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 日期：2026-10-31 · 基线：`7fc4952`（基准）+ `419786e`（TCP_NODELAY 修复）
 > 范围：HTTP/SSE、WebSocket、LinkServer、MQTT 3.1.1、CoAP、SOCKS5、OmniNetServer M1。
 > 性质：**已知问题与优化项清单**，不是缺陷报告替换。每项都给出证据、影响、

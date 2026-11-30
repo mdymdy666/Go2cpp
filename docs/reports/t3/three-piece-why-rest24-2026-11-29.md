@@ -1,5 +1,7 @@
 # 其余 24 模块「逐维度不达标原因」归因（2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse --show-toplevel` + `git log -1` 核对；**不是** `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，写作 HEAD `9e328d7f`（08:33）。只读分析：未构建、未跑 bench、未改代码/测试。
 > 输入：`docs/reports/t3/three-piece-audit-2026-11-29.md`（32×15 矩阵，口径 ✅=0／🟡=0.5／❌=1）。范围：32 − 最差 8（concurrency/io/error/reflect/tools/encoding/compress/hash）= **24 模块**。
 > 总量：**缺口 158.5 分 = 210 个未达标格（❌ 107 + 🟡 103）**。platform、rd_net 缺口 8 分与最差 8 同分，因前 8 按「短板性质」挑选而留在本范围（审计报告 `:87` 亦列为「次差」）。

@@ -1,5 +1,7 @@
 # MinGW 剩余 6 项：修复/定性报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（分支 `feat/isolated`，HEAD `8540962`；验证代码基于 `7c66537`，其后 `6694365..8540962` 只改 docs，未碰 src/tests）
 - 构建：`E:\CodexWorkspace\Go2Cpp-sync\build-mingw13b`（MinGW GCC 13.2 / Release / MinGW Makefiles），rsync 后 `cmake --build`
 - 运行环境：PATH 含 `D:\mingw64-13\mingw64\bin`，全部为 exe 直跑（非 ctest）

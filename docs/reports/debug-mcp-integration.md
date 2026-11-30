@@ -1,5 +1,7 @@
 # Go2Cpp Debug × MCP 联调报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 结论
 
 采用**方案 B（DebugServer 内置 HTTP）**：MCP 侧复用 `go2cpp::http::Get`，Debug 侧复用既有

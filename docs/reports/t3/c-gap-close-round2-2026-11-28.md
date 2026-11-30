@@ -1,5 +1,7 @@
 # C 阶段二次采集（D10 第二轮：distributed 吞吐 / storage best-of-N）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，采集时 HEAD `7a2c5bf`（结束前他 agent 提交 `2152a64`，仅 bento；两 bench 模块源码未变；工作区仅他人 `tests/bento/bench_weaknet.cpp` 改动，未触碰）。
 > 环境：WSL2 6.6.87.2，12 核，`taskset -c 2`；本轮与另一 agent 并行，loadavg 记录 2.22–3.35（D10 首轮为 0.88）。
 > 构建：独立 `.build-cc2`（`-DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON`，111 步 0 error）。

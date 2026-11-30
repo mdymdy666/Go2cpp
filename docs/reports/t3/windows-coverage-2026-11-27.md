@@ -1,5 +1,7 @@
 # Windows 库目标覆盖报告（批次 2a，2026-11-27）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 1. 结论
 
 - **口径**：`docs/longrun/99-handoff-full.md:32` 的 **67 个库目标** = `cmake/` 下 `add_library(go2cpp_*)` 去重 **69** 个，减去 `tools/` 自有库 2 个（`go2cpp_persistence`、`go2cpp_replay`）。本次用脚本扫描复核，名单一致。

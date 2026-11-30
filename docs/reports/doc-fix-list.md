@@ -1,5 +1,7 @@
 # 文档修正临时清单（E-3 必须改 13 条）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 任务给定 HEAD：`e947cb0`。开工时真树已被 L80 推进到 `d81ff30`（`docs(longrun): L80 …`，仅 `docs/longrun/10-progress.md`），代码未变。
 - 真树：WSL `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`）。只改文档，未 commit。
 - 验收命令：`cd /UserData/CodexWorkSpace/Go2cpp && git diff --stat`（8 个文件，全部 `*.md`）。

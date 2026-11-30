@@ -1,5 +1,7 @@
 # io 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `d26f29c`；范围 `src/network/io.cpp`（3713 行）、`src/network/io_backend.cpp`（299 行）、`include/go2cpp/network/io.hpp`；兼容头 `include/go2cpp/io.hpp`（4 行）与 `io_backend.hpp`（23 行）只做转发。
 - 前置事实：`docs/reports/t3/module/io.md` **不存在**（ls 报 No such file）；io 公共 API 实际由 `network/io.hpp` 提供，报告归属与 network 重叠。
 

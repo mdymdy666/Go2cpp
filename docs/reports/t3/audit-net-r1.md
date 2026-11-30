@@ -1,5 +1,7 @@
 # net 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `d26f29c`；范围 `src/net`（fec_controller 194、reorder_histogram 260）、`include/go2cpp/net`（simulated_network 877 等）。
 - 报告 `module/net.md` 已列 N1-N7；本轮独立复核其中可快速验证的两项。
 

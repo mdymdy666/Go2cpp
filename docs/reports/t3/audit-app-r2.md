@@ -1,5 +1,7 @@
 # app 审计 R2（标准对照 8 节 + 安全 6 项）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 对照 `docs/reports/t3/module/app.md`（681 行，HEAD 记录 `489e7e4`/`f86d337`）与 `docs/reports/t3/ACCEPTANCE-TEMPLATE.md`。
 - 判定：✅ 有证据 / ⚠ 证据过期或缺 / ❌ 不符。
 

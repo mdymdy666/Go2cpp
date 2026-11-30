@@ -1,5 +1,7 @@
 # json D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`9b78edb`。范围：`src/json/**`（8 cpp + 2 core，2,364 行）+ `include/go2cpp/json/**`（18 头，6,661 行）。
 > 方法：读 `src/json/parser.cpp` 数字段、`document.hpp` GrowPools、`config.hpp` 默认值、`parser.hpp` 深度守卫；cppcheck 命中 4 类告警（逐条判定）；运行 20 个 json 测试二进制。
 > **2026-11-28 补记**：D1/D2 恢复模式已实测判定，见文末「判定」节；判定后 J-1 关闭（P2 → 0）。

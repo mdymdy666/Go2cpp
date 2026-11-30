@@ -1,5 +1,7 @@
 # Windows 侧统一跑批（MinGW + MSVC）验证（2026-11-25）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **真树** `/UserData/CodexWorkSpace/Go2cpp`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`；HEAD `06dfd5c8`（`git log -1`，含 C1 `f446047` / C2 `a1fdbfe` / B2 `b6937a2`）。
 - **同步**：rsync 真树 → `E:\CodexWorkspace\Go2Cpp-sync`（28 文件/11 新增；排除 `.git`、`build*`、`.build*`、log/temp），沿用既有 `build-mingw13b`（MinGW Makefiles）与 `build-msvc`（VS 2022）缓存。
 - **MinGW 构建**：`cmake --build build-mingw13b -j4 -- -k` → rc=2、81s；**6 个 tunnel 目标链接失败**（tunnel-server/tunnel-client/go2cpp_tunnel_test/go2cpp_tunnel_api_test/go2cpp_mux_session_test/bench_tunnel），根因 `undefined reference to __imp_Cert*/AcquireCredentialsHandleA/InitializeSecurityContextA`：C1 仅用 `#pragma comment(lib, "secur32.lib"/"crypt32.lib")`（`src/tunnel/tls_schannel.hpp:55-56`，只对 MSVC 生效），`cmake/Go2CppTunnel.cmake` 未给 MinGW 加 `-lsecur32 -lcrypt32`（其 :66 注释仍写「不调用 SSPI」）。其余 200+ 目标重建成功（`go2cpp_tests.exe` @18:22）。

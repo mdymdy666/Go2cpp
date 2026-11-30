@@ -1,5 +1,7 @@
 # tunnel Windows 协程支持方案（三方案对比 + Windows Fiber API 试点）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`；`git log -1` 复核 **cd22027**（20:53，另一 agent 的 docs 提交；≥ 基线 a2819bd）。
 - **只写**本文件 + 新增 `include/go2cpp/tunnel/win_fiber_runtime.hpp`（untracked）；**真树既有 src/include 零改动**。试点补丁只打在 Windows 副本树 `E:\CodexWorkspace\Go2Cpp-winfiber-src`（20:55 从真树工作树 rsync，当时 `server.hpp` 已含他人未提交改动）。**未 commit**。
 - 试点构建：`.build-winfiber`（MSVC 2022 19.44 x64、TLS=OFF、tests=OFF）→ `tunnel-server.exe`/`tunnel-client.exe`，**0 error**。

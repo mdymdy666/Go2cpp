@@ -1,5 +1,7 @@
 # D 阶段批次 1 独立盲复核汇总（2026-11-27）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 E: 旧副本），`feat/isolated` @ `2e1c4b8`。
 > 复核者：blind-auditor（新 agent，未参与批 1）。方法：只读批 1 的结论摘要（`audit-<module>-r1.md` 的清单/结论），随后自行读码重找 P0/P1/P2；5 份细报告为 `docs/reports/t3/audit-blind-<module>.md`。
 > 限制：只读审查，未跑测试；tunnel 工作区有另一 agent 未提交的修复，不在本基线内；Windows 分支无实机证据。

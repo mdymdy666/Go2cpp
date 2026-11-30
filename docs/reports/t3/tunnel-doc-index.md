@@ -1,5 +1,7 @@
 # tunnel 文档索引与一致性检查（t3 · 2026-11-22）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`；`git log -1` = **621f116**（≥6573734；检查期间另一 agent 从 6573734 提交了 T-04）。只读 src/include/tests，只改 `docs/**`，未 commit。
 > 另见 [module/tunnel.md](module/tunnel.md)（大任务 3 三阶段审查，`5086302`，历史；不在 `tunnel-*` 通配内，未计入 12 份）。
 

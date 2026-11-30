@@ -1,5 +1,7 @@
 # 第三名独立 reviewer：D-1 严格性补足（5 模块 P1 确认/反驳）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `a956796`（真树 `/UserData/CodexWorkSpace/Go2cpp`，**非** E: 旧副本）。复核期间 HEAD 前进到 `64e3e6a`（仅 `docs/reports/t3` 新增，`src`/`include` 无 diff），代码证据不变。只读审查，未跑测试。
 > 方法：不采信前两位结论，逐条回源码复核 `mux.hpp/mux.cpp/protocol.cpp/net.cpp`、`kv.cpp/kv.hpp`、`http2/connection.cpp`、`fast_channel.hpp`、`futex.hpp/atomic_file.cpp/net_types.hpp`。
 > **工作区有在途修复**：`mux.hpp/protocol.hpp/mux.cpp/test_mux_session.cpp`（+274/−15，含 `CloseCode/ShutdownWrite/close_code/peer_write_closed`）。本报告只对 HEAD 负责，不评价、不预支该 diff。

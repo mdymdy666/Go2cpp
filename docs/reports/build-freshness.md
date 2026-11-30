@@ -1,5 +1,7 @@
 # 构建一致性门禁（build freshness）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 2026-11-04 两次事故（13 个假 SEGFAULT、Parser 假复现）的根因都不是代码缺陷，而是
 **exe 与 .so 不同批**：只重建了部分库，或复用了旧构建目录，测试可执行文件仍链接旧
 接口。本门禁把「记得先重建」变成机器校验。仅新增/修改 `scripts/`、`app/douyin/build.sh`。

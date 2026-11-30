@@ -1,5 +1,7 @@
 # bufio 审计 R2（标准对照 8 节 + 安全 6 项）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 对照 `docs/reports/t3/module/bufio.md`（197 行，HEAD 记录未写）与验收模板。判定：✅/⚠/❌。
 
 ## 8 节逐项

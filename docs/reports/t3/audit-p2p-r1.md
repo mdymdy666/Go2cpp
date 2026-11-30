@@ -1,5 +1,7 @@
 # p2p D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `2e1c4b8`（2026-11-27）。范围：`src/p2p/**`（16 文件 11,064 行）+ `include/go2cpp/p2p/**`（14 头）。
 > 方法：读 `p2p_channel` 生命周期/换绑、`ice_pair` 调度、`turn_rfc` 记账与 nonce、`relay_protocol` 解析；用 `grep` 复核历史 P1 修复是否真在 HEAD；**未跑测试**（只读预算，引用历史数字）。
 > 限制：本 agent delegation depth=0，无法派生不同审查者；三份报告为同一 agent 的三种独立方法，需父 agent 另派复核。

@@ -1,5 +1,7 @@
 # tunnel 文档/证据矛盾修正（t3 · 2026-11-22）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`；
 > 开工/收尾 `git log -1` = `ff54470c20fedc0af565996fd56dff347d47a438`（≥ff54470）。
 > **只读 src/include**：核实期间另一 agent 正在工作树实施 P0 修复（`protocol.hpp`/`server.hpp`/`client.hpp`/

@@ -1,5 +1,7 @@
 # 缓存三件套汇编级取证（cache：LRU / 2Q / TinyLFU）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 日期：2026-11-04（Asia/Shanghai）
 - 工作树：WSL `/UserData/CodexWorkSpace/Go2cpp`（真树；E: 副本未读取）
 - 性质：**只读取证**，未改代码、未跑基准、未 commit

@@ -1,5 +1,7 @@
 # media 编解码 3 轮独立审查（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 审查对象：`src/media/video_codec.cpp`（libavcodec 后端）、`codec_delta.cpp`、`pixel.cpp`、`ffmpeg_codec.cpp`；
   测试 `tests/media/test_video_codec.cpp`（4,737 checks）。HEAD `479ef16` + 本日 tests 增强。
 - 环境：`.build-media-hi`（Release/Ninja，ffmpeg 6.1.1，`GO2CPP_WITH_FFMPEG=1`，4 后端全部可用）。

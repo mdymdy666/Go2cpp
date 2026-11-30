@@ -1,5 +1,7 @@
 # 第三方依赖三态审计（t3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 快照：`feat/isolated` @ `85be6b6`（含基线 `048612d`，`git merge-base --is-ancestor 048612d HEAD` 退出码 0）；只读审计，未改 cmake/src/include/tests。
 - 方法：读 `cmake/**` 与根 `CMakeLists.txt` 的 `find_package`/`target_link_libraries`，再对 `src/`、`include/`、`tests/` 全量 grep `#include` 与符号（`boost::`/`fmt::`/`sqlite3_`/`curl_`/`SSL_`/`simdjson`）。
 - 调研材料：`important_docs/compiler_diff/MinGW_With_MSVC/01-*.md` 是系统库/上游源码的编译器差异分析（`01-fmt.md:3`、`01-boost-config.md:3`、`01-sqlite.md:3`、`01-libcurl.md:3`、`01-openssl.md:3` 均注明“只读分析”），不构成项目依赖证据。

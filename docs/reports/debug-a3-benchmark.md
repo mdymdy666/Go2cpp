@@ -1,5 +1,7 @@
 # debug 模块 A3 性能基准报告（EventRing Record / DumpText / DumpJson / DebugServer 启停）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **日期**：2026-11-12
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（WSL2；**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - **HEAD**：`5629652`（报告撰写时）；debug 模块最后提交 `9792f09`（2026-11-12 14:05，`src/debug`/`include/go2cpp/debug` 工作区干净）；主构建发生于 `5f88524`

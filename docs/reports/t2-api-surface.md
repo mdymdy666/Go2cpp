@@ -1,5 +1,7 @@
 # T2.1 public API 面扫描（2026-11-17，大任务 3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 方法：解析 `include/go2cpp/**/*.hpp`（排除 `detail/`、`internal/`）的函数/方法声明名 →
 > 5,404 个候选；用**词频表**（O(n)）统计 `src/**/*.cpp` 与 `tests/**/*.cpp` 的引用次数 →
 > 找出「production 零引用、tests 有引用」的 **628 个 tests-only 候选**。

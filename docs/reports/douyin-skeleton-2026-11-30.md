@@ -1,5 +1,7 @@
 # 抖音（短视频平台）骨架 + 种子数据 · 交付报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 日期：2026-11-30
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（分支 `feat/isolated`，基线 HEAD `a371760`）
 - 需求依据：`docs/plans/douyin-requirements-2026-11-30.md`（10 业务方面 + S1–S11 + 数据契约）

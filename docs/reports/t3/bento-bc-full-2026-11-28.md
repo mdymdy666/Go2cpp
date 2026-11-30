@@ -1,5 +1,7 @@
 # bento 全模块 B/C 补做（2026-11-28，HEAD `479ef16`，分支 `feat/isolated`）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 背景：矩阵 bento 行虽为 ✅✅✅✅，但 B/C 此前只覆盖 BWE/通用帧（`test_bwe_frame_bc.cpp`，
 > 106,214 checks）。本次把 4 类推进到 link/protocol、http、ws、omni、peer_hub 五个核心，
 > 并补 socks5、session_control；keystore/capability/transport/session_table 未重做（理由见 §5）。

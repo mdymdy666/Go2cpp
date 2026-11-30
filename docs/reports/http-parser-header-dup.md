@@ -1,5 +1,7 @@
 # HTTP Parser 增量 feed 重复头：bug 记录与回归测试
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 日期：2026-11-04 ｜ 修复提交：`9f7ab5c` ｜ 回归用例：`tests/network/test_network.cpp`（症状 → 根因链 → wire 证据 → 修复 → 影响面 → 回归测试 → 教训）
 
 ## 1. 症状

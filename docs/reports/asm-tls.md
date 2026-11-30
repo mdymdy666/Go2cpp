@@ -2,6 +2,8 @@
 
 # TLS 汇编级证据 + vs OpenSSL
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 日期：2026-11-02
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL 树，非 `E:` 树）
 - 独立构建：`/tmp/build-tls`（Release，GCC 13.3.0，OpenSSL 3.0.13，CMake 3.28.3）

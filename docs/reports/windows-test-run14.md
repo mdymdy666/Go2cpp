@@ -1,5 +1,7 @@
 # Windows 本机运行级验证（第十四轮：O_BINARY + temp_dir 迁移后）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 共 118 个测试 exe，**PASS 117 / FAIL 1**
 
 | exe | 结果 | rc | 耗时 | 失败摘要 |

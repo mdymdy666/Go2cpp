@@ -1,5 +1,7 @@
 # reflect 审计 R1（缺陷猎手，浅审）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `d26f29c`；范围 `src/reflect`（codec 361、compress 152、json 805、type 146）、`include/go2cpp/reflect`（13 hpp，约 4.3k 行）。
 - **本轮为浅审**：只做风险模式 grep，未逐文件读实现。
 

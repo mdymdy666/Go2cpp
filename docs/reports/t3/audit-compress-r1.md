@@ -1,5 +1,7 @@
 # compress 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `9b78edb`；范围 `src/compress/**`（7 文件，含 `deflate_reader.hpp` 1237 行、`deflate_writer.hpp` 935 行）+ `include/go2cpp/compress/**`。
 
 ## 历史缺陷复核

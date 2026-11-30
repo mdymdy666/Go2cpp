@@ -1,5 +1,7 @@
 # Windows 主机侧构建与测试验证（MinGW，2026-11-27）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 1. 环境
 - 源码真树：WSL `/UserData/CodexWorkSpace/Go2cpp`，HEAD `8889c9b`，工作树仅未跟踪 `scripts/run_tunnel_pair.py`。
 - Windows 快照：`E:\CodexWorkspace\Go2Cpp`。同步命令 `rsync -a --delete --exclude=.git --exclude=.build-* --exclude=.dsh_tmp`（先 `-n --itemize-changes` dry-run）：共 55 项删除，全部为 E: 侧历史垃圾文件/旧布局残留（含 `""`、`;`、`*.obj`、`READ-ME-FIRST.md` 等），**不含 `.build-*`**（7 个旧构建目录均保留）；`CMakeLists.txt` 两侧 sha256 一致 `4057d572…`。

@@ -1,5 +1,7 @@
 # p2p D 阶段：三文件交叉独立审查（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `479ef16`。
 > 方法：每轮**换文件 + 换检查项**（协议鉴权 / 并发生命周期 / 解析安全），不复用上一轮
 > 视角；只读 `src/p2p/**`，未改生产代码。分级 P0–P3。

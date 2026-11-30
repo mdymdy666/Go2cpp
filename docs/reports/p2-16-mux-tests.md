@@ -1,5 +1,7 @@
 # P2-16：tunnel MuxSession 端到端测试（2026-11-15）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 背景：`api-coverage.md` 显示 tunnel 覆盖率 **47.55%**（143 API / 68 引用），
 > 全库唯一 < 50%；缺口集中在 `MuxSession`、配置访问器、`Hello/HelloAck`。
 > 基线 HEAD `a8e8017`；新增测试提交 `9231e6b`。

@@ -1,5 +1,7 @@
 # T3 数据与工具组审计报告（module-audit-data）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **真树** `/UserData/CodexWorkSpace/Go2cpp`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本）｜**分支** `feat/isolated`｜**HEAD** `d39f6600c52e01d06b6adca4b49333e5f1be9807`（`git log -1`，2026-11-26 13:49:02，revert distributed fencing；容器基线 `2089811` 之后无改动）
 > **范围** `include/go2cpp/container/`、`src/{storage,json,encoding,hash,compress,math,tools,metrics,debug}/`、`tests/{container,storage,json,bench}/`
 > **方法** 只读代码/文档审查 + 单目标 `ninja -j4` + 直接运行既有测试/bench 二进制（`.build-p204`、`.build-kinline`、`.build-kinline-asan`）+ ASan 探针。**未 commit、未跑全量 ctest**。

@@ -1,5 +1,7 @@
 # 基础设施覆盖审计报告（reflect / error / config / logging）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 审计对象：WSL 真树 `/UserData/CodexWorkSpace/Go2cpp`（分支 `feat/isolated`）。
 > 审计日期：2026-11-04。规范依据：`docs/modules/infra-usage.md`。
 > 所有数字来自 `grep -rnE` 实测，命令见第 8 节，未做估算。

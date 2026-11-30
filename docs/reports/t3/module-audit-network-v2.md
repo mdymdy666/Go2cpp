@@ -1,5 +1,7 @@
 # T3 网络与传输模块组审计 v2（module-audit-network-v2）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **真树** `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）｜分支 `feat/isolated`｜HEAD `5270313`（`git log -1`，2026-11-26）｜工作树开工时仅未跟踪 `scripts/run_tunnel_pair.py`。
 > **范围** `src/{network,tunnel,rpc,p2p,relay}/`、`include/go2cpp/{network,tunnel,rpc,p2p,relay}/`、`tests/{network,tunnel,rpc,p2p,relay}/`、`docs/modules/{network,tunnel,rpc,p2p-nat-traversal,relay}.md`；`src/distributed/` 只读、不出结论。
 > **方法** 独立构建 `.build-netv2`（Release/Ninja/TLS=ON，配置 8.3 s，最小目标 143 步 0 error）+ 单目标运行（未跑全量 ctest）+ `file:line` 逐条复核。**未 commit**；本轮仅改 1 行文档（见 §7）。

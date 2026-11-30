@@ -1,5 +1,7 @@
 # app 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `9b78edb`；范围 `src/app/**`（12 cpp，约 9.5k 行）+ `include/go2cpp/app/**`（14 hpp）。
 - 方法：线程生命周期、回调重入、队列背压、流表槽位；只读 + 只跑现有测试。
 

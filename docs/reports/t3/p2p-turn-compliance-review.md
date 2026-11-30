@@ -1,5 +1,7 @@
 # p2p TURN 协议合规审查（RFC 5766 / 8656 / 5389）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - **分支 / HEAD**：`feat/isolated` / `5985bbb`（含 `d971e97`）
 - **审查对象**：`src/p2p/turn_rfc.cpp`（RFC 5766 TURN 服务端/客户端，122 KB）、`src/p2p/turn_server.cpp`（legacy `RelayServer`，27 KB）、`src/p2p/stun_message.cpp`（M-I 编解码）

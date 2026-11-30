@@ -1,5 +1,7 @@
 # bento S3 帧编解码 2.688× 决策文档：保留强制 CRC32（2026-11-15）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 问题来源：A3 bento S3「帧编解码 vs protobuf」encode **2.688×** / decode **2.543×**，
 > 未达 1.1× 门禁；根因初判为强制 CRC32（`ComputeFrameChecksum`）。
 > 决策者：接管 agent；基线 HEAD `6df5f04`。数据来源：`a3-bento-bench.md` §4.3/§6

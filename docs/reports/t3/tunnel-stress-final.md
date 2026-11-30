@@ -1,5 +1,7 @@
 # tunnel 最终压测：最新 HEAD + TLS（t3 · 2026-11-22）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **快照**：HEAD `d2773a1`（feat/isolated；`git log -1` 复核，`0ad8c14` 为祖先），含 TLS
 > `0ad8c14`、安全 P0 `ee7117b`、P0-2 `64c1cd5`、T-08 `d2773a1`。压测开工 HEAD 为 `5aff4d3`，
 > 期间主树前进到 d2773a1，**全量数据在 d2773a1 干净 worktree 重跑**；压测后 HEAD 到 `4530831`

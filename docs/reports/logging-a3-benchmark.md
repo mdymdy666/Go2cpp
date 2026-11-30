@@ -1,5 +1,7 @@
 # logging 模块 A3 基准报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **仓库**：`/UserData/CodexWorkSpace/Go2cpp`（WSL 真树）
 - **HEAD**：`3ef28f8`（基准二进制构建于 `5f88524`；`git diff --stat 5f88524..3ef28f8 -- src/logging include/go2cpp/logging` 为空，即 logging 实现未变；`src/logging/log.cpp` md5 = `27b51d16f6da5d103b2f410a14a7dbe7`）
 - **时间**：2026-11-12 15:36–15:56（Asia/Shanghai）

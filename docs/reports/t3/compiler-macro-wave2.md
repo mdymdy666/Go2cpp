@@ -1,5 +1,7 @@
 # compiler.hpp 宏层第二波迁移（network / rpc / storage / debug+p2p+error）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（分支 `feat/isolated`，基线 HEAD `b06acb3`，2026-11-20）
 - 范围：`src/network/**`、`include/go2cpp/network/**`、`src/rpc/**`、`include/go2cpp/rpc/**`、
   `src/storage/**`、`include/go2cpp/storage/**`、`src/debug/**`、`src/p2p/**`、`src/error/**`

@@ -1,5 +1,7 @@
 # 基座全量回归报告（2026-11-04）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
 > 触发：11-04 单日改动 10+ 处基座（Parser header 快路径/P2、Socket BlockingRegion/SendAll、

@@ -1,5 +1,7 @@
 # bento 模块 A3 性能基准报告（ReliableChannel / PeerHub / LinkServer）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **日期**：2026-11-12
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（WSL2），HEAD `5f88524`
 - **构建**：独立目录 `.build-a3-bento`，`-DCMAKE_BUILD_TYPE=Release -DGO2CPP_WITH_BENTO=ON`（`-O3 -DNDEBUG`）

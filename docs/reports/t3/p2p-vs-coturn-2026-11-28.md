@@ -1,5 +1,7 @@
 # p2p C 阶段：TurnServer vs coturn 五维对照（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `479ef16`。
 > 被测：本机 `src/p2p/turn_server.cpp`（RFC 5766 `TurnServer`）vs 公网 coturn **4.6.1**
 > `8.148.80.173:30000`（realm `go2cpp.test`，只读使用）。驱动：`tests/p2p/bench_turn_vs_coturn.cpp`。

@@ -1,5 +1,7 @@
 # net 审计 R3（对抗性验证）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 挑战 N4 的严重性
 
 - 报告定 P2（滞后保护退化）。复核实现：`target <= min_redundancy` 时确实每采样自增 `down_confirm_`，但降档还要求 `target < redundancy_`；只有 `redundancy_` 已在下限时 target==min 才同时满足，此时本就无可降。

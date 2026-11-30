@@ -1,5 +1,7 @@
 # P2-09 debug 模块状态（2026-11-15）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 来源：L56（2026-11-13）debug 第 2 次 A4 审查转 backlog 的 8 条 P2/P3；
 > 本轮处理其中最有价值的两条（Windows rename / EventRing 竞态）。
 

@@ -1,5 +1,7 @@
 # P2-05 rpc：Wait 超时误报修复（2026-11-15）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 来源：L34 rpc A4 第 1 轮转 backlog 的 5 条 P2（Wait 竞态 / 错误文本覆写 /
 > 重复 call_id / trace 未升版本 / args 映射）。错误文本覆写已由 `4895cbf` 修复；
 > 本轮处理「Wait 超时竞态」。

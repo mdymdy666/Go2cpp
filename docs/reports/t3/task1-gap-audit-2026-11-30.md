@@ -1,5 +1,7 @@
 # 大任务 1 未达标项审计（2026-11-30）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse` 核对，不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，开工 HEAD `4534ed0`；写作期间并行提交 `e4ab1c1`（container 交错槽否决）、`ae3126c`（本文件 112 行版被并行提交）、`be6ef87`（本报告终稿）。
 > 性质：**只读**；未构建、未跑测试/bench、未改代码/测试/矩阵。开工 `git status --short`：`M include/go2cpp/container/flat_map.hpp`（他人）+ 2 个未跟踪文件，未触碰。
 > 方法：只转引现有报告数字并保留其时点；口径冲突一律显式标注，不把「有测试/有 CV/有对照」当作「15 项全过」。

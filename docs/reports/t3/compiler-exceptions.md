@@ -1,5 +1,7 @@
 # compiler.hpp 例外清单（大任务 4 · P2 收尾）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（分支 `feat/isolated`，HEAD `1b8cc08`）
 - 范围：`include/go2cpp/**`、`src/**`；`compiler.hpp` 已收口身份/方言/能力宏（`GO2CPP_CC_*` / `GO2CPP_INTRIN_HEADER` / `GO2CPP_CPU_SUPPORTS` / `GO2CPP_HAS_POLL`）。
 - 口径：以下 6 处为**有意保留**的裸属性（`grep '__attribute__((target' / '__declspec(noinline)'` 的剩余项）；原因均为「头文件不能承载函数级/后端级编译选项」。

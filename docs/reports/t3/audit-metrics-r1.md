@@ -1,5 +1,7 @@
 # metrics 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `d26f29c`；范围 `src/metrics/metrics.cpp`（1252）、`prometheus.cpp`（899）、`endpoint.cpp`（95）、`include/go2cpp/metrics/*.hpp`。
 - 历史 C19 三修（`f00b281`）本轮逐点复核，见 R3。
 

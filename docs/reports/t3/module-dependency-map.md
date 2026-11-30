@@ -1,5 +1,7 @@
 # 模块依赖地图（自动提取，2026-11-24）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 数据来源：`cmake/*.cmake` 的 `add_library(go2cpp_*)` 与 `target_link_libraries(go2cpp_* ...)`。
 > 用途：**模块化复用打包**的前提——先看清「谁依赖谁」，才能把「模块 + 依赖闭包」打成独立单元。
 

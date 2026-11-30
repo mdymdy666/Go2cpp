@@ -1,5 +1,7 @@
 # P2-04 独立审查报告（p2p 8 条旧 + 3 条新）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 审查者：接管 agent（2026-11-15）；分支 `feat/isolated`。
 > 被测基线：`4fb922c`（审查起点）→ 修复后 HEAD `fe7b91e`。
 > 独立 build：`.build-p204`（Ninja / Release / WSL，`GO2CPP_WITH_MEDIA=OFF`）。

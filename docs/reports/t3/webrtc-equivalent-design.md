@@ -1,5 +1,7 @@
 # WebRTC 等价实现 · 最小端到端 Demo 设计
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 大任务 2 / P0。真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `8c109f3`（T2-1）。
 > 产物：`examples/webrtc_min/`（demo）、`tests/webrtc_e2e/`（测试）。目标「先跑通，再逐步替换」。
 

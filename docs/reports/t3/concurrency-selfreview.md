@@ -1,5 +1,7 @@
 # concurrency 阶段 6 自查（`c1338ad` / `e39b48b` / `c889aef` / `f8cc7f3`）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（非旧副本）；分支 `feat/isolated`；HEAD `f8cc7f3`
 > 加本轮工作区改动（未 commit）。只读复核四个 commit，**不做性能测量**（loadavg 2.39，
 > 另一 agent 在测 io CV，避免抢核）。证据均给 `file:line`；行号以本轮工作区为准。

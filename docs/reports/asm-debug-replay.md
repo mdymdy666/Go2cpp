@@ -2,6 +2,8 @@
 
 # debug 事件环 / replay 指令级取证与对标
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 日期：2026-11-02 13:00–13:15（Asia/Shanghai）
 > 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL，分支 `feat/isolated`，HEAD `5be9a9c`）
 > 独立构建：`/tmp/build-debug/off`（全 OFF）与 `/tmp/build-debug/on`

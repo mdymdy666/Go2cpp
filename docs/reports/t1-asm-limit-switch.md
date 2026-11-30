@@ -1,5 +1,7 @@
 # T1.3 性能热点（2）：Fiber vs 线程切换（2026-11-17）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 目标：与 2026-10-21 的历史基线（`docs/switch-benchmark.md`：fiber ~500 ns、线程 ~28.6 µs、57×）
 > 对照，确认近期改动后切换成本是否退化/改善。
 > 基准：`tests/bench/fiber_vs_thread_switch.cpp`（CMake target `go2cpp_bench_fiber_thread_switch`，

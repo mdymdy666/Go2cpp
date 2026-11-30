@@ -1,5 +1,7 @@
 # 分布式 P1：MetadataStore + Coordinator 快照持久化
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 日期：2026-11-04 · 分支 `feat/isolated`（HEAD `0b21ffc`，P0 `99ed212` 之上）
 > 范围：`include/go2cpp/distributed/metadata_store.hpp`、`src/distributed/{metadata_store,coordinator_snapshot}.cpp`、
 > `src/distributed/snapshot_codec.hpp`、`coordinator.{hpp,cpp}` 增量、两个新测试。

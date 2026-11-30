@@ -2,6 +2,8 @@
 
 # 遗留性能收尾报告（Link 多队列 / PeerHub FEC）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 时间：2026-11-02
 - 工作树：WSL `/UserData/CodexWorkSpace/Go2cpp`，构建 `.build-bento-wsl`（Release, ninja）
 - 机器：AMD Ryzen 9 8945HX（12 核）、WSL2 ext4；测量期间 `loadavg ≈ 2.9`（有外部负载，绝对值仅作同轮相对比较）

@@ -1,5 +1,7 @@
 # hash D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`9b78edb`。范围：`src/hash/**`（6 cpp，1,678 行）+ `include/go2cpp/hash/**`（8 头，1,986 行）。
 > 方法：读 md5/sha1/sha256 的 `Write`/`Finish`/`Sum`、`adler32` 全量、`crc32` 尾部；cppcheck 0 命中；运行既有 `go2cpp_hash_test`。
 

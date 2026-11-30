@@ -1,5 +1,7 @@
 # T3 网络与传输模块组审计（module-audit-network）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **真树** `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）｜**分支** `feat/isolated`｜**HEAD** `d39f6600c52e01d06b6adca4b49333e5f1be9807`（`git log -1`，2026-11-26，revert distributed fencing）
 > **范围** `src/{network,tunnel,rpc,p2p,relay,distributed}/`、`include/go2cpp/{network,tunnel,rpc,p2p,relay,distributed}/`、`tests/{network,tunnel,rpc,p2p,relay}/`。注：任务清单里的 `src/relay_pipe/` 在真树**不存在**，等价实现为 `src/relay/relay_pipe.cpp` + `splice_pipe.cpp`（`cmake/Go2CppRelayPipe.cmake:20`）。`src/distributed/` 只读盘点，不出结论（用户已决定回滚分布式新代码）。
 > **方法** 只读审查（grep/read）+ 独立构建 `.build-t3-netaudit`（Release/Ninja/TLS=ON，55 步 0 error）+ 单目标运行既有测试/bench（`taskset -c 2`）。**未 commit、未改 src/include/cmake、未跑全量 ctest**（tunnel 全量 550 万 checks 太重）。

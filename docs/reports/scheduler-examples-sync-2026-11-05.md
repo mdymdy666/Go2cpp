@@ -1,5 +1,7 @@
 # Scheduler 示例同步（2026-11-05）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 1. 扫描基线
 - 模式：`Scheduler <name>(` / `Scheduler <name>{` / `new Scheduler`，范围 `user/`。
 - 命中 **44 行**，其中 2 行是 `DebugScheduler proxy(...)` 误报 → **42 处真实构造**。

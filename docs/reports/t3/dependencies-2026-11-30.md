@@ -1,5 +1,7 @@
 # 依赖审计：近零依赖验证（t3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 快照：`feat/isolated` @ `55aa26e`（"refactor(container): collapse UnifiedMap to Boost FCA single backend"，2026-11-29 19:41）。方法：只读审计 `cmake/**`/`include/**`/`src/**`；`readelf -d` 逐 `.so` 溯源 NEEDED；`.build-minimal`（core-only + 可选全 OFF）实测对比 `.build-p204`。
 - 前序 `docs/reports/t3/dependency-audit.md` @ `85be6b6` 的「Boost 零引用」结论**已过时**：`55aa26e` 把 UnifiedMap 收敛为 Boost FCA 单后端。
 

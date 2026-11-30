@@ -1,5 +1,7 @@
 # tunnel D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `b622627`。范围：`src/tunnel/**`（7 文件 9,880 行）+ `include/go2cpp/tunnel/**`（6 文件 4,979 行），共 14,859 行。
 > 方法：重点读 mux 流状态机/CLOSE 语义、协议帧、server Stop/raw splice、client 重连；对历史 §8.5「P1 不修」逐条复核当前代码。
 > 审查者：batch5-audit（r1）。

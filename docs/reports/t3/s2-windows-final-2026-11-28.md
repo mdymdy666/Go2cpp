@@ -1,5 +1,7 @@
 # S2 Windows 最终判定（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：S2 首轮 `s2-windows-2026-11-28.md`（263 passed / 7 failed / 1 skipped）；本轮为 C52–C56 六项修复后的复跑。
 > 数据来源：`E:\CodexWorkspace\Go2Cpp\.build-win-verify\Testing\Temporary\LastTest.log`（2026-11-28 02:45，8,567 行）。
 

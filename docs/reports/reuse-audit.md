@@ -1,5 +1,7 @@
 # Go2Cpp 功能重复 / 复用 只读审查报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
 - 审查对象：`/UserData/CodexWorkSpace/Go2cpp`（WSL 树，HEAD `2238633`，工作树已有未提交改动）

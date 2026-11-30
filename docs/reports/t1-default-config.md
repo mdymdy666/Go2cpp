@@ -1,5 +1,7 @@
 # T1.1 默认配置矩阵（2026-11-17，大任务 3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 方法：提取 `CMakeLists.txt` 与 `cmake/*.cmake` 的全部 `option(GO2CPP_*)`（含跨行默认值），
 > 按「核心默认 ON / 可选模块默认 OFF / 调试与工具默认 OFF」分组；运行时 `Options` 结构体默认值
 > 作为下一轮补充（本轮先完成 CMake 面）。

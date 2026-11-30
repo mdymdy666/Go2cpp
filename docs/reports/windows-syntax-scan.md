@@ -1,5 +1,7 @@
 # Windows 交叉编译扫描（`-fsyntax-only`）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：HEAD `e2e42f9`，工具链 MinGW-w64 13-posix（`scripts/windows/install_mingw_cross.py`）。
 > 目的：量化「`#if defined(_WIN32)` 分支从未被编译」的真实差距。只做语法检查，不做链接。
 > **注意**：`-fsyntax-only -w` 关掉了警告；失败项里含「依赖 Windows 版第三方库（OpenSSL/picoquic）」的情形，

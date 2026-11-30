@@ -1,5 +1,7 @@
 # 大任务 4 最终收尾报告（2026-11-23）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD 见 `git log -1`。
 > 本报告为大任务 4（MinGW × MSVC 对齐）阶段 3 的**最终口径**，覆盖此前所有历史快照。
 

@@ -1,5 +1,7 @@
 # Windows 本机运行级验证（第十八轮 B：P2-04 修复后重跑，2026-11-15）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 被测代码：真树 `fe7b91e`（含 `75dd351` StunServer 响应源修复 + `fe7b91e` P2-04
 > 剩余两条）；robocopy 增量同步后全量重跑；构建 MSVC Release，
 > `GO2CPP_WITH_BENTO=OFF` / `GO2CPP_WITH_TLS=OFF`（与十七轮一致）。

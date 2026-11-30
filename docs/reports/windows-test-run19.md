@@ -1,5 +1,7 @@
 # Windows 本机运行级验证（第十九轮：P2 全部闭环后全量，2026-11-16）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 被测代码：真树 HEAD 含 P2-04…P2-17 的全部修复；robocopy 增量同步 + MSVC Release
 > 全量构建（rc=0 / errors=0），123 个测试 exe。
 > **结果：PASS 120 / FAIL 3**，其中：

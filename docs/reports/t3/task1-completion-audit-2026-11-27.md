@@ -1,5 +1,7 @@
 # 大任务 1 完成度审查（阶段 A–D + 终局）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）｜分支 `feat/isolated`｜HEAD `09b5ecc`｜审查日期 2026-11-27。
 > 性质：**只读审查**，未改源码/测试/其它文档，未提交。Windows 证据时点为 `8889c9b`（`windows-host-verify`），与当前 HEAD 相差 2 个仅 docs 提交。
 > 判据：`docs/longrun/00-master-plan.md` §0。判定只有三档：完成 / 部分 / 未做；“有报告”不等于“已达成”，无数字写“无证据”。

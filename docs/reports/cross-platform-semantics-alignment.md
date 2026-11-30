@@ -1,5 +1,7 @@
 # Windows / Linux 语义对齐（权威文档）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **目的**：把「跨平台语义完全一致」从口号变成**可执行的对照表 + 验收方法**。
 > **规范依据**：`docs/correctness-standards.md` §六「跨平台语义等价（最高标准，强制）」。
 > **输入**：`docs/plans/cross-platform-plan.md` §1.3（51 处需适配）、

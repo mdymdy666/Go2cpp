@@ -1,5 +1,7 @@
 # 低负载稳定测试：bufio / Parser / tunnel mux（2026-11-05）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **背景**：2026-11-05 前三轮抽查把 bufio、Parser、tunnel mux 判为「测量不可靠」，理由是共享机器有负载
 > （同轮波动 2 倍）。本次在 **load average(1min) < 1.0 且目标核 idle > 90%** 的门槛下，用 `taskset -c 6`
 > 绑核重测，每模块 **5 轮**，给出中位、标准差与变异系数（CV = std/median）。

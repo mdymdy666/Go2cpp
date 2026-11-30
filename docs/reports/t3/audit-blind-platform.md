@@ -1,5 +1,7 @@
 # platform 独立盲复核（D-1 补强）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `2e1c4b8`。复核者：blind-auditor（新 agent，未参与批 1）。方法：先只读批 1 结论摘要，再自行读 `src/platform/**`（5 文件 1,100 行）与 `include/go2cpp/platform/**`，重点核对生命周期、错误域、长度收窄；未跑测试（只读审查）。
 
 ## 一、独立清单（P0/P1/P2）

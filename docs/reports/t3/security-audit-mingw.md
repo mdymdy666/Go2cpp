@@ -1,5 +1,7 @@
 # MinGW × MSVC 跨编译器安全审计（T3 子线 1）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 仓库：`/UserData/CodexWorkSpace/Go2cpp`（WSL 真树，非 `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`；基线 `b71c7d8`（2026-11-22 复核）。
 - 方法：**只读审计**（未改 `src/`、`include/`、`cmake/`、`tests/`）。MinGW 用交叉工具链 `x86_64-w64-mingw32-g++-posix (GCC) 13-posix` 在 `/tmp/sec-build` 独立配置并实测；MSVC 无实机（本会话无 `cl.exe`），MSVC 列均为**静态核查 cmake + 该编译器默认行为**，已标注。
 - 规模：`src/`+`include/` 共 720 个 TU/头；`memcpy|memmove` 458 处；`thread_local` 声明 51 处；`new (std::nothrow)` 39 处。

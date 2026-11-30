@@ -1,5 +1,7 @@
 # 模块问题台账：正确性 / 安全 / 性能（2026-11-18，18/31 模块已验收）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **状态核对（2026-11-27，HEAD 123c26f）**：逐条按代码/测试/cmake 复核；已修项标 ✅ 并给 file:line 证据；无法判定标 ⚠️ 待复现。
 > **复核统计（57 项，2026-11-28 收官）**：✅ 已闭环 56 / ❌ 仍存 0 / ⚠️ 待复现 1（C1–C48 + P1–P5 + B1–B5；C37 = p2p relay_stop 根因修复；C38 = rpc_websocket wss 偶发（已修）；C39 = storage 坏 WAL batch 整库不可打开（已修，`a7dea83`）；C40 = tunnel mux P1×2（half-close + CLOSE code）已修，2026-11-27 新增；C41 = debug 事件暂存槽 owner 裸指针跨实例 UAF 已修（ASan 红→绿），2026-11-27 新增；C42 = HTTP/2 WINDOW_UPDATE/SETTINGS 窗口 2^31-1 上限校验已修，2026-11-27 新增；C45 = frame `std::length_error` 逃逸 + 长度硬上限已修，2026-11-27 新增；C46 = platform MinGW `poll` select 回退（FD_SETSIZE=64 静默丢 fd）已修；C47 = p2p `SOCKET`→`int` 截断已修，2026-11-27 新增；C48 = bento Windows 测试条件编译缺陷（udp_batch `-Werror=unused-function`）已修，2026-11-28 新增；C49 = bento weaknet bulk 子项 Windows 平台能力位未对齐（`UdpBatchSocket` ENOTSUP 计失败）已修，2026-11-28 新增；D1–D4 设计性开销维持已记录，不计入三态）。
 > **「仍存」的完成口径**：①可修缺陷 → 修（红→绿）；②架构债（C12/C14/C15/C16/C17）→ 评估报告 + 决策（暂不修/最小切口）；③设计性/环境归因（C10/P3/P4/P5）→ 文档化闭环；④bench 缺口（B1/B4/B5）→ 补目标或实测；⑤app 随大任务 5。✅ 已闭环含「已修」「已记录（设计性/归因）」。

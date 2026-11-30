@@ -1,5 +1,7 @@
 # rpc D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `2e1c4b8`。范围：`src/rpc/**`（6 文件 3,750 行）+ `include/go2cpp/rpc/**`（8 头）。
 > 方法：读 `client.cpp` 析构/超时/取消路径、`server.cpp` 响应与生命周期、`protocol.cpp` 编解码边界；用 `grep` 复核 §8.6 声称的 4 条修复是否真在 HEAD；未跑测试。
 > 限制：delegation depth=0，三视角由同一 agent 分方法执行。

@@ -1,5 +1,7 @@
 # config 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `9b78edb`；范围 `src/config/**`（5 cpp，约 4.3k 行）+ `include/go2cpp/config/**`（7 hpp，约 4.1k 行）。
 - 重点：热更新并发、watch 回调异常、解析边界、线程生命周期。
 

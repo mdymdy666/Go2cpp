@@ -1,5 +1,7 @@
 # rd::net v3 交付三件套审查（2026-11-03）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 对象：JinShan v3（REQ-006…009）交付物。
 > 环境：WSL2 / Ubuntu 24.04 / g++ 13.3.0 / `-std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror`。
 > 提交：`07eb241`（009）、`b88de85`+`dbd0f68`（006）、`ec088d3`（007）、`6820dd1`（008+SendBatch+命名空间统一）。

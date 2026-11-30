@@ -1,5 +1,7 @@
 # 三件套 15 项达标盘点（32 模块，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse` + `git log -1` 核对；**不是** `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，开工 HEAD `8738881f`（08:17）；写作时 HEAD 已推进至 `601e90b0`（08:32，他人提交），本盘点未触碰他人改动。
 > 性质：**只读**；未构建、未跑测试/bench、未改代码/测试/矩阵。开工 `git status --short` 有 3 个他人未提交改动（bento.md、ISSUES-LEDGER.md、t2-4dim-final）与 3 个未跟踪文件，未触碰。
 > 结论：**15 项全达标 = 0/32**；最差 8 个见 §4。现有 `30-module-matrix.md` 的 32/32 四维全 ✅ **不等于**三件套达标（§5 给反例）。

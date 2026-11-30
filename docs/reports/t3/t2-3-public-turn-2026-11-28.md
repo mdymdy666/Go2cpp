@@ -1,5 +1,7 @@
 # T2-3 公网 TURN 实测：客户端 400 互操作缺陷修复（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 基线：WSL 真树 `/UserData/CodexWorkSpace/Go2cpp`，`feat/isolated` @ `f1edeeb`（验证时；当前 HEAD `5ea2320` 为他人的 webrtc demo 提交，未触及 p2p/turn）；独立构建 `.build-turn`（Release，`GO2CPP_P2P_TESTS=ON`）。
 - 服务端：`8.148.80.173:7443`，coturn 4.6.1，realm=`go2cpp.test`，user=`go2cpp`/pass=`testpass2026`（`lt-cred-mech` + `fingerprint`）；**只读使用**，未改配置/装包。
 - 服务端自测（已有现场）：`turnutils_uclient -u go2cpp -w testpass2026 -p 7443 -y 127.0.0.1` → 20/20 消息、0 丢包。

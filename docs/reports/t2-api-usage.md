@@ -1,5 +1,7 @@
 # T2.2 public 接口用法演示（2026-11-17）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
 > 用户要求：「所有筛选后的 public 测试并且演示全部的使用方法，example 也要同步更新」。

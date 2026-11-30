@@ -1,5 +1,7 @@
 # config 汇编证据（九阶段 ⑤，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`/UserData/CodexWorkSpace/Go2cpp` @ `af35265`，分支 `feat/isolated`。
 > 构建：`.build-cfg9`，`CMAKE_BUILD_TYPE=Release`（g++ 13.3，-O2）。
 > 方法：`objdump -d --demangle`，**指令数 = 函数体内的机器指令行数**（不含 `.plt` 桩）。

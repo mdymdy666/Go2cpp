@@ -1,5 +1,7 @@
 # 大任务 2（WebRTC 专项）完成度审查
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 基线：WSL 真树 `/UserData/CodexWorkSpace/Go2cpp`，`feat/isolated` @ `09b5ecc`（2026-11-27）；**只读**，未改源码/测试/其它文档。
 - 判据：`docs/longrun/00-master-plan.md` §0（:45-50、:64）。方法：读文档/源码/报告/台账，**未重跑 ctest**，数字抄自出处。
 - 口径：文档有≠功能有；单轮 5 次采样≠滚动两遍；本机回环≠公网穿透。

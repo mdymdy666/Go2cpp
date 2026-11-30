@@ -1,5 +1,7 @@
 # 大任务 1 验收报告（四阶段 · 五维）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **验收对象**：真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - **任务指定 HEAD**：`245c6b5`；**取证时工作树 HEAD**：`bd0e9ce`
   （`git show --stat bd0e9ce` = 仅 `docs/longrun/10-progress.md` +24 行；`245c6b5` = 仅 media RTCP/SRTCP 新文件 + `cmake/Go2CppMedia.cmake`，**A1/A2/A3/A4 的代码未变**）

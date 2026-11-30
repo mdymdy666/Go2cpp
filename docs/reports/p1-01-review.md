@@ -1,5 +1,7 @@
 # P1-01 独立审查报告（判定：closed）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 审查 agent `74dce8b0`，2026-11-14 16:53。对象：commit `c74f5d9`（tunnel 握手 fatal 修复）。
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `6e4a47b`（tunnel 代码与 `c74f5d9` 一致）。
 

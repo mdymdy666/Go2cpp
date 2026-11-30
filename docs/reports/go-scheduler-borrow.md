@@ -1,5 +1,7 @@
 # Go runq 三函数借鉴：runqput / runqsteal / findRunnable
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **Go 版本**：`go1.27.1`（`/usr/local/go/VERSION` 首行；time 2026-08-28T16:20:06Z）
 - **源码**：`/usr/local/go/src/runtime/proc.go`
 - **方法**：只读 3 条路径 —— `runqput`(7529-7575)、`runqsteal`(7781-7795) 及其调用的 `runqgrab`(7713-7770)、`findRunnable`(3404 起) 的取任务顺序（3460 / 3484 / 3511 / 3899）；其余未读。

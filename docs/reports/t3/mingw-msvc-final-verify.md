@@ -1,5 +1,7 @@
 # 阶段 3 收尾：MSVC 回归验证 + MinGW 剩余失败定性
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 日期 2026-11-20；真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本)；分支 `feat/isolated`。
 > HEAD：MSVC 全量验证在 **8eaadc4**（16:51，`git log -1` 当时）；落盘时 HEAD 已推进到 **8d678a8**（17:21，并发 agent 修 rpc/kv 测试），§3 补了该提交的复验。
 > 构建：`E:\CodexWorkspace\Go2Cpp-sync\build-msvc`（8eaadc4，16:52 增量构建）；MinGW `build-mingw13b`（8d678a8，17:23 增量重建）。

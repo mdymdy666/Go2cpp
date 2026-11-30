@@ -1,5 +1,7 @@
 # Windows 本机运行级验证（第十九轮 B：大任务 3 收尾后全量，2026-11-17）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 被测代码：真树 HEAD 含大任务 3 全部改动（docs/examples/scripts；无 src 变更），
 > robocopy 增量同步 + MSVC Release 全量构建（rc=0 / errors=0），123 个测试 exe。
 > **结果：PASS 122 / FAIL 0 / SKIP 1**（`p2p_test_p2p_interprocess` rc=77 = Chromium

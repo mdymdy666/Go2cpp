@@ -1,5 +1,7 @@
 # tunnel 新特性回归测试（t3 · 2026-11-22）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，
 > 验证 HEAD **`d9c613c`**（≥219b3d4；构建快照含 4f0b6c6 metrics 端点、T-04 协程、T-03 Spawn、session-id、TLS）。
 > 构建 `.build-tuntest`（Ninja/Release/OpenSSL TLS ON）。新增用例在 `tests/tunnel/tunnel_features.inc`，

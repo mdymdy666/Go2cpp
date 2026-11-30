@@ -1,5 +1,7 @@
 # rd_net 平台差异：Linux/POSIX 与 Windows（MSVC/Winsock）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 状态：Windows 分支已实现（`src/rd_net/socket.cpp`、`src/rd_net/event_loop.cpp`
   的 `#if defined(_WIN32)` 段），**已于 2026-11-04 用真 MSVC 2022 编译并运行四个
   测试（406/44/44/64 全 0 失败）**；9 项测试期平台差异逐条登记在第 9 节。

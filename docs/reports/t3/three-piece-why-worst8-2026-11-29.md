@@ -1,5 +1,7 @@
 # 最差 8 模块 × 15 项：逐项「为什么不达标」归因
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse --show-toplevel` 核对），分支 `feat/isolated`，开工 HEAD `9e328d7f`（`docs(t3): audit finds zero of thirty-two…`）；开工 `git status --short` 有 4 个他人未提交改动，未触碰。**只读**：未构建、未跑测试/bench、未改代码/测试/矩阵，`src/concurrency/**`、`src/io/**` 仅读取。 输入：`docs/reports/t3/three-piece-audit-2026-11-29.md`（结论 0/32）+ skill `project-rules` §7 的 15 项定义。类型：A 完全没做｜B 证据不足｜C 做了不合格｜D 标准理解偏差｜E 工具/环境限制。缺口计分：`✅`=0、`🟡`=0.5、`❌`=1，沿审计表。
 > 硬口径：**不把「报告里写了」当证据**；证据必须落到 `tests/`、`src/`、`benchmarks/`、`cmake/` 或 asm 归档；只有运行输出才有的数字标「仅报告记录，无原始日志 → 未核」。
 

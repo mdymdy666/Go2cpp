@@ -1,5 +1,7 @@
 # p2p 模块 A3 性能基准报告（STUN / TURN / ICE / 打洞 · 对 Pion STUN）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **日期**：2026-11-14（取证 16:12–16:35，Asia/Shanghai）
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（WSL2 ext4；**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - **HEAD**：`b207fc5`（`docs(longrun): 97 彻底收尾计划`）。该提交只新增 `docs/longrun/97-final-plan.md`：

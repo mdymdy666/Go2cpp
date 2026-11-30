@@ -1,5 +1,7 @@
 # logging D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `2e1c4b8`。范围：`src/logging/log.cpp`（1,588 行）+ `include/go2cpp/logging/{log,rotate,redact}.hpp`。
 > 方法：读 `FileSink` 写/重开、`RotatingFileSink` 轮转、`RenameNoReplace`、`LoggerManager::Configure`；用 `grep` 复核原 P1×4（D-01..D-04）是否真修；未跑测试。
 

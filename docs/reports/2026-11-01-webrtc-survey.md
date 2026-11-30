@@ -1,5 +1,7 @@
 # WebRTC 技术栈 + Linux（WSL2）可行性调研
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 调研日期：2026-10-31 · 方式：**只读**（未改工作区任何文件，本报告写 `/tmp`）
 > 环境：WSL2 / Ubuntu 24.04 / 内核 6.6.87.2-microsoft-standard-WSL2 / 12 vCPU / 19 GiB
 > 工作树：`/UserData/CodexWorkSpace/Go2cpp`（= `/mnt/e/CodexWorkspace/Go2Cpp`），构建 `.build-bento-wsl`

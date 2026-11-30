@@ -1,5 +1,7 @@
 # Sanitizer 全量 + 静态分析（2026-11-04）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 任务：独立构建目录跑 ASan/UBSan + TSan + 静态分析，验证"基座大改"后的单测全绿是否真的没有 UB / 数据竞争 / 泄漏。
 > 真树：WSL `/UserData/CodexWorkSpace/Go2cpp`。隔离规范：只用 `.build-asan` / `.build-tsan`，**未触碰** `.build-bento-wsl`。
 > 时间盒：45 分钟（18:22–19:07）。

@@ -1,5 +1,7 @@
 # fiber TLS 方案 B 详细设计（T3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 日期：2026-11-23 ｜ 分支 `feat/isolated` ｜ HEAD `3ce9410`（`git log -1` 复核；父提交 `f37fd2ec` 即回滚 C 后的 HEAD，开工时复核为此值）｜ 工作树 43 项（42 项他人改动 + 本报告未跟踪文件），**未提交、未触碰他人改动**。
 - 方式：只读侦察 `src/concurrency/{fiber,scheduler,channel,parking_condition,sync}.cpp`、`include/go2cpp/concurrency/{fast_channel,channel}.hpp`、`scheduler/scheduler.hpp`、`fiber.hpp`、`context_backend_win32.cpp`；**未构建、未改源码**。输入：`fiber-tls-design.md`（三方案）、`fiber-tls-mingw-result.md`（C：cap0 3.12×→3.47×，净回归 +10.6%，exe 仍有 128 个 emutls 调用点）。
 - 目标：MinGW 热路径 **0 次 C++ TLS/emutls**（仅保留 Win32 后端 2 次 `TlsGetValue`/往返），cap0 3.11× → **≤1.5×**；公开 API 不变。

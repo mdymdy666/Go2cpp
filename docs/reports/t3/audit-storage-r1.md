@@ -1,5 +1,7 @@
 # storage D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `b622627`。范围：`src/storage/**`（18 文件 11,700 行）+ `include/go2cpp/storage/**`（7 文件），共 14,402 行。
 > 方法：重点读 KV 恢复路径、Watcher 生命周期、LevelDB 适配、LSM 打开/compaction；对历史 P1 逐条用 `git blame` 核对是否真的修过。
 > 审查者：batch5-audit（r1）。

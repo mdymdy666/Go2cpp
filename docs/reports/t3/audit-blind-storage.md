@@ -1,5 +1,7 @@
 # storage 独立盲复核（D-1 补强）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `2e1c4b8`（含 `a7dea83` 的 WAL 容错修复）。复核者：blind-auditor（新 agent，未参与批 1）。方法：只读批 1 结论后，自行读 `kv.cpp` 的 Open/Recover、`wal.cpp` 的 ReadRecord/CRC、`watch.cpp` 的生命周期；未跑测试。
 
 ## 一、独立清单（P0/P1/P2）

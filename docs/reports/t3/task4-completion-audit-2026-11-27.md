@@ -1,5 +1,7 @@
 # 大任务 4 完成度审查（2026-11-27）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 审查对象：`docs/longrun/101-task4-plan.md` §四 四条完成判据。
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `09b5ecc`；只读审查，未改任何源码/测试/其它文档。
 > 审查时间 2026-11-27 16:05；工作树仅 `?? scripts/run_tunnel_pair.py`（他人未跟踪文件）。

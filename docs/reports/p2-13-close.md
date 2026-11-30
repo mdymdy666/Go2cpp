@@ -1,5 +1,7 @@
 # P2-13 platform 六条 P2 关闭报告（2026-11-15）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 来源：L55（2026-11-13 01:10）platform 第 3 次 A4 审查「连续两轮无 P1 → 收敛」时
 > 转 backlog 的 6 条 P2。基线 HEAD `4fb922c`，修复后 `b44d0b4`。
 > 独立构建：Linux `.build-p204`（Ninja/Release）；Windows

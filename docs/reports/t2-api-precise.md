@@ -1,5 +1,7 @@
 # T2.1 精确 API 清单（2026-11-17）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 方法：状态机跟踪 `public:`/`private:`/`protected:` 区段，只提取 public 区段内的方法声明
 > （完整签名正则，排除成员变量/构造初始化/别名），再用词频表统计 `src/` 与 `tests/` 引用。
 > 运行：`python3 /tmp/t2_api_precise.py`（扫描器逻辑将入库为 `scripts/scan_public_api.py`，下一轮）。

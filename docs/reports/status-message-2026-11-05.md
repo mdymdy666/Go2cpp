@@ -1,5 +1,7 @@
 # 状态码细化 + StatusMessage（2026-11-05）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 范围 / 盘点
 
 只改 `include/go2cpp/concurrency/**`、`src/concurrency/**`、`tests/concurrency/**`；全仓

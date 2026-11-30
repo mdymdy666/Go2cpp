@@ -2,6 +2,8 @@
 
 # container / math / metrics / path 四模块汇编级审计与对标
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 时间：2026-11-02
 - 机器：AMD Ryzen 9 8945HX（12 核，L2 6 MiB，L3 32 MiB）、WSL2、ext4
 - 工具链：gcc 13.3.0、cmake 3.28 + ninja、`objdump -d -C --no-show-raw-insn`

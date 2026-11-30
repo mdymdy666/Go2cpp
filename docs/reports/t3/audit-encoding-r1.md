@@ -1,5 +1,7 @@
 # encoding D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `9b78edb`。范围：`src/encoding/**`（4 cpp，1,276 行）+ 7 头。
 > 方法：通读 `csv.cpp`、`base64.cpp` 解码段、`hex.cpp`；cppcheck 全模块 0 命中。
 

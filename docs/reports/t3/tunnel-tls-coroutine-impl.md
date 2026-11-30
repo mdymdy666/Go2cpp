@@ -1,5 +1,7 @@
 # TLS 协程端到端接线（t3 · 2026-11-22）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 分支 `feat/isolated`，验证 HEAD `6c205df`。落地 `tunnel-tls-coroutine.md` 的 P0 与方案 A 传输层；
 > `server.cpp`/`client.cpp` 归 25693110（清单 §4，主树当前仍是 TLS 线程模式）。复现：
 > `cmake -S . -B .build-tlscoro -DCMAKE_BUILD_TYPE=Release -DGO2CPP_WITH_TLS=ON` + 对应 `--build`。

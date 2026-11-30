@@ -1,5 +1,7 @@
 # frame 三件套补做（A41 / TOP3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 日期：2026-11-04 · 环境：WSL2 / 12 vCPU / GCC 13.3 `-O3 -DNDEBUG` / 单线程（`taskset -c 4`）
 范围：补 `Feed` 逐字节路径 + `Encode` 的 objdump 与 1 B 切分基准，**未改任何代码**。
 

@@ -1,5 +1,7 @@
 # os 三件套①（2026-11-29，HEAD `39612ab`）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp`（feat/isolated），**不是** `E:\CodexWorkspace\Go2Cpp`。
 - 环境：WSL2 Ubuntu，`/proc/loadavg` 0.27–0.58（5 轮期间），`.build-os9`（Release，gcc 13），未绑核（容器内无 `taskset` 独占核）。
 - 产物：`tests/os/bench_os_syscalls.cpp`（独立 main，手工编译）、`tests/os/probe_os_l5.cpp`（一次性探针，不入库）、

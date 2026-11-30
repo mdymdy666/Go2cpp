@@ -1,5 +1,7 @@
 # 阶段 3 · MinGW/MSVC 共同失败 16 个 exe 逐条归因
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`；
 > HEAD `c3f89704773be1fcd0040bf2d74871afaf11c091`（`git log -1`，2026-11-20 15:48）。只读分析，未改 src/include/cmake，未提交。
 > 材料：`docs/reports/mingw-test-run.md`（11-18 22:13，HEAD `0c48f29` 构建）、`.dsh_tmp/mingw_exe_run.txt` / `msvc_exe_run.txt`

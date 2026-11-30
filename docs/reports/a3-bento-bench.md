@@ -1,5 +1,7 @@
 # bento 模块 A3 性能基准报告（HTTP 小包 · WS echo · 帧编解码）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **日期**：2026-11-14（取证 16:17–16:21，Asia/Shanghai）
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（WSL2 ext4；**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - **HEAD**：`b207fc5`（任务基线为 `6427d4e`；期间父 agent 提交的 `b207fc5` 只新增

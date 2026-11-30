@@ -1,5 +1,7 @@
 # Windows 平台分支语义审计（唯一重做清单）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基准：`docs/plans/cross-platform-plan.md:109-204`（§1.3 的 48 类）+
 > `docs/reports/cross-platform-syscall-audit.md`（TOP10）。
 > 判定：**符合 / 违反 / 未实现**。日期 2026-11-09，审计时 HEAD `892950c`。

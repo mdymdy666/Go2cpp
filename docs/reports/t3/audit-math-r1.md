@@ -1,5 +1,7 @@
 # math D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`9b78edb`。范围：`src/math/{math.cpp,exp_log.cpp,rand.cpp}`（885 行）+ `include/go2cpp/math/{math,rand}.hpp`（1,050 行）。
 > 方法：读 `math.cpp` 全量、`rand.cpp` 的 Int31n/Intn 边界、`exp_log.cpp` Log 尾段；cppcheck 0 命中；运行 3 个既有二进制。
 

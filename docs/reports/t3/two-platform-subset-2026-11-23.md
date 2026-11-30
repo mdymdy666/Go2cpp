@@ -1,5 +1,7 @@
 # MinGW/MSVC 最新 HEAD 子集复跑（2026-11-23）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **基准**：真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `f8a5e92`（23:30，docs-only；源码与 `ff644d4` 一致，≥`e5875c6`）。
 - **同步**：`E:\CodexWorkspace\Go2Cpp-sync`；rsync `src/ include/ tests/ cmake/ scripts/` + `CMakeLists.txt`（--delete），23 个文件；工作树 36 项遗留改动（24 M + 12 ??）**未提交**、按原样带入（含 MSVC 兼容守卫补丁）。
 - **构建**（均 34 个 target，`--parallel 4`）：

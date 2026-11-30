@@ -1,5 +1,7 @@
 # examples 可编译性与可运行性验收（E-1）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **验收对象**：真树 `/UserData/CodexWorkSpace/Go2cpp` @ `417aac4`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本；旧副本连 git 仓库都不是）
 - **时间**：2026-11-13
 - **环境**：WSL2 Ubuntu 24.04、g++ 13.3.0、cmake 3.28.3、ninja 1.11.1、12 核

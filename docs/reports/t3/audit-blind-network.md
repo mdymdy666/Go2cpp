@@ -1,5 +1,7 @@
 # network 独立盲复核（D-1 补强）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `2e1c4b8`。复核者：blind-auditor（新 agent，未参与批 1）。方法：只读批 1 结论后，自行抽查 HTTP/1 报文解析、WebSocket 帧、HTTP/2 流控、HTTP/3 证书校验；未跑测试。
 
 ## 一、独立清单（P0/P1/P2）

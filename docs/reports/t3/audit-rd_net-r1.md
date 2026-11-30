@@ -1,5 +1,7 @@
 # rd_net 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `d26f29c`；范围 `src/rd_net`（event_loop 1493、protocol 440、socket 2227）、`include/go2cpp/rd_net`（4 hpp）。
 - 报告 `module/rd_net.md` 声称 **2×P1 未修**；本轮复核发现**两个 P1 均与当前代码矛盾**（很可能已修）。
 

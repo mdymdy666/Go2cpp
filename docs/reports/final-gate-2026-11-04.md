@@ -1,5 +1,7 @@
 # 最终全量验收（隔离 worktree，2026-11-04）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：WSL `/UserData/CodexWorkSpace/Go2cpp`（小写 pp），HEAD `d5cb0fa`。
 - 隔离：`git worktree add --detach /tmp/final-gate HEAD`；构建目录 `/tmp/final-gate/.build-gate`，**全量重建**
   （Release + `GO2CPP_WITH_SQLITE=ON`，`cmake --build -j4`，BUILD_EXIT=0）。未改代码、未 commit。

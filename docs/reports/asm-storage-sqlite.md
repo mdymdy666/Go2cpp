@@ -2,6 +2,8 @@
 
 # SQLite 封装汇编级取证与对标（go2cpp storage）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL 树，非 E: 树）
 - 构建目录：`/tmp/build-sqlite`（独立，未污染项目内构建目录）
 - 日期：2026-11-02

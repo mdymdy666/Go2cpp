@@ -1,5 +1,7 @@
 # platform 模块 A3 性能基准报告（2026-11-12）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（WSL2）
 - **构建时 HEAD**：`83b8fba`；基准运行期间仓库前进到 `7db7e50`（bento ACK 修复）。
   `git diff --stat 83b8fba 7db7e50 -- src/platform include/go2cpp/platform tests/platform` 为空，platform 代码未变。

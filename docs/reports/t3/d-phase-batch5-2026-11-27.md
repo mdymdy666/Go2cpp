@@ -1,5 +1,7 @@
 # D 阶段第 5 批（9 模块）审计汇总
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `d26f29c`，分支 `feat/isolated`；只读审查，未改代码/测试/CMake，未 commit。
 - 时间：2026-11-27 23:31–00:2x；共 27 份审计报告（9 模块 × 3 轮）+ 本汇总。
 

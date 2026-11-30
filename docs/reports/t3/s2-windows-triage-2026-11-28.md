@@ -1,5 +1,7 @@
 # S2 Windows 剩余失败定性（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `540b1e0`（feat/isolated）。
 > Windows 证据：`E:\CodexWorkspace\Go2Cpp\.build-win-verify\Testing\Temporary\LastTest.log`（同轮 271 测试，MinGW-w64 g++ 13.2 / Release）。
 > Linux 对照：WSL2 `.build-triage`（Release / Ninja / `-j12` / 12 核），下列数字均本轮实测。

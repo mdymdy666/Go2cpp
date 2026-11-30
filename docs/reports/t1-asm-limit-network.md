@@ -1,5 +1,7 @@
 # T1.3 性能热点（3）：HTTP/1.1 静态文件 + 解析器复跑（2026-11-17）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 目标：验证 `docs/reports/a3-network-bench.md`（2026-11-14，HEAD 22601a1）的「N1 静态文件
 > 1.114×（慢 11.4%，未达标）」在当前 HEAD（含 P2 全部修复）下是否变化。
 > 基准：`.build-a3/a3_network_bench`（`cmake -B .build-a3 -DCMAKE_BUILD_TYPE=Release

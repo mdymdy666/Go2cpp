@@ -1,5 +1,7 @@
 # Windows 本机运行级验证（第十八轮，修复前基线，2026-11-15）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 被测代码：真树 `4fb922c` 同步到 `E:\CodexWorkspace\Go2Cpp-sync`（sync 于 14:47，
 > 早于 `75dd351`/`fe7b91e`）；构建 `E:\CodexWorkspace\Go2Cpp-sync-build`，
 > MSVC Release，`GO2CPP_WITH_TLS=OFF`（与十七轮一致）。

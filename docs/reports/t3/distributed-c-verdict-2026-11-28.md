@@ -1,5 +1,7 @@
 # distributed C 阶段最终判定（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `8e34ed4`。数据源 `c-gap-close-round3-2026-11-28.md` §1（5 轮、`taskset -c 2`、loadavg 0.57–1.31）；门槛与 workload 未调。
 
 ## 判定

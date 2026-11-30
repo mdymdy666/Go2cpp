@@ -1,5 +1,7 @@
 # Channel / FastChannel 重命名 · 代码引用审计清单（只读排查）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 仓库：`/UserData/CodexWorkSpace/Go2cpp`（WSL 真树；**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 > 分支：`feat/isolated`；扫描基线 HEAD：`57a5ef1c1035d6d4d8118ca1016b9220feab9e2a`（`git log -1` 复核，满足 ≥ 57a5ef1）；复查时 HEAD 已前进到 `6196eb04cca1651b3537caaea285d9f8e190043f`（仅 +docs 提交，未触及 src/include/tests，代码结论不变）
 > 范围：`src/ include/ tests/ examples/ user/ mcp/ benchmarks/` 全部 `*.cpp/*.hpp/*.h/*.inc`（1593 个文件）

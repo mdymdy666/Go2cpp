@@ -1,5 +1,7 @@
 # S1 完成报告（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `7788cd9`；判定依据：`docs/longrun/30-module-matrix.md` 表格逐格实读（32 行 × 4 维），本轮只改状态格与汇总，证据文字未动。
 
 ## 1. S1 判定

@@ -1,5 +1,7 @@
 # bufio 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `9b78edb`；范围 `src/bufio/bufio.cpp`（211 行）+ `include/go2cpp/bufio/**`（9 hpp）。
 - 重点：short read/write、token 过长、缓冲边界、Unread 状态、粘性错误。
 

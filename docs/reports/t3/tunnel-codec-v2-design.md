@@ -1,5 +1,7 @@
 # tunnel 协议 v2：多态 Codec（AEAD）设计与迁移
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，HEAD `8889c9b`；本文只做设计，行号均在本 HEAD 上经 grep 核对
 - 问题来源：`docs/reports/t3/tunnel-security.md:19`（S-04，P0「HELLO 内明文 token」）、`:42`（P0 建议「协议 v2 删除 HELLO 明文 token」）
 

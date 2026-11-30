@@ -1,5 +1,7 @@
 # 调度器 557ns → 300ns 只读优化审查
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 审查对象：`/UserData/CodexWorkSpace/Go2cpp`（WSL），构建目录 `.build-bento-wsl`（Release）
 - 审查性质：**只读**。未修改工作树内任何实现/测试/文档文件；本报告与临时基准二进制只落在 `/tmp`、`/var/tmp`
 - 基准：`tests/concurrency/bench_scheduler_task_opt.cpp`（4P/4M、单生产者、空任务体、N 轮）

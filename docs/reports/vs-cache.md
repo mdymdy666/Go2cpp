@@ -1,5 +1,7 @@
 # 缓存 vs 工业库对比矩阵（Caffeine / Ristretto / groupcache）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL2 ext4）
 - 对标规范：`docs/engineering-standards.md` §一「实现后必须对比」、§四「缓存（Caffeine、Ristretto、groupcache）」
 - 日期：2026-11-01

@@ -1,5 +1,7 @@
 # T2 三模块四维缺口盘点（p2p / media / bento）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，HEAD `d971e97`。
 > 任务：按大任务 1 四维标准（`docs/longrun/00-master-plan.md:11-40`）核对 T2 新增能力，**只读**，不改代码/测试/矩阵。
 > 标准：A 跨平台（Win 真实工作或能力位+文档）· B 测试增强（①≥1e6 ②≥10 万随机 ③≥3 场景 ④混合+变异）· C 性能（5 轮中位 CV<5% + 工业对照）· D 正确性（≥3 轮独立审查、无 P1）。

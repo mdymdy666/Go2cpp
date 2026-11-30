@@ -1,5 +1,7 @@
 # LSM 功能层（Queue + Subscribe + Cache）交付报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 日期：2026-11-01　构建目录：`.build-bento-wsl`（Release，`-Wall -Wextra -Wpedantic -Werror`）
 底座：KV 引擎 aecc513（`include/go2cpp/storage/kv.hpp`）
 边界：**未改动** `kv.hpp` / `kv.cpp` / `wal.*` / `memtable.*` / `sstable.*` / `arena.*`；

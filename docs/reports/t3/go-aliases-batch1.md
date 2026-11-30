@@ -1,5 +1,7 @@
 # Go API A 类别名第一批（T3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 E 旧副本），分支 `feat/isolated`，验证 HEAD `f095185`（`git log -1`，≥cd22027）。产物：`include/go2cpp/go/aliases.hpp`、`tests/go_api/test_go_aliases.cpp`、`cmake/Go2CppGoApi.cmake`（注册 `go_api_aliases`）。
 
 ## 1. 结论

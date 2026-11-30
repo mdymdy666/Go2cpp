@@ -1,5 +1,7 @@
 # B 阶段前置盘点：31 模块 × 4 类测试缺口矩阵
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，HEAD `24028c0`。本盘点**只读**：未构建、未跑测试、未改代码。
 > 标准：`docs/longrun/00-master-plan.md:30-36` —— ①≥1e6 压测 ②≥10 万固定种子随机 ③≥3 真实场景 ④混合（并发+慢+断连+部分失败）+ 变异。
 > 判定：有数字 + `file:line` = ✅；有但规模/要素不足 = 🟡；无 = ❌。证据简写：`M/<m>.md` = `docs/reports/t3/module/<m>.md`；`TA:` = `docs/reports/acceptance/task1-acceptance.md`；`A2:` = `docs/reports/acceptance/a2-gaps.md`。

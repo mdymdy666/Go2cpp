@@ -1,5 +1,7 @@
 # 网络层汇编级审查（只读）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL）
 - 构建：`.build-bento-wsl`（Release `-O3`）
 - 审查对象：`libgo2cpp_network.so.0`、`libgo2cpp_bento.a`、`libgo2cpp_bento_http.a`、`libgo2cpp_hash.so.0`、`libgo2cpp_app.a`、`libgo2cpp_p2p.so`

@@ -1,5 +1,7 @@
 # tunnel Windows（MinGW + MSVC）构建与运行验证
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`；验证快照 `4f0b6c6`（20:30 rsync 的 Windows 构建树，含工作树未提交改动），落盘时 `git log -1` = `a2819bd`（20:33 另一 agent 的测试提交，≥ `4eb7af2`）。只读 `src/include/tests`，只写本文件，**未 commit**。
 
 ## 构建（0 error）

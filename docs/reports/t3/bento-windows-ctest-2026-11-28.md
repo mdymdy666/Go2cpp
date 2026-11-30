@@ -1,5 +1,7 @@
 # bento Windows ctest 实测（A 阶段 D9，2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `428d262`；构建目录 `E:\CodexWorkspace\Go2Cpp\.build-win-bento`（E: 快照）。
 > 工具链：MinGW-w64 g++ 13.2（`D:/mingw64-13`）、CMake 4.1.0 + Ninja、Release、`GO2CPP_WITH_BENTO=ON`。
 

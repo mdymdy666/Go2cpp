@@ -1,5 +1,7 @@
 # FiberRuntime 迁移（架构债方案 A）：`tunnel::detail::FiberRuntime` → `concurrency::CoroutineRuntime`
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 分支 `feat/isolated`；HEAD `cd22027`（开工时 `4f0b6c6` 含 metrics 端点；迁移与首轮验证基于 `85be6b6`，期间其他 agent 推进 3 个提交，工作区另有他人未提交的 cmake/net.cpp 改动）
 - 独立构建 `.build-fiber-mv`（Ninja / Release / TLS=ON / TESTS=ON），未 commit
 

@@ -1,5 +1,7 @@
 # T3 v2 数据组工业级巡检报告（module-audit-data-v2）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **真树** `/UserData/CodexWorkSpace/Go2cpp`（WSL2，非 `E:\CodexWorkspace\Go2Cpp` 旧副本）｜**分支** `feat/isolated`｜**HEAD** `5270313`（`git log -1`，2026-11-26）｜**工作树** 仅未跟踪 `scripts/run_tunnel_pair.py`，与任务书一致。
 > **基线**：`module-audit-data.md`（HEAD `d39f660`，P1 erase 崩溃 + P2 move-only/Migrate/裁剪/文档）。本轮复核 `ff1cf42`/`cce914a`/`4cfdf2e`/`d450429` 之后的现状。
 > **构建/方法**：独立 `.build-datav2`（Ninja/Release，`GO2CPP_BUILD_TESTS=ON`，2026-11-26 配置 8.2s）；只构建所需目标；**未 commit、未跑全量 ctest**；时间预算内未重跑 ASan/UBSan 与 5 进程性能矩阵（均明确标注）。

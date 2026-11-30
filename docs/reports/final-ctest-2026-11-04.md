@@ -1,5 +1,7 @@
 # 全量 ctest 最终验收（2026-11-04）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（WSL），HEAD `547c621`，工作区有未提交改动
 - 构建目录：`.build-bento-wsl`，构建快照时间 **18:06:54**
 - 命令：`ctest --test-dir .build-bento-wsl --output-on-failure`（默认串行）

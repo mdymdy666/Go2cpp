@@ -1,5 +1,7 @@
 # p2p 独立上下文复核（第 4 轮 · D 维，2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`；HEAD `42acff5`（≥ `479ef16`）。
 - 方法：**全新上下文 reviewer**（非同一 agent 换文件/视角），只读 `src/p2p/**`，逐项 file:line 复核；与
   `p2p-turn-compliance-review.md`、`p2p-review-independent-2026-11-28.md` 交叉（差异见 §5）。

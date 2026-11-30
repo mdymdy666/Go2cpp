@@ -1,5 +1,7 @@
 # 大任务 1 终局报告（2026-11-27/28，强制达标轮）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 标准：`docs/longrun/00-master-plan.md` §0；口径：`task1-forced-completion-plan.md` D1–D10。
 > 矩阵：`docs/longrun/30-module-matrix.md`（32 个模块行：31 篇报告 + io）。
 

@@ -2,6 +2,8 @@
 
 # os 模块（file/proc/shm/mq）汇编级审计与优化报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 时间：2026-11-02
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL2 树；**不是** `E:` 树）
 - 构建：`/tmp/build-os`（独立目录，Ninja，Release，`-O2 -Wall -Wextra -Wpedantic`，**0 warning**）

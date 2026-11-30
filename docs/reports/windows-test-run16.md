@@ -3,6 +3,8 @@
 
 # Windows 本机运行级验证（第十六轮：G14 补测 + G7+G13 接线 + Doxygen 第3层后）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 共 121 个测试 exe，**PASS 120 / FAIL 1**
 
 | exe | 结果 | rc | 耗时 | 失败摘要 |

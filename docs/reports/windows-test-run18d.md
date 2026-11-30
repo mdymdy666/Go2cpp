@@ -1,5 +1,7 @@
 # Windows 第十八轮 D：platform fastfail 修复验证（2026-11-15）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 被测代码：真树 `b44d0b4`（ftruncate 负 fd 守卫、SetCloExec 契约收窄、用例改用
 > 有效 fd）。构建：robocopy 同步后 `cmake --build` **rc=0**（18d 脚本首次返回 1
 > 但无 `error C`/`error LNK` 行，单独重跑确认 rc=0，仅 LNK4044 警告，判定 MSBuild

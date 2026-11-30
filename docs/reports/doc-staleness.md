@@ -1,5 +1,7 @@
 # 文档清洁度验收报告（E-3 · doc-staleness）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 任务给定 HEAD：`d81f48a`。**扫描时真树 HEAD 为 `2f0e99d`**（`d81f48a` 之后仅 2 个 docs-only 提交：`3424851`、`2f0e99d`，未触及 `src/`/`include/`）。
 > 真树：WSL `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）。
 > 扫描时间：2026-11-13 16:35–16:55（Asia/Shanghai）。**只读**，未改任何文档、未 commit；唯一新增文件为本报告。

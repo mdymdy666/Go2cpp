@@ -2,6 +2,8 @@
 
 # 复用 P0 落地报告：安全随机统一 + 大端读写抽取
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL 树；HEAD `ee2c77a`，工作树已有并行任务的未提交改动）
 - 独立构建目录：`/tmp/build-reuse`（未触碰 `build-review` / `build-channel-audit`）
 - 日期：2026-11-02

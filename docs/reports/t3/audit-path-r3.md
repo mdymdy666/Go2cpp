@@ -1,5 +1,7 @@
 # path 审计 R3（对抗性验证）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 挑战 D1「已修/未修」
 
 - 若报告写于修复前：当前 HEAD 已修，报告未标注修复 commit，属**报告时效缺陷**；`git log -S "vol_len = 1" -- src/path/filepath.cpp` 未跑（时间预算），修复来源**待查**。

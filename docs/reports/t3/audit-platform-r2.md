@@ -1,5 +1,7 @@
 # platform D 阶段审查 r2（标准对照）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线 `b622627`；对照 `docs/reports/t3/module/platform.md`（191 行，含 §9 B1 补测）与 `ACCEPTANCE-TEMPLATE.md` 8 节 + 安全 6 项。
 > 判定口径：**有证据**=报告给出 file:line/命令数字且与当前代码一致；**缺证据**=只有结论或无可复跑命令；**不符**=报告结论与 HEAD 代码矛盾。
 

@@ -1,5 +1,7 @@
 # io 收尾：CFS 相位锁修复 + CV 重测 + libuv 2 库 × 5 维（2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，HEAD `cd55273`
 - **环境**：WSL2 Ubuntu 24.04 / 12 vCPU（`nproc`=12，`Cpus_allowed_list: 0-11`）；默认 16 socketpair / 1 worker / 200 ms / 延迟 100 样本
 - **对照库**：**libuv 1.48.0**（`pkg-config --modversion libuv`）

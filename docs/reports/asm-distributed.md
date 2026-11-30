@@ -2,6 +2,8 @@
 
 # Go2Cpp 分布式三件套：汇编级证据 + vs etcd/Consul
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 模块：`include/go2cpp/distributed/**` + `src/distributed/**`（commit `26d64fd`）
 > 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL 树）
 > 构建：独立目录 `/tmp/build-dist`（Ninja + Release `-O3 -DNDEBUG` + `-fno-plt`）

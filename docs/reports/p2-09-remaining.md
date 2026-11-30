@@ -1,5 +1,7 @@
 # P2-09 剩余条目：debug 模块只读复审（2026-11-16）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 方法：只读审查 `src/debug/` + `include/go2cpp/debug/` 全部源码，逐行核对台账
 > 记录；探针 `/tmp/follow_probe.cpp` 验证 CLI 行为。已修 2 条不列入（Windows
 > rename `0fa2b77`、EventRing shared ownership `59348f3`/`9ae5531`）。

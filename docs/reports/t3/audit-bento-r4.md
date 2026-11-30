@@ -1,4 +1,6 @@
 # bento D 阶段审查 r4（37 TU 收口）
+
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
 > 基线：`feat/isolated` @ `f16e4dd`。范围 `src/bento/**` 44 cpp；r1/r2/r3 已深读 6 cpp（http_server/ws_server/protocol/relay/peer_hub/session_table）+ `error/bridge.hpp` + app 索引。本表覆盖其余 **38 个 cpp**（任务口径 37，差 1 为 r1「app/* 索引」计数差，全部列入不漏）。
 > 方法：全文件 grep 危险原语（memcpy/reinterpret_cast/resize/atoi/stoi/substr/`data()+偏移`/`<=` 循环）+ 逐文件抽读 1–2 个安全关键函数（解析、认证、分片、锁与回调派发）。**非字面逐行**：link/channel/crypto/omni_server 仅抽读关键路径，P1=0 不外推到未读分支。
 

@@ -1,5 +1,7 @@
 # 网络 / 应用层 / 缓存 / P2P「还能再优化」审查（只读，2026-11-01）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 审查方式：**只读代码**，不修改任何实现/测试/文档文件。工作树 WSL `/UserData/CodexWorkSpace/Go2cpp`，
 > 构建目录 `.build-bento-wsl`（Release）。本机**没有 `perf`**，定量结论来自：
 > ① 可直接运行的既有基准（`bench_net_batch`、`go2cpp_bufio_batch_bench`、`go2cpp_cache_bench`、`p2p_bench`）；

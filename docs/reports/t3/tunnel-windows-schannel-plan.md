@@ -1,5 +1,7 @@
 # tunnel Windows TLS 后端（Schannel）实现计划
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，HEAD `e1d67e1`。
 - 现状：`src/tunnel/net.cpp` 的 Windows 分支只有「能力探测 + fail-closed」（`kWindowsTlsUnavailable`），Linux/POSIX 用 OpenSSL 透明层。
 - 目标：Windows 用 Schannel 实现**同一透明层**（Dial/Accept 后自动加密，mux/relay 零改动）；Linux 分支不动。

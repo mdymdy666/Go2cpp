@@ -1,5 +1,7 @@
 # A2 证据核对：media / app / io / debug / logging
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 核对人：A2 证据核对 agent（只读任务）
 > 核对时间：2026-11-13 16:30–16:55（Asia/Shanghai）
 > 被核对树：`/UserData/CodexWorkSpace/Go2cpp`（WSL，真树；**不是** `E:\CodexWorkspace\Go2Cpp`）

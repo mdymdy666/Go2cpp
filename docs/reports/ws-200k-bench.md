@@ -1,5 +1,7 @@
 # WebSocket 长连接压测报告（Go2Cpp vs Go）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 日期：2026-11-04
 - 仓库：`/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `fb8e2fa`
 - 关联决策：`docs/reports/strategy-decision.md` 选「C++ 实时长连接网关」为首选方向，判据是

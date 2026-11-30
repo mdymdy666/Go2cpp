@@ -1,5 +1,7 @@
 # TLS 协程化方案调研（t3 · 2026-11-22）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 快照 `d9c613c2`（调研基线；当前 HEAD `048612d`，tunnel 源码未再变）；只读调研，主树零变更；试点补丁已还原。
 > 证据：源码 `file:line`（HEAD 行号）+ `tunnel-stress-v2.md` + 独立 `.build-tls-coro` 试点。
 

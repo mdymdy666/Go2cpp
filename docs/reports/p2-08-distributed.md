@@ -1,5 +1,7 @@
 # P2-08 distributed：6 条状态与 ⑤ 修复（2026-11-15）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 来源：L65/L66 distributed A4 审查转 backlog 的 6 条 P2。本轮处理 ⑤
 > 「同 instance 两进程时先 Stop 者删对方租约」。
 

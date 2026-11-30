@@ -1,5 +1,7 @@
 # IOManager ET 快路径只读调查报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 调查对象：`/UserData/CodexWorkSpace/Go2cpp`（WSL 真树，`git rev-parse --short HEAD` = `0f6fd2e`）
 - 调查方式：纯静态阅读 + 历史提交比对；**未改任何代码、未 commit、未压测**
 - 时间盒：单轮 ≤35 分钟，三击规则

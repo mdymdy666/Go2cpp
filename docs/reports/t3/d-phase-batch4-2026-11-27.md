@@ -1,5 +1,7 @@
 # D 阶段批次 4 汇总（encoding / error / frame / hash / json / math）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 日期：2026-11-27。真树 `/UserData/CodexWorkSpace/Go2cpp`（非 E: 旧副本），`feat/isolated` @ `9b78edb`。
 > 产物：18 份审查报告（`audit-<module>-r{1,2,3}.md`，各 ≤40 行）+ 本汇总。代码/测试**零改动**，未提交。
 > 方法：r1 缺陷猎手（逐文件抽样 + cppcheck 全模块）→ r2 标准对照（`docs/reports/t3/module/<m>.md` 8 节 + 安全 6 项）→ r3 对抗性（造反例、复核「已修」）。

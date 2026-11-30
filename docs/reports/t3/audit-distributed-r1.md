@@ -1,5 +1,7 @@
 # distributed 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `9b78edb`；范围 `src/distributed/**`（10 cpp，约 5.3k 行）+ `include/go2cpp/distributed/**`（11 hpp，约 2.9k 行）。
 - 重点：选举任期/回滚、锁租约续约、回调异常、WAL 持久化、并发索引。
 

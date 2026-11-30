@@ -1,5 +1,7 @@
 # tunnel 压测 v2：协程模型 + TLS 回退（t3 · 2026-11-22）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **快照**：HEAD `621f116`（feat/isolated，`git log -1` 复核）；数据在干净 worktree `/tmp/wt-stress2`（621f116）+ 独立 `.build-stress2`（Release+Ninja，`-DGO2CPP_WITH_TLS=ON`，OpenSSL 3.0.13）测得；压测后主树到 `4f0b6c6`（metrics/status 端点 + 示例，未参与测量）。
 > **环境**：WSL2 12 核/11.7 GB、本机回环、两端 token、`/shop/`；target 为内置 HTTP/1.1 服务（GET/HEAD 200、GET 304、404）。
 > **基线**：`tunnel-stress-final.md`（d2773a1 旧线程模型）、`tunnel-stress.md`（64c1cd5 更早）。

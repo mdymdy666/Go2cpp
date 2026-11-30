@@ -1,5 +1,7 @@
 # Tunnel soak 重跑（2026-11-04 19:26–19:32，覆盖 HEAD 850e813）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 为什么重跑
 旧 soak（330 GB / 21,119 轮 / 709.5→736.5 MiB/s）的二进制构建于 18:24–18:36，不含 `fe54cc5`（TSan P1）、
 `8ebeb53`（Stop 取消）、`248ad7d`（告警清零）、`850e813`（RelayLocal 取消）对 `src/tunnel/{client,server}.cpp` 的改动，结论不覆盖 HEAD。

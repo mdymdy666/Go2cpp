@@ -1,5 +1,7 @@
 # os 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `d26f29c`；范围 `src/os`（24,780 行，含 monitor 子目录）、`include/go2cpp/os`（5 hpp）。本轮只精读 `src/os/shm.cpp:20-120`（Windows 桩），覆盖 <3%。
 - 已知：shm 桩契约是已知项，本轮核对契约一致性。
 

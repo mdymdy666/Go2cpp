@@ -1,5 +1,7 @@
 # 大任务 4 · 阶段 3 收尾报告（定稿）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **真树**：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`。
 > **HEAD（2026-11-23 最终）**：`bb53c04`（`git log -1` 复核；11-23 三平台复测基于 `21b7951`，其后仅本报告/04 文档提交）。
 > 历史数据快照 `33b2fea`（11-22 16:19）保留为对照；本文 11-23 段为最新口径。

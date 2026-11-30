@@ -1,5 +1,7 @@
 # tunnel 独立盲复核（D-1 补强）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `2e1c4b8`（HEAD 的 mux 未含 half-close）。复核者：blind-auditor（新 agent，未参与批 1）。方法：只读批 1 结论后，自行读 `mux.hpp`/`mux.cpp` 的流状态机与 CLOSE、`protocol.cpp` 的帧解码、`net.cpp` 的 EOF 适配；未跑测试。**注意**：工作区有另一 agent 未提交的 tunnel 修复（`mux.hpp`/`protocol.hpp`/`mux.cpp`/`test_mux_session.cpp`），本报告只对 HEAD 负责，不评价该 diff。
 
 ## 一、独立清单（P0/P1/P2）

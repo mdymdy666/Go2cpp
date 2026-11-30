@@ -1,5 +1,7 @@
 # tunnel 修复前后对比（t3 · 2026-11-22）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **真树** `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`；
 > `git log -1` = **0ad8c14**（2026-11-22 19:22，≥ d7d1725；写作期间 HEAD 从 d7d1725 前进两次）。只读核对 src/include，只写本文件，未 commit。
 > **证据边界**：A/B/C 压测绑定 `64c1cd5` + 工作树快照 `8afe70`（构建 19:11:46，结果 JSON 19:15）；HEAD 在 19:20/19:22 追加

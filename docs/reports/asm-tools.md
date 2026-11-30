@@ -2,6 +2,8 @@
 
 # Go2cpp 工具类模块 × 工业库对标（Base64 / gzip / reflect JSON）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 日期：2026-11-02
 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL），构建 `.build-bento-wsl`（Release，`-O3 -DNDEBUG`，gcc 13.3）
 测量：单线程 `taskset -c 2`，1 MiB 日志文本 / 16 MiB 随机字节，三轮取代表值。

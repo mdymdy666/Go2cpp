@@ -1,5 +1,7 @@
 # user/ 文档性能数字同步（2026-11-05）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 目标：把 `user/` 下文档里过时或无法溯源的性能数字，对齐到 `docs/reports/` 的最新实测，并建立防漂移机制。
 > 范围：`user/deep/*.md`、`user/modules/*/README.md`、`user/README.md`（`user/docs/` 只处理与今日报告**直接冲突**的两处）。
 > 铁律遵守：只改 `user/` 文档 + 新建本报告与同步清单，**不改代码、不 commit**。

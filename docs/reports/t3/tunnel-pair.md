@@ -1,5 +1,7 @@
 # tunnel 配对启动器与三平台复跑（t3 · 2026-11-22）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`。
 > 编写时 `git log -1` = `43fd0ce`（08:30，并发 agent 的 debug 测试告警修复）；本报告验证的二进制构建于
 > `c178e32` + 本目录 3 处未提交修复（`src/logging/log.cpp`、`tests/math/test_math.cpp`、

@@ -4,6 +4,8 @@
 
 # Windows 本机运行级验证（第十五轮：G7+G9/G13/G14/G15 + io A2 + bento 修复后）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 共 121 个测试 exe，**PASS 119 / FAIL 2**
 
 | exe | 结果 | rc | 耗时 | 失败摘要 |

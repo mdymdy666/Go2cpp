@@ -1,5 +1,7 @@
 # tunnel TLS 支持（安全审查 P0-1）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（非旧副本），分支 `feat/isolated`
 - 验证时 HEAD：`d7d1725`（验证过程中另一 agent 提交了 `docs/reports/t3/tunnel-stress.md`；本文改动在工作区未提交）
 - 结论：**Linux 侧最小可用已实现并验证 PASS**；Windows 侧给出方案与工作量，未实现

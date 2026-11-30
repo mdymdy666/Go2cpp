@@ -1,5 +1,7 @@
 # RPC A3 性能基准报告（2026-11-12）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL2 Ubuntu 24.04）
 - 构建时 HEAD：`f8863a3`；基准时 HEAD：`c26ba8a`；报告落盘时 HEAD：`6c23338`（并行 agent 提交）。三次 HEAD 之间 `src/rpc`、`include/go2cpp/rpc`、`tests/rpc`、`cmake/Go2CppRpc.cmake` 的 `git diff --stat` 均为空
 - 独立构建目录：`.build-a3-rpc`（Release）

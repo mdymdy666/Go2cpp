@@ -1,5 +1,7 @@
 # C 阶段性能前置盘点（31 模块 · 批次 4）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 只读盘点：未构建、未跑 bench、未改代码。真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `cca6d38`（2026-11-27）。
 > 标准（`docs/longrun/00-master-plan.md:38-46`）：C-2 单样本 100 ms–1 s、**5 轮中位 + CV<5%**、`taskset` 绑核、低负载、同窗口 A/B；C-3 指令数/IPC/cache-miss；C-4 **≥2 工业库 × 5 维**；C-5 收益<5% 且增复杂度→拒绝。
 > 证据等级：**L1 全项目 0 项**（WSL2 无 `perf_event`，计划 D1）→ 本表最高 **L2**（objdump/callgrind 指令数、IPC 折算）或 **L3**（纯耗时）。

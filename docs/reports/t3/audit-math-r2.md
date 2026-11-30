@@ -1,4 +1,6 @@
 # math D 阶段审查 r2（标准对照）
+
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
 > 基线：`9b78edb`。对照 `docs/reports/t3/module/math.md` 8 节 + 安全 6 项 + §1.3 P3 处置表。
 ## 关键矛盾：报告行号基线已失效
 | 报告位置 | 报告写的规模 | HEAD 实测（`wc -l`） | 判定 |

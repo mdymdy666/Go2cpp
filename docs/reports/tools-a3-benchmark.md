@@ -1,5 +1,7 @@
 # tools 模块 A3 基准：strconv / strings / fmt
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 日期：2026-11-12
 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL 真树）
 验证时 HEAD：`9ed26148ea0fee1742dcbf4bf0669215e7a181fb`（采集时；开工时 HEAD 为 `5629652`，期间提交仅涉及 `src/debug`、`src/tunnel`、文档，`include/go2cpp/tools/*.hpp` 的 mtime 仍为 14:24–14:38，未被改动）

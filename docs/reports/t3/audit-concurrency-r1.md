@@ -1,5 +1,7 @@
 # concurrency D 阶段审查 r1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `b622627`。范围：`src/concurrency/**`（14 文件 20,562 行）+ `include/go2cpp/concurrency/**`（24 文件 20,492 行），共 41,054 行。
 > 方法：优先读 `fast_channel.hpp`（通道语义）、`scheduler.cpp`（唤醒/状态机）、`fiber.cpp`（栈/上下文）、`future.hpp`/`timer.cpp`（生命周期）；边界按 Cap=0/满/空/关闭/析构检查。
 > 审查者：batch5-audit（r1）。

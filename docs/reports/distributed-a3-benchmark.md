@@ -1,5 +1,7 @@
 # distributed 模块 A3 基准报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 日期：2026-11-12
 - 代码版本：`5629652`（`docs: bento/logging A3 基准——纯通道与 file/buffered/rotating 达标，端到端与 MemorySink 未达标`）
 - 基准验证时 HEAD：`5629652`；报告写入时 HEAD 前进到 `9ed2614`（仅改 `src/debug/debug_server.cpp`；`src/distributed`、`include/go2cpp/distributed`、`cmake/Go2CppDistributed.cmake` 在 `5629652..9ed2614` 无 diff，基准结论仍对应 `5629652` 的 distributed 代码）。

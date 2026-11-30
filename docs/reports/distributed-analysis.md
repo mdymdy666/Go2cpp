@@ -1,5 +1,7 @@
 # 分布式设施现状分析与目标设计
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 范围：`include/go2cpp/distributed/`（7 头，1263 行）、`src/distributed/`（6 实现，2686 行），
 > 以及相邻的 `rpc/`、`storage/`、`config/`、`metrics/`、`bento/net/mqtt.hpp`。
 > 性质：**只读分析**，不改代码、不 commit；文中"建议/待确认"均未落地。

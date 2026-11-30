@@ -1,5 +1,7 @@
 # 条件关闭组五维验收：media / leveldb / distributed
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（分支 `feat/isolated`）@ `a5ae206`
 - 日期：2026-11-27；构建目录：`.build-media`、`.build-leveldb`（本次新建，均 gitignore）、`.build-p204`（只读运行）
 - 方法：CMake 配置 + Ninja 构建 + ctest；distributed 按用户指令暂停新代码，仅存量只读，未改任何源码

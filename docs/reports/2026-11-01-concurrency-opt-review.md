@@ -1,5 +1,7 @@
 # 并发模块「还能再优化」审查（只读，2026-11-01）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
 > 审查方式：**只读代码**，不修改任何实现/测试文件。构建目录 `.build-bento-wsl`（Release，12 核 WSL2 / Ubuntu 24.04）。

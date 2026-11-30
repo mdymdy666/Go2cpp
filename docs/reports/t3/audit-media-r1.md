@@ -1,5 +1,7 @@
 # media 审计 R1（缺陷猎手）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - HEAD `d26f29c`；范围 `src/media`（26 cpp）/`include/go2cpp/media`（25 hpp），约 27,290 行；本轮只精读 `src/media/srtp.cpp`，覆盖约 4%。
 - 已知性能证据：SRTP protect **0.735×** vs OpenSSL（`c44-industry-compare-2026-11-27.md:76-77`，`bcbe171` 复测，1019.7ns vs 1386.7ns，CV 3.45%；二次 0.754×）。
 

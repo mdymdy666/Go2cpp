@@ -1,5 +1,7 @@
 # rpc_websocket_test 偶发失败调查（2026-11-27）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 观察
 - `go2cpp_rpc_websocket_test`（105 checks）在护栏 `scripts/quick_regression.sh` 首跑报 `[FAIL] rc=1`，输出被脚本捕获未留存；此后手动 3 次 + 护栏 2 次均 PASS。
 - 本机 WSL2，真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 feat/isolated，开工 HEAD `abdb215`（调查期间 docs agent 推进至 `01287d4`）；二进制 `.build-p204/go2cpp_rpc_websocket_test`（Release/Ninja/TLS=ON，mtime 15:14）。

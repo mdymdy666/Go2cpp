@@ -1,5 +1,7 @@
 # 未覆盖组 2 五维验收：go_api / monitor / rd_net / cache / bufio
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **真树** `/UserData/CodexWorkSpace/Go2cpp`（WSL2，**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）。
 > **分支** `feat/isolated`｜**HEAD** `a5ae206`｜**日期** 2026-11-27 12:58–13:20。
 > **范围** `include/go2cpp/go/**`、`src/os/monitor/**`、`src/rd_net/**`、`include/go2cpp/cache/**`、

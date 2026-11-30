@@ -1,5 +1,7 @@
 # T3 · `sync/atomic` 94 符号 Windows 实机验证（MinGW / MSVC × C++20 / C++17）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 E: 旧副本），分支 `feat/isolated`。验证基线 HEAD `0a57af9`（开工时 `git log -1`）；收尾复核 HEAD `7189092`（仅 `docs/longrun/10-progress.md` 变更，atomic 源零 diff）。`sync_atomic.hpp` sha256 `69c254f2…`、`test_sync_atomic.cpp` sha256 `f25d26df…`，均为 HEAD 版。未 commit。
 
 ## 1. 构建

@@ -1,5 +1,7 @@
 # media DTLS / 视频编解码 正确性审查（T3 D 维，4 轮）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `5985bbb`（feat/isolated）。只读审查，不改 `src/`。
 > 轮次：R1/R2/R3 = DTLS 安全（凭据与指纹、重放/降级、PSK 强度与密钥生命周期）；R4 = 编解码正确性（4 后端 × 边界分辨率/色彩空间）。
 > 证据口径：`src/media/dtls_openssl.cpp`（706 行）、`src/media/video_codec.cpp`、`src/media/srtp.cpp` 逐行阅读 + 实测（`tests/media/test_dtls_handshake.cpp` 10,217 checks、`test_video_codec.cpp` 4,707 checks）。

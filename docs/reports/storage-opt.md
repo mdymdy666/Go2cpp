@@ -1,5 +1,7 @@
 # KV 读路径收口：0.48× 溯源、同机复测与架构审计
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 时间：2026-11-04 13:00–13:20
 - 机器：AMD Ryzen 9 8945HX（12 vCPU / 32 MiB L3）、19 GB RAM、WSL2（6.6.87）、ext4（/dev/sdd）
 - 工具链：g++ 13.3.0，`-O3 -DNDEBUG`（与仓库 Release 的 `CMAKE_CXX_FLAGS_RELEASE` 一致），

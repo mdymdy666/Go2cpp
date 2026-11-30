@@ -1,5 +1,7 @@
 # 无性能报告模块的补齐基准（2026-11-05）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 覆盖台账中**没有性能条目**的 12 个模块：json / orm / config / error / log / hook /
 > io(IOManager) / resilience / relay / trace / metrics / memory(arena)。
 > 每个模块一个最小微基准，`g++ -O2` 可直接编译运行；源码在
