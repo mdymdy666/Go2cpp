@@ -13,6 +13,7 @@
 #include <chrono>
 #include <csignal>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -28,6 +29,7 @@
 #include "model/models.h"
 #include "server/http_types.h"
 #include "store/database.h"
+#include "store/database_pool.h"
 #include "server/router.h"
 
 namespace douyin {
@@ -142,15 +144,24 @@ private:
 /// 读请求不加锁，保持并发；写请求单条事务通常 <1 ms，串行化代价远小于
 /// 让业务层处理 BUSY 重试。
 ghttp::Response HandleRequest(const ghttp::Request& request, Router& router,
-                              const StaticSite& site) {
+                              const StaticSite& site, DatabasePool* pool) {
     http::Request dto_request = ToDtoRequest(request);
     http::Response dto_response;
     bool handled = false;
-    {
-        // 全局 DB 锁：读请求也串行（SQLite 同一连接不支持多线程并发语句）。
-        std::lock_guard<std::mutex> db_lock(GlobalDbMutex());
-        handled = router.Dispatch(dto_request, &dto_response);
+    // 读请求（GET/HEAD）从连接池借一条独立 sqlite3 连接：WAL 多读并发，
+    // 不再被写锁串行化；写请求仍持全局写锁（WAL 单写者，且与转码回写互斥）。
+    const bool read_only = request.method == ghttp::Method::Get ||
+                           request.method == ghttp::Method::Head;
+    DatabasePool::Lease lease;
+    std::unique_ptr<DatabasePool::Scope> scope;
+    std::unique_lock<std::mutex> write_lock(GlobalDbMutex(), std::defer_lock);
+    if (read_only && pool != nullptr) {
+        lease = pool->Acquire();
+        scope = std::make_unique<DatabasePool::Scope>(lease);
+    } else {
+        write_lock.lock();
     }
+    handled = router.Dispatch(dto_request, &dto_response);
     if (handled) {
         return ToBentoResponse(std::move(dto_response));
     }
@@ -198,8 +209,9 @@ int Serve(const ServerConfig& config, Router& router, std::string* error) {
         return 1;
     }
 
-    server.OnRequest([&router, &site](const ghttp::Request& request) {
-        return HandleRequest(request, router, site);
+    DatabasePool* pool = config.pool;
+    server.OnRequest([&router, &site, pool](const ghttp::Request& request) {
+        return HandleRequest(request, router, site, pool);
     });
 
 #if !defined(_WIN32)

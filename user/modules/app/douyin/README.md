@@ -199,6 +199,42 @@ python3 -m playwright install chromium
 `NOTIFS 5 / UNREAD 4`、发布校验通过、`CONSOLE_ERRORS 0 / PAGE_ERRORS 0 /
 HTTP_ERRORS 0`。
 
+## 并发模型（P1 并发优化，2026-11-30）
+
+### 线程与连接
+
+- HTTP：bento `Blocking` 模型，`workers=64` 个 OS 线程（`config.ini`），一条连接由
+  一个 worker 串行处理；accept 待处理队列 `max_queued_connections=128`。
+- SQLite：主连接 1 条（写请求 + 启动期 schema/校验）+ 读连接池 8 条
+  （`store/database_pool.{h,cpp}`），每条连接独立 `sqlite3*`。
+
+### 锁粒度
+
+| 路径 | 锁 | 说明 |
+|---|---|---|
+| `GET`/`HEAD`（读） | **无全局锁** | 从池借连接（RAII `Lease`），只有池空闲队列的互斥；WAL 多读并发 |
+| `POST`/`PUT`/`PATCH`/`DELETE`（写） | `GlobalDbMutex` | WAL 单写者；单条写事务 <1 ms，串行代价可忽略 |
+| 转码队列回写 | `GlobalDbMutex` | 与写请求互斥，避免独立连接撞 `SQLITE_BUSY` |
+
+读路径的连接绑定：`HandleRequest` 先按 method 分流——读请求 `pool->Acquire()` 后用
+`DatabasePool::Scope` 把该连接对应的 `Dao` 绑到 thread_local，`Api::dao()` 命中绑定
+就用池连接，否则回退主连接；Dispatcher 返回后 `Scope` 析构解绑、`Lease` 归还。
+池满时请求在 `condition_variable` 上等待，不忙等。
+
+### 连接参数（`store/database.cpp`）
+
+- `journal_mode=WAL`：多读 + 单写并发（读事务不阻塞写事务）；
+- `busy_timeout=5000`：写锁冲突时最多等 5 s；
+- `synchronous=NORMAL`：WAL 下崩溃最多丢最后一个事务，不损坏数据库，省掉每次提交的 fsync；
+- `cache_size=-512`：每连接页缓存 512 KiB（8 连接约 4 MiB），控制 RSS；
+- `foreign_keys=ON`。
+
+### 为什么不是单连接 + 全局锁
+
+改造前 `server/bento_adapter.cpp` 的 `HandleRequest` 对所有请求（含 GET）持
+`GlobalDbMutex`，读也被串行化；60 s 压测 P99 **774.6 ms**。SQLite 的并发单位是
+**连接**，因此把读请求分流到连接池，写请求保持单写者。
+
 ## 调试约定（硬性）
 
 - **所有 UI 调试/测试/截图必须 headless**：Playwright `headless: true`、
@@ -346,18 +382,22 @@ cmake --build .build-douyin-asan --target douyin -j 12
   115,215,602 B、14×8 MiB 分片，RSS 增长 12,760 KB（阈值 50 MB）。
 - **单片 100MB**：`SINGLE_100MB exception=URLError ... Connection reset by peer`
   （bento `max_body_bytes=32 MiB`，如实记录框架限制）。
-- **60s 压测**：  - `FEED qps=1159.5 p50=171.6ms p99=774.6ms errors=0 total=70564 statuses={"200": 70564}`
-  - `COMMENT qps=3.2 p50=183.1ms p99=1202.5ms errors=0 total=197 statuses={"201": 197}`
-  - `UPLOAD qps=2.6 p50=192.6ms p99=620.2ms errors=4 total=158 statuses={"202": 154, "503": 4}`
-  - `RSS baseline_kb=12128 peak_kb=80468 growth_kb=68340 samples=300`
-  - Feed QPS **1159.5**、P99 **774.6 ms**、错误率 **0%**；评论全部 201（0 错误）；
-    上传 154×202 + 4×503（**503 是队列满的预期背压**，响应含 `Retry-After: 5`）。
-  - RSS 增长 **68340 KB**（基线 12,128 KB → 80,468 KB），全部发生在压测前段，之后平台期；
-    相对 10% 阈值不达标，如实记录（glibc per-thread arena + SQLite page cache）。
-  - **未达标分析**：P99 774.6 ms > 500 ms。bento 是「每连接一个 worker 线程」模型，
-    1000 客户端 / 256 在途连接 + 全局 DB 锁串行化，长尾来自排队；下一步应做
-    SQLite 连接池或 DAO 级细粒度锁（只锁 SQL 段）、提高 `max_queued_connections`。
-  - `VERDICT FAIL p99_ms=774.6 error_rate=0.000 mem_ok=False`
+- **60s 压测（P1 并发改造后）**：
+  - `FEED qps=4258.7 p50=54.9ms p99=71.4ms errors=0 total=256366 statuses={"200": 256366}`
+  - `COMMENT qps=11.2 p50=51.6ms p99=66.3ms errors=0 total=676 statuses={"201": 676}`
+  - `UPLOAD qps=5.9 p50=50.4ms p99=68.8ms errors=0 total=355 statuses={"202": 355}`
+  - `RSS baseline_kb=14208 peak_kb=85976 growth_kb=71768 samples=300`
+  - `VERDICT FAIL p99_ms=71.4 error_rate=0.000 mem_ok=False`
+  - 对照改造前：FEED QPS 1159.5 → **4258.7（+267%）**、P99 774.6 → **71.4 ms（-90.8%）**、
+    错误率 0%；评论 197 → 676 条（0 错误）；上传 158 → 355（全部 202，无 503 背压）。
+  - **RSS 未达标（如实记录）**：+71,768 KB（14,208 → 85,976 KB），相对 10% 阈值不达标。
+    增长集中在压测前段的**一次性扩容**（fiber 栈池每连接 128 KiB + glibc arena +
+    64 worker 线程栈）；同配置第二次 45 s 压测 `growth_kb=4520`（mem_ok=True），
+    说明稳态后不再增长，但冷启动峰值仍超阈值。已试缓解：`workers=16`
+    时 RSS 峰值 53.7 MB，但 P99 长尾升到 1.03 s（accept 队列排队），不划算；
+    框架侧 `fiber_stack_size` 调优属 `src/**` 只读路径，未做。
+- **旧记录（改造前，对照）**：FEED `qps=1159.5 p50=171.6ms p99=774.6ms`、
+  `RSS growth_kb=68340`、`VERDICT FAIL p99_ms=774.6 mem_ok=False`。
 
 - **TSan**：`-fsanitize=thread` 构建（WSL 需 `setarch -R` 规避 ASLR 映射冲突）下
   跑 10 s 并发（100 Feed 客户端 / 16 在途 + 上传 + 评论）：Feed QPS 547、P99 52 ms、

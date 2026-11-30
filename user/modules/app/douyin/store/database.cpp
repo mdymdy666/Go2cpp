@@ -44,6 +44,10 @@ std::unique_ptr<Database> Database::Open(const std::string& path, std::string* e
         return nullptr;
     }
     (void)db->Exec("PRAGMA busy_timeout=5000");
+    // WAL 下 NORMAL 不需要每次提交 fsync，崩溃最多丢最后几个事务，不会损坏库。
+    (void)db->Exec("PRAGMA synchronous=NORMAL");
+    // 每连接页缓存 512 KiB（负值 = KiB）；读命中主要靠 OS 页缓存，控制 RSS。
+    (void)db->Exec("PRAGMA cache_size=-512");
     if (auto pragma = db->Exec("PRAGMA foreign_keys=ON"); !pragma) {
         if (error != nullptr) {
             *error = "开启 foreign_keys 失败: " + pragma.Err().ToString();

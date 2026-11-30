@@ -393,7 +393,7 @@ void Api::Register(Router& router) {
     });
 
     router.Add(http::Method::Get, "/readyz", [this](const http::Request&, const PathParams&) {
-        const Counts counts = m_dao.Stats();
+        const Counts counts = dao().Stats();
         const bool ready = counts.users > 0 && counts.videos > 0;
         return Json(ready ? http::Status::Ok : http::Status::ServiceUnavailable,
                     std::string("{\"ready\":") + (ready ? "true" : "false") +
@@ -402,7 +402,7 @@ void Api::Register(Router& router) {
     });
 
     router.Add(http::Method::Get, "/api/stats", [this](const http::Request&, const PathParams&) {
-        const Counts c = m_dao.Stats();
+        const Counts c = dao().Stats();
         return Json(http::Status::Ok,
                     "{\"users\":" + std::to_string(c.users) +
                         ",\"videos\":" + std::to_string(c.videos) +
@@ -418,11 +418,11 @@ void Api::Register(Router& router) {
     router.Add(http::Method::Get, "/api/users", [this](const http::Request& request, const PathParams&) {
         const int limit = static_cast<int>(QueryInt(request, "limit", 30));
         const int offset = static_cast<int>(QueryInt(request, "offset", 0));
-        return Json(http::Status::Ok, ListJson(m_dao.ListUsers(limit, offset)));
+        return Json(http::Status::Ok, ListJson(dao().ListUsers(limit, offset)));
     });
 
     router.Add(http::Method::Get, "/api/users/:id", [this](const http::Request&, const PathParams& params) {
-        const auto user = m_dao.GetUser(ParamInt(params, "id"));
+        const auto user = dao().GetUser(ParamInt(params, "id"));
         if (!user) {
             return ErrorJson(http::Status::NotFound, "user_not_found");
         }
@@ -431,29 +431,29 @@ void Api::Register(Router& router) {
 
     router.Add(http::Method::Get, "/api/tags", [this](const http::Request& request, const PathParams&) {
         return Json(http::Status::Ok,
-                    ListJson(m_dao.ListTags(static_cast<int>(QueryInt(request, "limit", 50)))));
+                    ListJson(dao().ListTags(static_cast<int>(QueryInt(request, "limit", 50)))));
     });
 
     router.Add(http::Method::Get, "/api/videos", [this](const http::Request& request, const PathParams&) {
         const int limit = static_cast<int>(QueryInt(request, "limit", 20));
         const auto before = QueryInt(request, "before_id", 0);
-        return Json(http::Status::Ok, VideoListJson(m_dao.ListVideos(limit, before)));
+        return Json(http::Status::Ok, VideoListJson(dao().ListVideos(limit, before)));
     });
 
     router.Add(http::Method::Get, "/api/feed", [this](const http::Request& request, const PathParams&) {
         const int limit = static_cast<int>(QueryInt(request, "limit", 20));
         const auto before = QueryInt(request, "before_id", 0);
-        return Json(http::Status::Ok, VideoListJson(m_dao.ListFeed(limit, before)));
+        return Json(http::Status::Ok, VideoListJson(dao().ListFeed(limit, before)));
     });
 
     router.Add(http::Method::Get, "/api/videos/:id", [this](const http::Request& request, const PathParams& params) {
-        const auto video = m_dao.GetVideo(ParamInt(params, "id"));
+        const auto video = dao().GetVideo(ParamInt(params, "id"));
         if (!video) {
             return ErrorJson(http::Status::NotFound, "video_not_found");
         }
         bool favorited = false;
         if (auto auth = m_auth.Authenticate(Header(request, "authorization"))) {
-            favorited = m_dao.IsFavorited(auth->user_id, video->id);
+            favorited = dao().IsFavorited(auth->user_id, video->id);
         }
         return Json(http::Status::Ok, VideoJson(*video, favorited));
     });
@@ -462,15 +462,15 @@ void Api::Register(Router& router) {
                [this](const http::Request& request, const PathParams& params) {
                    const int limit = static_cast<int>(QueryInt(request, "limit", 50));
                    return Json(http::Status::Ok,
-                               ListJson(m_dao.ListComments(ParamInt(params, "id"), limit)));
+                               ListJson(dao().ListComments(ParamInt(params, "id"), limit)));
                });
 
     router.Add(http::Method::Get, "/api/users/:id/stats", [this](const http::Request&, const PathParams& params) {
         const auto user_id = ParamInt(params, "id");
-        if (!m_dao.GetUser(user_id)) {
+        if (!dao().GetUser(user_id)) {
             return ErrorJson(http::Status::NotFound, "user_not_found");
         }
-        const UserStats stats = m_dao.GetUserStats(user_id);
+        const UserStats stats = dao().GetUserStats(user_id);
         return Json(http::Status::Ok,
                     "{\"user_id\":" + std::to_string(user_id) +
                         ",\"videos\":" + std::to_string(stats.videos) +
@@ -506,21 +506,21 @@ void Api::Register(Router& router) {
                    }
                    User existing;
                    std::string hash;
-                   if (m_dao.GetAccount(account, &existing, &hash)) {
+                   if (dao().GetAccount(account, &existing, &hash)) {
                        return ErrorJson(http::Status::Conflict, "account_taken",
                                         "该手机号/邮箱已注册");
                    }
-                   if (m_dao.NicknameExists(nickname, 0)) {
+                   if (dao().NicknameExists(nickname, 0)) {
                        return ErrorJson(http::Status::Conflict, "nickname_taken",
                                         "昵称已被占用");
                    }
                    std::string error;
-                   const std::int64_t user_id = m_dao.CreateUser(
+                   const std::int64_t user_id = dao().CreateUser(
                        account, nickname, MakePasswordHash(password), &error);
                    if (user_id <= 0) {
                        return ErrorJson(http::Status::Conflict, "register_failed", error);
                    }
-                   const auto user = m_dao.GetUser(user_id);
+                   const auto user = dao().GetUser(user_id);
                    return Json(http::Status::Created,
                                "{\"token\":\"" + m_auth.IssueToken(user_id) +
                                    "\",\"expires_in\":" +
@@ -543,7 +543,7 @@ void Api::Register(Router& router) {
                    }
                    User user;
                    std::string hash;
-                   if (!m_dao.GetAccount(account, &user, &hash)) {
+                   if (!dao().GetAccount(account, &user, &hash)) {
                        return ErrorJson(http::Status::Unauthorized,
                                         "invalid_credentials", "账号或密码错误");
                    }
@@ -585,7 +585,7 @@ void Api::Register(Router& router) {
                    if (!view) {
                        return Unauthorized();
                    }
-                   const auto user = m_dao.GetUser(view->user_id);
+                   const auto user = dao().GetUser(view->user_id);
                    if (!user) {
                        return ErrorJson(http::Status::NotFound, "user_not_found");
                    }
@@ -610,9 +610,9 @@ void Api::Register(Router& router) {
                                         "idempotency_key_required",
                                         "上传必须携带 Idempotency-Key（≤128 字符）");
                    }
-                   if (auto existing = m_dao.FindIdempotentVideo(
+                   if (auto existing = dao().FindIdempotentVideo(
                            "video_upload", idempotency, auth->user_id)) {
-                       if (auto video = m_dao.GetVideo(*existing)) {
+                       if (auto video = dao().GetVideo(*existing)) {
                            std::string task_id;
                            if (m_queue != nullptr) {
                                TranscodeTask task;
@@ -717,12 +717,12 @@ void Api::Register(Router& router) {
                    input.original_path = "media/" + input_rel;
                    input.tags = tags;
                    std::string create_error;
-                   const auto created = m_dao.CreateVideo(input, &create_error);
+                   const auto created = dao().CreateVideo(input, &create_error);
                    if (!created) {
                        return ErrorJson(http::Status::InternalError, "create_failed",
                                         create_error);
                    }
-                   m_dao.SaveIdempotent("video_upload", idempotency, auth->user_id,
+                   dao().SaveIdempotent("video_upload", idempotency, auth->user_id,
                                         created->id);
 
                    std::string task_id;
@@ -736,7 +736,7 @@ void Api::Register(Router& router) {
                        job.idempotency_key = idempotency;
                        const auto submitted = m_queue->Submit(std::move(job));
                        if (!submitted.accepted) {
-                           m_dao.UpdateVideoTranscode(created->id, "failed",
+                           dao().UpdateVideoTranscode(created->id, "failed",
                                                       "transcode_queue_full");
                            http::Response response = ErrorJson(
                                http::Status::ServiceUnavailable,
@@ -793,7 +793,7 @@ void Api::Register(Router& router) {
                    input.transcode_status = "pending";
                    input.tags = tags;
                    std::string error;
-                   const auto created = m_dao.CreateVideo(input, &error);
+                   const auto created = dao().CreateVideo(input, &error);
                    if (!created) {
                        return ErrorJson(http::Status::InternalError, "create_failed", error);
                    }
@@ -808,7 +808,7 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    std::string error;
-                   const auto video = m_dao.PublishVideo(
+                   const auto video = dao().PublishVideo(
                        ParamInt(params, "id"), auth->user_id, &error);
                    if (!video) {
                        if (error == "forbidden") {
@@ -856,7 +856,7 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const std::int64_t video_id = ParamInt(params, "id");
-                   const auto video = m_dao.GetVideo(video_id);
+                   const auto video = dao().GetVideo(video_id);
                    if (!video) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
                    }
@@ -869,7 +869,7 @@ void Api::Register(Router& router) {
                        m_queue != nullptr && m_queue->FindByVideo(video_id, &task);
                    const std::string state =
                        has_task ? TranscodeStateName(task.state)
-                                : m_dao.GetVideoTranscode(video_id).transcode_status;
+                                : dao().GetVideoTranscode(video_id).transcode_status;
                    return Json(http::Status::Ok,
                                "{\"video_id\":" + std::to_string(video_id) +
                                    ",\"state\":\"" + state +
@@ -1112,7 +1112,7 @@ void Api::Register(Router& router) {
                    input.original_path = "media/" + merged_rel;
                    input.tags = ParseTags(meta.at("tags"));
                    std::string create_error;
-                   const auto created = m_dao.CreateVideo(input, &create_error);
+                   const auto created = dao().CreateVideo(input, &create_error);
                    if (!created) {
                        fs::remove(merged_abs, ec);
                        return ErrorJson(http::Status::InternalError, "create_failed",
@@ -1131,7 +1131,7 @@ void Api::Register(Router& router) {
                        job.idempotency_key = upload_id;
                        const auto submitted = m_queue->Submit(std::move(job));
                        if (!submitted.accepted) {
-                           m_dao.UpdateVideoTranscode(created->id, "failed",
+                           dao().UpdateVideoTranscode(created->id, "failed",
                                                       "transcode_queue_full");
                            http::Response response = ErrorJson(
                                http::Status::ServiceUnavailable,
@@ -1191,7 +1191,7 @@ void Api::Register(Router& router) {
                        return TooMany(limit.retry_after);
                    }
                    const std::int64_t video_id = ParamInt(params, "id");
-                   if (!m_dao.VideoExists(video_id)) {
+                   if (!dao().VideoExists(video_id)) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
                    }
                    const std::string content = Trim(JsonField(request.body, "content"));
@@ -1209,14 +1209,14 @@ void Api::Register(Router& router) {
                    const std::int64_t parent_id =
                        JsonInt(request.body, "reply_to",
                                JsonInt(request.body, "parent_id", 0));
-                   if (auto recent = m_dao.FindRecentComment(video_id, auth->user_id,
+                   if (auto recent = dao().FindRecentComment(video_id, auth->user_id,
                                                              content, 60)) {
                        return Json(http::Status::Ok,
                                    "{\"deduplicated\":true,\"comment\":" +
                                        ToJson(*recent) + "}");
                    }
                    std::string error;
-                   const auto comment = m_dao.AddComment(video_id, auth->user_id,
+                   const auto comment = dao().AddComment(video_id, auth->user_id,
                                                          parent_id, content, &error);
                    if (!comment) {
                        const http::Status status =
@@ -1225,7 +1225,7 @@ void Api::Register(Router& router) {
                        return ErrorJson(status,
                                         error.empty() ? "comment_failed" : error, "");
                    }
-                   const auto video = m_dao.GetVideo(video_id);
+                   const auto video = dao().GetVideo(video_id);
                    return Json(http::Status::Created,
                                "{\"deduplicated\":false,\"comment\":" +
                                    ToJson(*comment) + ",\"comment_count\":" +
@@ -1245,11 +1245,11 @@ void Api::Register(Router& router) {
                    const std::int64_t video_id = ParamInt(params, "id");
                    bool created = false;
                    std::string error;
-                   if (!m_dao.AddFavorite(auth->user_id, video_id, &created, &error)) {
+                   if (!dao().AddFavorite(auth->user_id, video_id, &created, &error)) {
                        return ErrorJson(http::Status::NotFound, "favorite_failed",
                                         error.empty() ? "视频不存在" : error);
                    }
-                   const auto video = m_dao.GetVideo(video_id);
+                   const auto video = dao().GetVideo(video_id);
                    return Json(http::Status::Ok,
                                "{\"ok\":true,\"created\":" +
                                    std::string(created ? "true" : "false") +
@@ -1268,10 +1268,10 @@ void Api::Register(Router& router) {
                    const std::int64_t video_id = ParamInt(params, "id");
                    bool removed = false;
                    std::string error;
-                   if (!m_dao.RemoveFavorite(auth->user_id, video_id, &removed, &error)) {
+                   if (!dao().RemoveFavorite(auth->user_id, video_id, &removed, &error)) {
                        return ErrorJson(http::Status::InternalError, "unfavorite_failed", error);
                    }
-                   const auto video = m_dao.GetVideo(video_id);
+                   const auto video = dao().GetVideo(video_id);
                    return Json(http::Status::Ok,
                                "{\"ok\":true,\"removed\":" +
                                    std::string(removed ? "true" : "false") +
@@ -1290,7 +1290,7 @@ void Api::Register(Router& router) {
                    const int limit = static_cast<int>(QueryInt(request, "limit", 20));
                    const auto before = QueryInt(request, "before_id", 0);
                    return Json(http::Status::Ok,
-                               VideoListJson(m_dao.ListFavorites(auth->user_id, limit,
+                               VideoListJson(dao().ListFavorites(auth->user_id, limit,
                                                                  before)));
                });
 
@@ -1308,7 +1308,7 @@ void Api::Register(Router& router) {
                    const int limit = static_cast<int>(QueryInt(request, "limit", 30));
                    const auto before = QueryInt(request, "before_id", 0);
                    const NotificationPage page =
-                       m_dao.ListNotifications(user_id, limit, before);
+                       dao().ListNotifications(user_id, limit, before);
                    std::string body =
                        "{\"count\":" + std::to_string(page.items.size()) +
                        ",\"unread\":" + std::to_string(page.unread) + ",\"items\":[";
@@ -1326,10 +1326,10 @@ void Api::Register(Router& router) {
                    if (!auth) {
                        return Unauthorized();
                    }
-                   const int updated = m_dao.MarkAllNotificationsRead(auth->user_id);
+                   const int updated = dao().MarkAllNotificationsRead(auth->user_id);
                    if (updated < 0) {
                        return ErrorJson(http::Status::InternalError, "mark_read_failed",
-                                        m_dao.LastError());
+                                        dao().LastError());
                    }
                    return Json(http::Status::Ok,
                                "{\"ok\":true,\"updated\":" + std::to_string(updated) +
@@ -1343,14 +1343,14 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const std::int64_t notification_id = ParamInt(params, "id");
-                   if (!m_dao.MarkNotificationRead(notification_id, auth->user_id)) {
+                   if (!dao().MarkNotificationRead(notification_id, auth->user_id)) {
                        return ErrorJson(http::Status::NotFound, "notification_not_found",
                                         "通知不存在或不属于当前用户");
                    }
                    return Json(http::Status::Ok,
                                "{\"ok\":true,\"id\":" + std::to_string(notification_id) +
                                    ",\"unread\":" +
-                                   std::to_string(m_dao.UnreadNotifications(auth->user_id)) +
+                                   std::to_string(dao().UnreadNotifications(auth->user_id)) +
                                    "}");
                });
 
@@ -1362,7 +1362,7 @@ void Api::Register(Router& router) {
                    if (!auth) {
                        return Unauthorized();
                    }
-                   const auto current = m_dao.GetUser(auth->user_id);
+                   const auto current = dao().GetUser(auth->user_id);
                    if (!current) {
                        return ErrorJson(http::Status::NotFound, "user_not_found");
                    }
@@ -1375,7 +1375,7 @@ void Api::Register(Router& router) {
                            return ErrorJson(http::Status::BadRequest, "invalid_nickname",
                                             "昵称需 2-20 个字符");
                        }
-                       if (m_dao.NicknameExists(nickname, auth->user_id)) {
+                       if (dao().NicknameExists(nickname, auth->user_id)) {
                            return ErrorJson(http::Status::Conflict, "nickname_taken",
                                             "昵称已被占用");
                        }
@@ -1395,10 +1395,10 @@ void Api::Register(Router& router) {
                        }
                    }
                    std::string error;
-                   if (!m_dao.UpdateProfile(auth->user_id, nickname, avatar, bio, &error)) {
+                   if (!dao().UpdateProfile(auth->user_id, nickname, avatar, bio, &error)) {
                        return ErrorJson(http::Status::InternalError, "update_failed", error);
                    }
-                   const auto updated = m_dao.GetUser(auth->user_id);
+                   const auto updated = dao().GetUser(auth->user_id);
                    return Json(http::Status::Ok,
                                "{\"ok\":true,\"user\":" +
                                    (updated ? ToJson(*updated) : std::string("null")) + "}");
@@ -1413,14 +1413,14 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const auto video_id = ParamInt(params, "id");
-                   if (!m_dao.VideoExists(video_id)) {
+                   if (!dao().VideoExists(video_id)) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
                    }
-                   if (!m_dao.AddLike(auth->user_id, video_id)) {
+                   if (!dao().AddLike(auth->user_id, video_id)) {
                        return ErrorJson(http::Status::InternalError, "like_failed",
-                                        m_dao.LastError());
+                                        dao().LastError());
                    }
-                   const auto video = m_dao.GetVideo(video_id);
+                   const auto video = dao().GetVideo(video_id);
                    return Json(http::Status::Ok,
                                std::string("{\"ok\":true,\"like_count\":") +
                                    (video ? std::to_string(video->like_count) : "null") + "}");
@@ -1442,12 +1442,12 @@ void Api::Register(Router& router) {
                    if (followee == 0 || followee == follower) {
                        return ErrorJson(http::Status::BadRequest, "invalid_follow_pair");
                    }
-                   if (!m_dao.GetUser(followee)) {
+                   if (!dao().GetUser(followee)) {
                        return ErrorJson(http::Status::NotFound, "user_not_found");
                    }
-                   if (!m_dao.AddFollow(follower, followee)) {
+                   if (!dao().AddFollow(follower, followee)) {
                        return ErrorJson(http::Status::InternalError, "follow_failed",
-                                        m_dao.LastError());
+                                        dao().LastError());
                    }
                    return Json(http::Status::Ok, "{\"ok\":true}");
                });

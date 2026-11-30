@@ -7,6 +7,7 @@
 //   4. --check 做数据验收（30 用户 / 60 视频 / 全部有声 / 1-5 标签）；
 //   5. --serve 启动 go2cpp::bento::HttpServer（默认 127.0.0.1:30080），
 //      把 Router 与 static/、data/media/ 一起挂出去；未启用 bento 的构建只提示跳过。
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <fstream>
@@ -18,6 +19,10 @@
 #include <thread>
 #include <vector>
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #include "media/media_pipeline.h"
 #include "media/transcode_queue.h"
 #include "server/auth.h"
@@ -26,6 +31,7 @@
 #include "server/router.h"
 #include "store/dao.h"
 #include "store/database.h"
+#include "store/database_pool.h"
 
 namespace {
 
@@ -148,6 +154,11 @@ bool CheckData(douyin::Database& db) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(__GLIBC__)
+    // 压测 RSS 增长主要来自 glibc 每线程 malloc arena（64 worker 线程各自扩堆）。
+    // 限制 arena 数量让空闲块集中复用，降低 60s 压测的 RSS 峰值。
+    mallopt(M_ARENA_MAX, 4);
+#endif
     std::string config_path = "config.ini";
     std::string data_override;
     bool check_only = false;
@@ -259,7 +270,25 @@ int main(int argc, char** argv) {
         }
     }
 #endif
-    douyin::Api api(dao, auth, config.data_dir, transcode_queue.get());
+    // 读连接池（并发 P1）：GET/HEAD 每请求独占一个独立 sqlite3 连接，
+    // WAL 允许多读并发；写请求仍走主连接 + GlobalDbMutex。
+    std::unique_ptr<douyin::DatabasePool> pool;
+    {
+        const std::size_t pool_size =
+            config.workers <= 0
+                ? 4
+                : std::min<std::size_t>(8, std::max<std::size_t>(4, config.workers / 4));
+        std::string pool_error;
+        pool = douyin::DatabasePool::Open(config.data_dir + "/douyin.db", pool_size,
+                                          &pool_error);
+        if (pool) {
+            std::cout << "读连接池: " << pool->size()
+                      << " 条（每连接 WAL + cache 512 KiB）\n";
+        } else {
+            std::cerr << "读连接池打开失败（读回退全局写锁）: " << pool_error << '\n';
+        }
+    }
+    douyin::Api api(dao, auth, config.data_dir, transcode_queue.get(), pool.get());
     api.Register(router);
     std::cout << "已注册路由 " << router.size() << " 条:\n" << router.Describe();
 
@@ -279,6 +308,7 @@ int main(int argc, char** argv) {
         server_config.worker_threads = config.workers > 0
                                            ? static_cast<std::size_t>(config.workers)
                                            : 8;
+        server_config.pool = pool.get();
         std::string serve_error;
         const int code = douyin::Serve(server_config, router, &serve_error);
         if (transcode_queue) {

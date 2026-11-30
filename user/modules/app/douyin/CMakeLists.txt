@@ -12,6 +12,7 @@ pkg_check_modules(DOUYIN_SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
 set(DOUYIN_SOURCES
     main.cpp
     store/database.cpp
+    store/database_pool.cpp
     store/dao.cpp
     server/http_types.cpp
     server/handlers.cpp

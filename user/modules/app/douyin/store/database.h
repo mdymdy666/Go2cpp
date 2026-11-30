@@ -1,9 +1,14 @@
 // Go2Cpp 抖音骨架 —— SQLite 连接与 schema 装载。
 //
 // 用 go2cpp::storage::DB（include/go2cpp/storage/db.hpp，封装系统 libsqlite3）：
-//   * 打开时开启 WAL（S7.1），busy_timeout=3000，foreign_keys=ON；
+//   * 打开时开启 WAL（S7.1），busy_timeout=5000，foreign_keys=ON；
+//   * 并发优化：synchronous=NORMAL（WAL 下崩溃最多丢最后一个事务，不损坏）、
+//     cache_size=-512（每连接 512 KiB，8 连接约 4 MiB，控制 RSS）；
 //   * ApplySchema() 执行 store/schema.sql（幂等：全部 CREATE IF NOT EXISTS）；
 //   * DAO 只持有 Database*，不直接管理 sqlite3 句柄。
+//
+// 并发模型见 store/database_pool.h：读请求走连接池（每连接独立 sqlite3*），
+// 写请求走主连接 + `GlobalDbMutex`（WAL 单写者）。
 #pragma once
 
 #include <memory>
@@ -41,14 +46,14 @@ private:
 };
 
 /// @brief 读整个文本文件（schema.sql）；失败返回空串。
-
-/// @brief 全局 DB 串行化互斥量（同一 SQLite 连接/文件只允许一个线程访问）。
-///
-/// 压测实测：64 个 HTTP worker 并发读写同一连接 + 转码回调的独立连接写回，
-/// 会稳定触发 `SQLITE_BUSY(5/517): database is locked`（评论 400 / 上传 500）。
-/// SQLite 单写者 + go2cpp storage 连接无内部锁，因此在 API dispatch 与转码
-/// 回写两处共用这一把锁；读请求也串行，但单请求 <2 ms，吞吐仍 ~1000 QPS。
-std::mutex& GlobalDbMutex();
 std::string ReadFile(const std::string& path);
+
+/// @brief 全局 DB 写锁（写请求与转码回写串行化）。
+///
+/// 改造前这把锁在 API dispatch 外层，读请求也被串行化（压测 P99 774.6 ms）。
+/// 现在只在「非 GET/HEAD」的写请求与转码队列回写处持有：WAL 只有一个写者，
+/// 单条写事务通常 <1 ms，串行化代价远小于让业务层处理 SQLITE_BUSY。
+/// 读请求改走 DatabasePool（store/database_pool.h），不再经过本锁。
+std::mutex& GlobalDbMutex();
 
 }  // namespace douyin
