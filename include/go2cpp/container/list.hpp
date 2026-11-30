@@ -29,6 +29,9 @@
  *     （Go 的 `any` 也是值拷贝）；复杂度 O(other.Len())。`other == this` 合法：
  *     先记住原长度再迭代，不会无限增长。要求 `T` 可复制构造（与 `Remove`
  *     的跨链表分支同一约束）。
+ *   - `PushBackList`/`PushFrontList` 的异常保证是**弱保证**：逐元素 `Push*`，
+ *     中途 `std::bad_alloc` 时已插入的前缀元素留在本链表、**不回滚**；需要
+ *     全有或全无时，请先复制到临时 `List`，成功后再逐个 `Remove` 搬迁。
  *   - 不提供迭代器；遍历请用 `Front()` + `Element::Next()`，与 Go 写法一致。
  *   - `List` 不可复制/移动：节点由链表独占持有，复制语义需要额外约定；如需要请显式
  *     逐元素复制。
@@ -252,6 +255,8 @@ class List {
      * @param other 源链表，可为 `*this`（先记住原长度，等价于把前 `Len()` 个值
      *              再追加一遍）。
      * @note `T` 必须可复制构造；`Go` 的 `any` 本身就是值拷贝，语义一致。
+     * @warning 弱异常保证（D5）：逐元素 `PushBack`，中途 `std::bad_alloc` 时
+     *          已追加的前缀元素保留，不回滚；调用方需自行 `Clear` 或截断重试。
      */
     void PushBackList(const List& other) {
         const size_type count = other.Len();
@@ -268,6 +273,8 @@ class List {
      * @param other 源链表，可为 `*this`。
      * @note 从 `other.Back()` 向前遍历并逐个 `PushFront`，因此复制后 `other`
      *       的顺序保持不变（与 Go 的实现一致，不是逆序）。
+     * @warning 弱异常保证（D5）：逐元素 `PushFront`，中途 `std::bad_alloc` 时
+     *          已插入的前缀元素保留，不回滚；调用方需自行 `Clear` 或截断重试。
      */
     void PushFrontList(const List& other) {
         const size_type count = other.Len();
