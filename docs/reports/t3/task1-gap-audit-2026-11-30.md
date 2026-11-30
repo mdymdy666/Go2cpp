@@ -155,3 +155,18 @@
 2. **M（本周）**：tunnel B2 P1（M4，先定级）→ network L3/L4/L5/⑮（M3）→ hash/compress/kv/logging/media 的 ⑥⑦⑧⑨ 补节（M1）。
 3. **L（下周）**：container 新单访问布局（交错槽已否决）+ 四档复测（M2）→ 裁剪同步 A4–A9 + A10 复验（M5）。
 4. **最后**：重跑全量 ctest + 更新终局报告；按 C5/D2 判「核心路径 ≤1.1×」；未达项保留在「已知限制」，不得写成达标。
+
+---
+
+## ⑦ 2026-11-30 收口（B1 撤销 / R 项关闭）
+
+| 项 | 处理 | 依据 |
+|---|---|---|
+| **B1 rpc 64 B** | **撤销**：不再作为大任务 1 阻塞项，转 backlog | `task1-final` §7/§9 |
+| R4 container | **已关闭**：container 定 `std::unordered_map`（1.0×、零依赖），旧 3.53× 数字作废 | `container.md`「最终选择」`fb712f2` |
+| R5 json dump | **已关闭**：0.834×/0.909×（低负载窗口） | `json.md:505-555` |
+| R6 media jitter | **已关闭**：0.513×/0.213×（同功能） | `media.md:944-969` |
+| R7 tunnel | **已关闭**：0.382 ms（`2b91e4a`） | `tunnel.md §3.5` |
+| R8 bento/app | **降级为观察项**：bento 0.802× 已达标；app 2.0287× 为代码级对照，待补同窗 | `bento.md §3.7` |
+| R9 storage | **标注保留**：best-of-N 仅参考，不替换 5 轮 CV | `storage.md` |
+| R11 path/rpc 缺口 | **待复核**（不阻塞；rpc 随 B1 撤销） | 本节 |

@@ -3638,3 +3638,17 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - 因此 **D2 核心比值实际达标 6 个**：hash、compress、kv、logging、network、media；
   net 标「L1–L6 就绪、缺 objdump/⑮/N1」。
 - 上条 19:50 记录中的「net N1 1.0624×」保留为历史（当时判断），**以本条为准**。
+
+### 2026-11-30 19:05 文档全量同步（README/modules/docs 索引 + P0 收口）
+
+- **根 `README.md` 重写**：396 → **194 行**；删除 `libboost-context-dev` 依赖，新增
+  「抖音应用」节（30 用户 / 60 有声视频 / 15 路由 / 6 页 UI / 30080 端口）；
+  模块表严格 **33 行 = 32 模块 + log**；D2 9 项数字与 `ctest -N` 实测 396 对齐。
+- **`docs/modules.md` 重写**：33 行模块表（含 `log`），每行「职责 + 主报告链接」；
+  新增 §2 `douyin` 应用；依赖边界表删除 Boost.Context 回退表述。
+- **`docs/README.md` 新建**：按 longrun/plans/reports/research/modules 分类 + 关键文件链接。
+- **A 项收口**：A1–A4 全量复验完成（396/396）；**B 项收口**：B1 rpc **撤销**、
+  B2 select2 **1.118×**（`298ccbd`）、B3 encoding **0.432×/0.703×**（`d11cdf3`）、
+  B4 L6 **8/8**（`4f39aed`）；container **std 1.0×**（`fb712f2`）。
+- **抖音**：暗色 6 页 UI + headless 冒烟截图（`967d643`）；bento HTTP 接线 30080（`dc54899`）。
+- 验证：链接校验脚本全通过；`wc -l README.md`=194；`ctest -N`=396；standalone=9。

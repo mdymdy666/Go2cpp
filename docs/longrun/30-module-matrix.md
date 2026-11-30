@@ -7,6 +7,17 @@
 > 状态：✅ 达标 ｜ 🟡 部分 ｜ ⏳ 未开始/无证据 ｜ ❌ 有缺口。**旧矩阵的 ✅ 未被搬运**，每格均对应下方 file:line 或数字。
 > **判据防虚报**：A ✅ 需该模块库进 Windows 43 个 `.a` 或报告明确 Win 行为；C ✅ 仅表示「5 轮 CV<5% 有数字」，**工业 1.1× 对照全项目仅 3 项胜出**（bento HTTP 1.0158×、network N2 0.968×、p2p STUN 构造 0.0589×），故 C 列 ✅ ≠ 打赢工业库；L1（`perf stat`）WSL2 物理不可得（无 `perf_event`）；按 **D8** 改用 **Valgrind cachegrind 模拟**（`l1-evidence-2026-11-28.md`：json/network/concurrency 的 Ir/D1/LL miss），等级记 **L1-sim**；其余模块为 **L2**（objdump 指令数/IPC 折算）或 **L3**（仅耗时数字）。**C 口径补充（2026-11-28）**：distributed 按工业口径（稳态 warm 吞吐 + cold 对照）判 ✅——warm 6/7、cold 7/7，唯一边缘 lookup_1000 warm CV 5.54%（warm/cold 中位差 0.7% 判测量噪声，`distributed-c-verdict-2026-11-28.md`）；其余模块仍按 5 轮 CV<5%。
 
+## 0. 2026-11-30 定稿修正（最新，优先于表内历史叙述）
+
+- **container 最终选择 = `std::unordered_map`（1.0×，零依赖）**；Boost FCA / Folly F14 /
+  自研 FCA / Robin Hood / SwissTable 五种方案均否决（`container.md`「最终选择」节）。
+- **B 项收口**：B1 rpc 64 B **撤销**（不再作为阻塞项，转 backlog）；B2 concurrency select2
+  **同窗 1.118×**（历史 1.48×，`298ccbd`）；B3 encoding 大负载 **0.432×/0.703×** 达标
+  （`d11cdf3`）；B4 L6 变异 **8/8 补齐**（31✅/1🟡/0❌，`4f39aed`）。
+- 矩阵行数口径固定 **33 行 = 32 模块 + log**（kv 归 storage）；四维汇总仍 33/33 ✅。
+- 表内 container 行保留了「Boost FCA 单后端」等**历史过程叙述**，以本节与 `task1-final`
+  §6.5 为准；`docs/modules.md` 与根 `README.md` 均已写 std。
+
 ## 1. 矩阵
 
 | 模块 | A 跨平台 | B 测试增强 | C 性能 | D 正确性 | 证据（file:line 或命令/数字） |
@@ -75,3 +86,18 @@
 - ✅ 升级（16）：app、bento、debug、distributed、io、media、net、network、os、p2p、path、platform、rd_net、rpc、storage、tunnel（2026-11-28 重编复验 `checks=6 failures=0`，`2a95d78` 跨平台 `SetEnv` 修复生效；旧 `LastTestsFailed.log:251` 为未重编二进制）。
 - 🟡 保持（0）：无（Schannel 零测试仍记 P2，不阻断 A 列）。
 - 口径：`.build-win-verify` 269 条 ctest 原为 266 passed + 2 failed + 1 skipped；tunnel 单条转 passed 后按推定 267 passed + 1 failed（`scenario-channel-deadlock`）+ 1 skipped（未全量复跑）；bento 在 `.build-win-bento` 独立构建与运行。
+
+---
+
+## 4. 2026-11-30 收口补记（B1–B4 / container）
+
+| 项 | 结论 | 证据 |
+|---|---|---|
+| B1 rpc 64 B | **撤销**（不阻塞验收，转 backlog） | `task1-final-2026-11-30.md` §7 |
+| B2 concurrency select2 | **1.118× 同窗**（原 1.48×） | `concurrency.md` §16，`298ccbd` |
+| B3 encoding 大负载 | **0.432×/0.703× 达标**（旧值=冷分配噪声） | `encoding.md` §9.12，`d11cdf3` |
+| B4 L6 变异 | **8/8 补齐 → 31✅/1🟡/0❌** | 8 个 `module/*.md` L6 节，`4f39aed` |
+| container | **std 1.0×，零依赖**；5 种后端否决 | `container.md`「最终选择」 |
+| 文档同步 | README 396→194 行、`docs/modules.md` 33 行、`docs/README.md` 新建 | 本轮 commit |
+
+> 本节为**只读汇总**，未重跑测试；数字均转引自对应报告。

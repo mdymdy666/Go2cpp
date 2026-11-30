@@ -255,3 +255,20 @@
 - [ ] **S1–S11 稳健性**：TSan/LSan 全绿、限流生效、降级可用、kill -9 数据一致、1000 并发压测 P99 ≤500 ms
 - [ ] **UI 全方位**：每页 3 状态、E2E 全链路、移动端适配、截图对比
 - [ ] 依赖：除 SQLite/LevelDB 外无第三方（ffmpeg 作为媒体工具可接受，需文档注明）
+
+---
+
+## 第六部分：本轮实现状态（2026-11-30 收口）
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| 数据契约（30 用户 / 60 有声视频 / 1–5 标签） | ✅ 已实现 | `scripts/seed_data.py`、`main.cpp --check`、`scripts/verify_seed.py` |
+| 账号体系（注册/登录/登出/me，PBKDF2+token） | ✅ 已实现 | `server/auth.{h,cpp}`、`server/security.{h,cpp}` |
+| Feed/视频/详情/评论/点赞/关注/统计 | ✅ 15 条路由（HEAD `4f39aed`） | `server/handlers.cpp`、`server/router.h` |
+| 发布（含 multipart 上传、草稿、转码复用 media_pipeline） | ✅ 已实现（工作区扩展中） | `server/multipart.{h,cpp}`、`media/media_pipeline.*` |
+| 6 页 UI（Feed/搜索/发布/消息/主页/详情） | ✅ 已实现 + headless 截图 | `static/index.html`、`static/app.js`、`static/screenshots/` |
+| 消息/通知分页、幂等点赞/关注 | ✅ 已实现 | `store/dao_social.cpp`、`store/dao.cpp` |
+| S1–S11 稳健性（限流/降级/幂等/重试/恢复/可观测/安全） | 🟡 部分（骨架 + 关键路径） | 见 `user/modules/app/douyin/README.md` |
+| 部署（systemd/容器）与压测 S10 | ⏳ 未做 | 待后续 |
+
+> 本表只列**已有代码/脚本可指认**的项；未实现项如实标 ⏳，不写成通过。

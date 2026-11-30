@@ -1,52 +1,102 @@
-# 模块目录与依赖边界
+# 模块索引（33 行 = 32 模块 + log）
 
-项目保留 `go2cpp` 命名空间和原有根路径头文件，源码按职责拆分。本文件是模块索引；
-各模块的语义、兼容性边界与扩展契约分别见 `docs/design.md`、`docs/compatibility.md`
-和 `docs/extensibility.md`。
+> 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `4f39aed`。
+> 口径：**33 行 = 32 模块 + log（kv 归 storage）**；`douyin` 是 `user/` 下的应用示例，
+> 不占矩阵行。四维（A 跨平台 / B 测试增强 / C 性能 / D 正确性）逐格证据见
+> [`longrun/30-module-matrix.md`](longrun/30-module-matrix.md)；D2 核心比值结论见
+> [`reports/t3/task1-final-2026-11-30.md`](reports/t3/task1-final-2026-11-30.md)。
+> 全量 ctest **396/396**（`.build-p204`）；9 个 standalone 项目见 [`reports/split/`](reports/split/)。
 
-## 1. 源码目录与 CMake target
+## 1. 模块表（每模块一行）
+
+| # | 模块 | 职责 | 主报告 |
+|---:|---|---|---|
+| 1 | `app` | 应用层流表框架：9B 帧头、流状态机、两级窗口 + WFQ、资源分块/校验/续传、KV 流、Bento/HTTP 传输适配 | [app.md](reports/t3/module/app.md) |
+| 2 | `bento` | LinkServer / HttpServer / OmniServer，BWE、帧编解码、UDP 批量 | [bento.md](reports/t3/module/bento.md) |
+| 3 | `bufio` | 带缓冲 IO：`Reader`/`Writer`/`Scanner`，合并小块读写、`SplitFunc` 切 token（对齐 Go `bufio`） | [bufio.md](reports/t3/module/bufio.md) |
+| 4 | `compress` | gzip/snappy/lz4/zstd 抽象 + DEFLATE 实现、压比与吞吐对照 | [compress.md](reports/t3/module/compress.md) |
+| 5 | `concurrency` | Scheduler（G/M/P）、Fiber 与栈、FiberLocal、Context、ContextChannel、同步原语、Future、Timer 的**实现层** | [concurrency.md](reports/t3/module/concurrency.md) |
+| 6 | `config` | `ConfigVar<T>`、INI 快照、变更监听与热加载事务 | [config.md](reports/t3/module/config.md) |
+| 7 | `container` | **`UnifiedMap = std::unordered_map`**（零依赖、语义一致）+ KInline 容器族 | [container.md](reports/t3/module/container.md) |
+| 8 | `debug` | 只读事件环、等待图、诊断通道、`DebugServer` 能力位 | [debug.md](reports/t3/module/debug.md) |
+| 9 | `distributed` | 服务注册/发现、租约/心跳、watch、批量采集 | [distributed.md](reports/t3/module/distributed.md) |
+| 10 | `encoding` | JSON/CSV/binary/base64/hex、reflect codec 桥接 | [encoding.md](reports/t3/module/encoding.md) |
+| 11 | `error` | 错误链 `Error/Wrap/Is/As/Unwrap/Join`、错误码 | [error.md](reports/t3/module/error.md) |
+| 12 | `frame` | 9B 帧编解码、`FrameView`/`SplitFrames`/`EncodeInto` | [frame.md](reports/t3/module/frame.md) |
+| 13 | `hash` | SHA-256（SHA-NI 汇编）/CRC32、`DigestMany` 批量 | [hash.md](reports/t3/module/hash.md) |
+| 14 | `io` | epoll `IOManager`、FD 管理、FD generation 关闭保护、tickle 唤醒 | [io.md](reports/t3/module/io.md) |
+| 15 | `json` | JSON 解析/序列化、数字精度契约、错误路径 | [json.md](reports/t3/module/json.md) |
+| 16 | `logging` | 日志等级、Formatter/Sink、Logger 父级传播、异步批量写 | [logging.md](reports/t3/module/logging.md) |
+| 17 | `log` | 编译期裁剪宏 + `SinkRegistry`（`compile_off` 0 指令） | [log.md](reports/t3/module/log.md) |
+| 18 | `math` | Go `math` 语义的数学函数与常量 | [math.md](reports/t3/module/math.md) |
+| 19 | `media` | SRTP/DTLS、jitter buffer、视频编解码管线 | [media.md](reports/t3/module/media.md) |
+| 20 | `metrics` | 计数器/直方图/标签、Prometheus 导出 | [metrics.md](reports/t3/module/metrics.md) |
+| 21 | `net` | 地址、字节缓冲、Framer、FEC、模拟网络 | [net.md](reports/t3/module/net.md) |
+| 22 | `network` | Socket/Address/HTTP/SSE/WebSocket/HTTP2/QUIC 薄封装、Hook | [network.md](reports/t3/module/network.md) |
+| 23 | `os` | 文件句柄、目录遍历、符号链接、环境变量、`Args`、`StatMany` | [os.md](reports/t3/module/os.md) |
+| 24 | `p2p` | STUN（RFC 5389 子集）、NAT 检测、ICE、打洞、简化 TURN、`P2PChannel` | [p2p.md](reports/t3/module/p2p.md) |
+| 25 | `path` | Go `filepath` 语义：Join/Clean/Match/Rel | [path.md](reports/t3/module/path.md) |
+| 26 | `platform` | 平台能力位、syscall 封装、跨平台差异显式化 | [platform.md](reports/t3/module/platform.md) |
+| 27 | `rd_net` | 非阻塞 UDP/TCP 四态 Socket、单线程 EventLoop、协议注入、可靠性骨架 | [rd_net.md](reports/t3/module/rd_net.md) |
+| 28 | `reflect` | 字段反射、编译期元信息、codec 桥接 | [reflect.md](reports/t3/module/reflect.md) |
+| 29 | `relay` | 中继管道、半关闭、心跳/租约、连接注册表 | [relay.md](reports/t3/module/relay.md) |
+| 30 | `rpc` | 服务端/客户端/注册表、protobuf 风格编解码、流式 | [rpc.md](reports/t3/module/rpc.md) |
+| 31 | `storage` | SQLite（DB/ORM/迁移）、LevelDB 兼容 KV、memcache、队列、watch（`kv` 归此） | [storage.md](reports/t3/module/storage.md) |
+| 32 | `tools` | 错误链、defer/panic/recover、`SelectLoop`/`EventBatch`、默认调度器入口 | [tools.md](reports/t3/module/tools.md) |
+| 33 | `tunnel` | TCP/HTTP 隧道、TLS 控制面、`SetEnv` 跨平台 | [tunnel.md](reports/t3/module/tunnel.md) |
+
+## 2. 应用示例：douyin（不占矩阵行）
+
+| 项 | 内容 |
+|---|---|
+| 路径 | `user/modules/app/douyin/` |
+| 数据契约 | 30 用户、60 有声视频（AAC）、每视频 1–5 标签 |
+| API | 15 条路由（HEAD `4f39aed`）：feed/videos/users/评论/点赞/关注/stats 等 |
+| UI | 6 页：Feed / 搜索 / 发布 / 消息 / 个人主页 / 视频详情 |
+| 存储/服务 | SQLite WAL（9 表）+ `bento::HttpServer`，默认 `127.0.0.1:30080` |
+| 入口 | `--config` / `--data-dir` / `--check` / `--serve`；种子 `scripts/seed_data.py` |
+| 文档 | [douyin README](../user/modules/app/douyin/README.md)、[需求基线](plans/douyin-requirements-2026-11-30.md) |
+
+## 3. 源码目录与 CMake target
 
 | 目录 | 职责 | target |
 | --- | --- | --- |
 | `src/tools`、`include/go2cpp/tools` | 错误链、显式控制流（defer/panic/recover）、`SelectLoop`/`EventBatch`、默认调度器入口 | `go2cpp::error`、`go2cpp::control_flow` |
 | `src/concurrency`、`include/go2cpp/concurrency` | Scheduler（G/M/P）、Fiber 与栈、FiberLocal、Context、ContextChannel、同步原语、Future、Timer | `go2cpp::scheduler`、`go2cpp::fiber`、`go2cpp::context`、`go2cpp::channel`、`go2cpp::sync`、`go2cpp::future` |
 | `src/network`、`include/go2cpp/network` | IOManager 与 epoll 后端、FD 管理、Socket、Address、ByteArray、Framer、HTTP、SSE、WebSocket、Hook | `go2cpp::io`、`go2cpp::network`、`go2cpp::hook`（仅 Linux 共享库构建） |
-| `src/rd_net`、`include/go2cpp/rd_net` | JinShan `rd::net` 网络基础层：非阻塞 UDP/TCP 四态 Socket、单线程事件循环、协议挂载骨架、可靠传输原语（序号回绕、RTT、重传队列、拥塞控制接口） | `go2cpp::rd_net`（静态库，`GO2CPP_WITH_RD_NET` 默认 ON，见 `cmake/Go2CppRdNet.cmake`） |
-| `src/os`、`include/go2cpp/os` | 文件句柄（`os::File`：Open/Create/Read/Write/Seek/Stat/Sync/Truncate）、目录遍历（`ReadDir`/`MkdirAll`/`RemoveAll`）、符号链接、环境变量、`Args` | `go2cpp::os` |
-| `src/os/monitor`、`include/go2cpp/os/monitor` | 主机指标采集：4 个 `/proc` 采集器（CPU/内存/磁盘/网络）+ 6 个 eBPF 采集器（net/syscall/sched/futex/tcp/fileio），`Aggregator` 周期聚合后经 `Pusher`/`HttpSnapshotSink` 送到 `Manager` 或文件/内存 sink | `go2cpp::os_monitor`（独立库，不并入 `go2cpp::os`；Windows 为空 INTERFACE 库，见 `cmake/Go2CppMonitor.cmake`） |
+| `src/rd_net`、`include/go2cpp/rd_net` | 非阻塞 UDP/TCP 四态 Socket、单线程事件循环、协议挂载骨架、可靠传输原语 | `go2cpp::rd_net`（静态库，`GO2CPP_WITH_RD_NET` 默认 ON） |
+| `src/os`、`include/go2cpp/os` | 文件句柄、目录遍历、符号链接、环境变量、`Args` | `go2cpp::os` |
+| `src/os/monitor`、`include/go2cpp/os/monitor` | 4 个 `/proc` 采集器 + 6 个 eBPF 采集器、`Aggregator`/`Pusher`/`Manager` | `go2cpp::os_monitor`（独立库；Windows 为空 INTERFACE 库） |
 | `src/logging`、`include/go2cpp/logging` | 日志等级、Formatter/Item、Sink、Logger 父级传播 | `go2cpp::log` |
 | `src/config`、`include/go2cpp/config` | `ConfigVar<T>`、INI 快照、变更监听与热加载事务 | `go2cpp::config` |
-| `src/bufio`、`include/go2cpp/bufio` | 带缓冲 IO：`Reader`/`Writer`/`Scanner` 三个装饰器，合并小块读写、按 `SplitFunc` 切 token（语义对齐 Go 的 `bufio` 包） | `go2cpp::bufio`（见 `cmake/Go2CppModules.cmake`，无独立 cmake 文件） |
-| `src/p2p`、`include/go2cpp/p2p` | STUN（RFC 5389 子集）、四类 NAT 检测、ICE 候选/信令、UDP 打洞、简化 TURN、TCP 同时打开、`P2PChannel` | `go2cpp::p2p`（默认 ON，见 `cmake/Go2CppP2P.cmake`） |
-| `src/app`、`include/go2cpp/app` | 应用层流表框架：9B 帧头、流状态机、两级窗口、依赖树 + WFQ、资源分块/校验/续传、KV 流、Bento/HTTP 传输适配 | `go2cpp::app`（默认 OFF，见 `cmake/Go2CppApp.cmake`） |
-| `include/go2cpp/cache` | header-only 缓存策略：LRU/LRU-K/2Q/W-TinyLFU/GDSF/ARC/CLOCK + 工厂/分片/线程安全装饰器 | `go2cpp::cache`（INTERFACE，见 `cmake/Go2CppCache.cmake`） |
+| `src/bufio`、`include/go2cpp/bufio` | `Reader`/`Writer`/`Scanner` 三个装饰器 | `go2cpp::bufio` |
+| `src/p2p`、`include/go2cpp/p2p` | STUN、NAT 检测、ICE 候选/信令、打洞、TURN、`P2PChannel` | `go2cpp::p2p`（默认 ON） |
+| `src/app`、`include/go2cpp/app` | 应用层流表框架 + Gateway/RoomHub/singleflight/一致性哈希 | `go2cpp::app`（默认 OFF） |
+| `include/go2cpp/cache` | header-only 7 种缓存策略 + 工厂/分片/线程安全装饰器 | `go2cpp::cache`（INTERFACE） |
 | 仅头文件 | 聚合 umbrella，导出全部模块 target 与 `include/` 路径 | `go2cpp::runtime`（INTERFACE） |
 
-`GO2CPP_MODULE_TARGETS` 共 24 个常驻 target（`error`/`control_flow`/`context`/`channel`/`scheduler`/`fiber`/
-`sync`/`future`/`io`/`network`/`log`/`config`/`reflect`/`os`/`math`/`rand`/`path`/`container`/`compress`/
-`encoding`/`hash`/`metrics`/`debug_event`/`debug`），Linux 共享构建再追加条件编译的 `go2cpp_hook`
-（25 个）；另有 `go2cpp_p2p`、`go2cpp_app`、`go2cpp_cache` 三个新模块 target，它们不进入
-`GO2CPP_MODULE_TARGETS` 与 `install(EXPORT)`。再加 1 个 `go2cpp::runtime` 聚合 target；完整别名清单见
-`cmake/Go2CppModules.cmake` 的 `add_library(... ALIAS ...)` 段。转译代码只需包含
-`go2cpp/runtime.hpp`。
+`GO2CPP_MODULE_TARGETS` 共 24 个常驻 target（`error`/`control_flow`/`context`/`channel`/
+`scheduler`/`fiber`/`sync`/`future`/`io`/`network`/`log`/`config`/`reflect`/`os`/`math`/`rand`/
+`path`/`container`/`compress`/`encoding`/`hash`/`metrics`/`debug_event`/`debug`），Linux 共享构建
+再追加条件编译的 `go2cpp_hook`；另有 `go2cpp_p2p`、`go2cpp_app`、`go2cpp_cache` 三个模块 target，
+它们不进入 `GO2CPP_MODULE_TARGETS` 与 `install(EXPORT)`。完整别名清单见
+`cmake/Go2CppModules.cmake`。
 
-## 2. 头文件布局
+## 4. 头文件布局
 
-- `include/go2cpp/*.hpp`（部分模块另有同名 `.h`）：根路径**转发头**，仅为兼容旧
-  include 而保留，不重复定义类。
+- `include/go2cpp/*.hpp`（部分模块另有同名 `.h`）：根路径**转发头**，仅为兼容旧 include 保留。
 - `include/go2cpp/{concurrency,tools,network,logging,config,scheduler}/`：模块真实定义。
-- `include/go2cpp/os/`：`file.hpp`（文件句柄与错误码）、`os.hpp`（环境变量 / `Args` / `Exit`）、`dir.hpp`（目录遍历与符号链接）。
-- `include/go2cpp/network/http2/`：HTTP/2 全栈 —— `hpack.hpp`（含 Huffman 码表 `huffman_tables.inc`）、`frame.hpp`（帧层）、`stream_state.hpp`（流状态机）、`connection.hpp`（连接层）、`transport.hpp` / `fiber_transport.hpp` / `tls_transport.hpp`（IO 抽象与三种实现）。
-- `include/go2cpp/network/quic/`：picoquic 薄封装 —— `picoquic_connection.hpp` / `src/network/quic/picoquic_connection.cpp`（`GO2CPP_WITH_PICOQUIC`，默认 OFF）。自研 varint/packet/frame 已删除，**不要在任何文档或接口里承诺自研 QUIC**。
+- `include/go2cpp/os/`：`file.hpp`、`os.hpp`、`dir.hpp`。
+- `include/go2cpp/network/http2/`：HPACK（含 Huffman 表）、帧层、流状态机、连接层、传输抽象。
+- `include/go2cpp/network/quic/`：picoquic 薄封装（`GO2CPP_WITH_PICOQUIC`，默认 OFF）；
+  **自研 varint/packet/frame 已删除，不要承诺自研 QUIC**。
+- `include/go2cpp/core/`：`parking_condition.hpp`、`status.hpp`、`timer.hpp`（非稳定公共 API）。
+- `include/go2cpp/detail/`：`context_backend.hpp`（Linux x86_64 用自有 ABI；
+  **Boost.Context 回退路径已移除**，见 `container` 最终选择）。
 
-- `include/go2cpp/core/`：`parking_condition.hpp`、`status.hpp`、
-  `timer.hpp`。供同步与 IO 复用的核心设施，**不属于稳定公共 API**。
-- `include/go2cpp/detail/`：`context_backend.hpp`，Fiber 上下文后端声明
-  （Linux x86_64 为 Go2Cpp 自有 ABI，其他平台回退 Boost.Context），属实现细节。
+## 5. 依赖边界
 
-## 3. 依赖边界
-
-`cmake/Go2CppModules.cmake` 中的 `target_link_libraries` 依赖如下：
+`cmake/Go2CppModules.cmake` 中的 `target_link_libraries` 依赖：
 
 | target | PUBLIC 依赖 |
 | --- | --- |
@@ -58,62 +108,21 @@
 | `go2cpp_io` | `go2cpp_context`、`go2cpp_scheduler` |
 | `go2cpp_network` | `go2cpp_io`、`go2cpp_context`、`go2cpp_scheduler`、`go2cpp_sync` |
 | `go2cpp_config` | `go2cpp_scheduler`、`go2cpp_log` |
-| `go2cpp_os` | `go2cpp_config`（`src/os/config.cpp` 调 `Config::SaveToFile`） |
+| `go2cpp_os` | `go2cpp_config` |
 | `go2cpp_hook` | `go2cpp_io`、`go2cpp_fiber`、`${CMAKE_DL_LIBS}` |
-| `go2cpp_error`、`go2cpp_control_flow`、`go2cpp_log`、`go2cpp_fiber` | 仅 `Threads::Threads`；`go2cpp_fiber` 在非 native 上下文平台额外链接 `Boost::context` |
+| `go2cpp_error`、`go2cpp_control_flow`、`go2cpp_log`、`go2cpp_fiber` | 仅 `Threads::Threads`（**无 Boost**） |
 
-`go2cpp_network` 不再被 HTTP 业务代码反向依赖。`Socket` 通过 `IOManager::current()`
-选择 Fiber 等待，否则使用 poll。地址、字节缓冲和 Framer 不依赖调度器，可在线程
-环境单独使用。
+`go2cpp_network` 不再被 HTTP 业务代码反向依赖；`Socket` 通过 `IOManager::current()` 选择
+Fiber 等待，否则使用 poll。
 
-## 4. 测试与示例布局
+## 6. 测试、示例与 bench
 
-测试和示例按模块放入 `tests/{tools,concurrency,logging,network,os,debug,bufio,bento,p2p,app,cache}`
-与 `example/{tools,concurrency,logging,network,app}`。CMake 保持显式文件列表，便于审计和
-交叉编译，不使用 glob 隐藏新增源文件。新增测试与示例必须同时登记到
-`cmake/Go2CppTests.cmake`（或对应模块的 `Go2Cpp{Bento,P2P,App,Cache}.cmake`）；
-运行时会话的测试还须在 `tests/test_main.cpp` 注册以支持 `GO2CPP_TEST_FILTER`，
-示例须登记进 `example/README.md` 的速查表。
+测试和示例按模块放入 `tests/{tools,concurrency,logging,network,os,debug,bufio,bento,p2p,app,cache}`、
+`tests/{frame,json,hash,encoding,reflect,math,path,platform,rd_net,relay,rpc,storage,tunnel,container}`
+与 `example/{tools,concurrency,logging,network,app}`。CMake 保持显式文件列表，不使用 glob；
+新增测试必须登记到 `cmake/Go2CppTests.cmake`（或 `Go2Cpp{Bento,P2P,App,Cache}.cmake`），
+运行时会话的测试还须在 `tests/test_main.cpp` 注册。
 
-### 4.1 bench 目标（2026-11-27 新增 8 个）
-
-2026-11-27 新增 8 个 bench 目标，**均不注册 ctest**，按 bench 惯例只构建可执行文件，
-手工 `taskset` 绑核运行；目标名、源文件与运行命令见各模块文档的「测试/性能」节：
-
-`go2cpp_fiber_channel_bench`（`tests/concurrency/bench_fiber_channel.cpp`）、
-`go2cpp_frame_bench`（`tests/frame/bench_frame.cpp`）、
-`go2cpp_bento_link_bench`（`tests/bento/bench_bento_link.cpp`）、
-`go2cpp_rd_net_bench`（`tests/rd_net/bench_rd_net.cpp`）、
-`go2cpp_config_bench`（`tests/bench/bench_config.cpp`）、
-`go2cpp_bench_net_protocols`（`tests/bench/bench_net_protocols.cpp`）、
-`go2cpp_bench_p2p_relay`（`tests/bench/bench_p2p_relay.cpp`）、
-`go2cpp_bench_debug_overhead`（`tests/debug/bench_debug_overhead.cpp`）。
-
-## 附：`os` 模块的接入状态
-
-**现状（`HEAD e2a5dec` 实测）**：`os` 已是正式模块，早期待办的五个步骤全部落地：
-
-- `add_library(go2cpp_os ...)` 存在（`cmake/Go2CppModules.cmake`，定位
-  `grep -n 'add_library(go2cpp_os'`），源文件 13 个
-  （`proc/dir/file/os/config/raw_io/io_capability/channel/shm/mq/pty/supervisor/pool.cpp`）；
-- `go2cpp_os` 已加入 `GO2CPP_MODULE_TARGETS`（同一文件的列表里，定位 `grep -n '^    go2cpp_os$'`）；
-- `add_library(go2cpp::os ALIAS go2cpp_os)`（定位 `grep -n 'go2cpp::os ALIAS'`）；
-- `target_link_libraries(go2cpp_os PUBLIC go2cpp_config PRIVATE go2cpp_io)`
-  （定位 `grep -n 'target_link_libraries(go2cpp_os'`），与 §3 表中 `go2cpp_os` 一行一致；
-- `go2cpp::runtime` umbrella 已导出它（`target_link_libraries(go2cpp_runtime INTERFACE ...)`
-  的源列表里含 `go2cpp_os`，定位 `grep -n 'go2cpp_config go2cpp_os'`）。
-
-> 这一节**不写死行号**：`cmake/Go2CppModules.cmake` 正在并行修改，行号持续漂移
-> （2026-11-08 实测 `add_library`/`target_link_libraries`/别名/列表/runtime 分别在
-> 284/298/414/488/597），一律用上面的 `grep -n` 定位。
-
-> **历史口径（2026-10 早期，勿再引用）**：当时 `src/os/*.cpp` 只被
-> `cmake/Go2CppTests.cmake` 的测试 target 直接编译，没有独立库、没有
-> `libgo2cpp_os.so`，`go2cpp::runtime` 也不导出，因此下游只 include 头文件会链接失败。
-> 当时的接入清单是：1) `add_library(go2cpp_os src/os/dir.cpp src/os/file.cpp src/os/os.cpp src/os/config.cpp)`
-> 2) 加进 `GO2CPP_MODULE_TARGETS` 3) 加 `go2cpp::os` 别名
-> 4) `target_link_libraries(go2cpp_os PUBLIC go2cpp_config)` 5) 加进 `go2cpp::runtime`。
-> 其中第 1 步的旧源文件列表已被现行 13 个文件取代，**不要照抄**。
->
-> **验证方式仍然有效**（不要只编译）：写一个只 `#include <go2cpp/os/file.hpp>`、
-> 不编译源文件的小目标，链接 `-lgo2cpp_os` 能通过，才算真正接入。
+bench 目标（8 个，均不注册 ctest，手工 `taskset` 运行）：`go2cpp_fiber_channel_bench`、
+`go2cpp_frame_bench`、`go2cpp_bento_link_bench`、`go2cpp_rd_net_bench`、`go2cpp_config_bench`、
+`go2cpp_bench_net_protocols`、`go2cpp_bench_p2p_relay`、`go2cpp_bench_debug_overhead`。
