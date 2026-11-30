@@ -1436,8 +1436,17 @@ void Api::Register(Router& router) {
         if (!video || video->status == "deleted") {
             return ErrorJson(http::Status::NotFound, "video_not_found");
         }
+        const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+        // 7.5 followers 档：仅作者本人与已关注者可看；其他人（含匿名）一律 404，
+        // 与私密档「不暴露视频存在性」的策略保持一致。
+        const Dao::VideoVisibility visibility = dao().GetVideoVisibility(video->id);
+        if (visibility.found && visibility.visibility == "followers" &&
+            (!auth || (auth->user_id != video->author_id &&
+                       !dao().IsFollowing(auth->user_id, video->author_id)))) {
+            return ErrorJson(http::Status::NotFound, "video_not_found");
+        }
         bool favorited = false;
-        if (auto auth = m_auth.Authenticate(Header(request, "authorization"))) {
+        if (auth) {
             if (dao().IsBlocked(auth->user_id, video->author_id)) {
                 return ErrorJson(http::Status::NotFound, "video_not_found");
             }

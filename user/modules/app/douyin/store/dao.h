@@ -172,6 +172,13 @@ public:
     /// @brief 关注 Tab：我关注的人（按关注时间倒序），供 handlers 过滤作者。
     std::vector<std::int64_t> ListFollowingIds(std::int64_t follower_id);
     std::optional<Video> GetVideo(std::int64_t id);
+    /// @brief 详情可见性（7.5）：found=false 表示视频不存在或已下架。
+    struct VideoVisibility {
+        bool found = false;
+        std::int64_t author_id = 0;
+        std::string visibility = "public";
+    };
+    VideoVisibility GetVideoVisibility(std::int64_t video_id);
     std::vector<Comment> ListComments(std::int64_t video_id, int limit);
 
     /// @brief 幂等点赞：已存在返回 true 且不重复计数。

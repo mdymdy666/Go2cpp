@@ -249,6 +249,25 @@ std::optional<Video> Dao::GetVideo(std::int64_t id) {
     return video;
 }
 
+Dao::VideoVisibility Dao::GetVideoVisibility(std::int64_t video_id) {
+    VideoVisibility info;
+    auto result = m_db.raw()->Query(
+        "SELECT author_id, visibility FROM videos WHERE id = ? AND taken_down = 0",
+        video_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return info;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return info;
+    }
+    info.found = true;
+    info.author_id = rows.Int64(0);
+    info.visibility = rows.Text(1);
+    return info;
+}
+
 std::vector<Comment> Dao::ListComments(std::int64_t video_id, int limit) {
     std::vector<Comment> comments;
     auto result = m_db.raw()->Query(
