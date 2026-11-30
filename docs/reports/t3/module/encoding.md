@@ -380,3 +380,50 @@ objdump -d --no-show-raw-insn /tmp/b64_new.o | grep -c '^ '
 - **已关闭**：① 分层图；② 所有权表；③ 拷贝计数；⑤ objdump 前后；⑦ 18 类前 5 + 物理下限；⑧ 新 API 覆盖；⑬ 真变异红→绿；⑭ 5 轮 CV + 同窗口 OpenSSL。
 - **部分**：⑮ Go 5 维 ≤1.1× ✅、OpenSSL 2 维 1.6–1.9× ❌、simdjson/Rust 未取证（🟡）；⑦ 只做前 5 类（13 类未做，🟡）。
 - **仍缺**：⑥ cachegrind/IPC（WSL2 PMU 受限，❌）；§1 D1–D6 的 P2/P3 未修（不在本轮阶段 1–5 范围）；`thread_local scratch` 只增不减（P3）仍在。
+
+## 9.12 B3 大负载复验与归因（2026-11-30 @298ccbd）
+
+### 9.12.1 同窗 5 轮（16 MiB，`taskset -c 10`，loadavg 0.24，1 轮预热 + 5 轮采样）
+
+| 口径 | 本模块 MiB/s（中位 / CV） | Go 1.27.1 MiB/s（中位 / CV） | 时间比（我/Go） | ≤1.1× |
+|---|---:|---:|---:|:-:|
+| 编码 compute（复用缓冲区） | **5028.8 / 2.44%** | 2170.5 / 1.18% | **0.432×** | ✅ |
+| 解码 compute（`DecodeTo`） | **2561.9 / 0.60%** | 1800.4 / 0.22% | **0.703×** | ✅ |
+| 编码 alloc（`EncodeToString`） | 4880.8 / 35.4%（首轮冷页） | 1399.1 / 24.7% | 0.287× | ✅ |
+| 解码 alloc（`Decode`） | 1954.8 / 18.0%（首轮冷页） | 1520.2 / 2.47% | 0.778× | ✅ |
+
+复跑命令（新增 `bench/encoding/bench_b3_16m.cpp` 与 `bench/encoding/go_b3_16m.go`）：
+
+```bash
+g++ -std=c++17 -O2 -Iinclude bench/encoding/bench_b3_16m.cpp src/encoding/base64.cpp src/error/legacy.cpp -o /tmp/bench_b3_16m
+taskset -c 10 /tmp/bench_b3_16m
+GO111MODULE=off taskset -c 10 go run bench/encoding/go_b3_16m.go
+```
+
+### 9.12.2 归因（不粉饰）
+
+- **Go 1.27.1 没有 AVX2/汇编实现**：`/usr/local/go/src/encoding/base64/` 只有 `base64.go`、`base64_test.go`、`example_test.go`；`grep -rn "asm\|avx"` 仅命中纯 Go 的 `assemble32/assemble64`。任务书「Go 用 asm_amd64.s 的 AVX2」前提**不成立**，不存在「SSSE3 比 AVX2 窄 1.46×」的宽度差。
+- 本模块编码 = SSSE3（12 B → 16 字符/轮），对 Go 纯 Go 标量 **2.32× 吞吐**；解码 = 8 字符批量 OR + 256 项直查表，对 Go **1.42×**。
+- 旧 `1.46×/1.22×` 的来源是**测量口径**：旧 bench 只跑 3 轮、无预热，`EncodeToString`/`Decode` 每轮新分配 16–22 MiB（大块 malloc 走 mmap/munmap，首轮缺页）。同机连跑旧 bench 三次，大负载编码中位 **1203.5 → 445.4 → 408.5 → 354.5 MiB/s**（波动 >3×），同窗口还有 `bench_channel_b` 占 107% CPU。该比值是冷分配/缺页与邻进程噪声的复合，不是稳定 SIMD 宽度差。
+
+### 9.12.3 物理下限（2.5 GHz，L1 命中）
+
+- 编码：5028.8 MiB/s = 5.27 GB/s = **2.11 B/cycle**。SSSE3 每 12 B 约 23 uops、4-wide 上限 ≈ 2.09 B/cycle；实测与估算上限同量级（≈100%），已接近当前 ISA 宽度的指令吞吐边界。
+- 解码：2561.9 MiB/s = 2.69 GB/s = **1.08 B/cycle**。标量 8 字符循环约 26 uops、上限 ≈ 1.23 B/cycle；实测为上限的 **87%**。
+- **AVX2 解码未做**（如实记录）：它可把解码上限抬到约 4 B/cycle，但当前时间比已 0.703×（≤1.1×），且 Go 无 SIMD；引入 AVX2 还要处理任意字母表与非法字符错误位置回退，收益只是扩大已达标裕度，不改变验收结论，故本轮不做、不冒充达标必需项。
+
+### 9.12.4 结论
+
+- 对 Go 的时间比：编码 compute **0.432×**、解码 compute **0.703×**，均 ≤1.1×；旧 1.46×/1.22× 为 3 轮冷分配噪声，不能复现为稳定比值。
+- 8 模块 L6 之一：见 9.13（本轮新增解码表变异红→绿）。
+
+## 9.13 L6 变异复验（2026-11-30，B4 补齐 @298ccbd）
+
+| 项 | 证据 |
+|---|---|
+| 变异点 | `include/go2cpp/encoding/base64.hpp:166`：`m_decode[...] = static_cast<std::int8_t>(i);` → `static_cast<std::int8_t>(i + 1);`（解码表整体错位） |
+| 红 | `g++ -std=c++17 -O2 -Iinclude -Itests tests/encoding/*.cpp src/encoding/*.cpp src/error/legacy.cpp -o /tmp/t_enc && /tmp/t_enc` → **67 条 check/REQUIRE 失败**（`test_base64.cpp:279/298/317` 等）后中止，rc=134 |
+| 还原 | `git checkout -- include/go2cpp/encoding/base64.hpp` |
+| 绿 | 同命令 → `[encoding] all checks passed`，rc=0 |
+
+**结论**：改坏→红→还原→绿成立；变异已还原，工作区无该文件改动。
