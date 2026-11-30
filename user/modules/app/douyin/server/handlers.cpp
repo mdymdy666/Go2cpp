@@ -1722,6 +1722,7 @@ void Api::Register(Router& router) {
                            if (!task_id.empty()) {
                                body += ",\"task_id\":\"" + task_id + "\"";
                            }
+                           body += ",\"kind\":\"" + JsonEscape(video->kind) + "\"";
                            body += ",\"video\":" + VideoJson(*video, false) + "}";
                            return Json(http::Status::Ok, std::move(body));
                        }
@@ -1776,9 +1777,25 @@ void Api::Register(Router& router) {
                        m_data_dir + "/media/" + transcoded_rel;
                    const std::string cover_abs = m_data_dir + "/media/" + cover_rel;
 
-                   // 不在请求线程做 ffmpeg probe：全局 DB 锁下 probe 会阻塞其它
-                   // 请求 ~80 ms（压测 P99 敏感）；转码完成后由队列回写正确元数据。
+                   // 时长策略（2026-11-30）：上传入口必须服务端探测时长。
+                   // ffprobe 只读容器头（几十毫秒），且发生在建行/DB 写之前，
+                   // 不占用全局 DB 锁；>60 分钟直接 400，避免脏行入队。
+                   MediaPipeline pipeline;
                    MediaProbe probe;
+                   std::string probe_error;
+                   if (!pipeline.Probe(input_abs, &probe, &probe_error) ||
+                       probe.duration_seconds <= 0.0) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_media",
+                                        "无法读取视频时长：" + probe_error);
+                   }
+                   const std::int64_t duration_ms =
+                       static_cast<std::int64_t>(probe.duration_seconds * 1000.0);
+                   if (duration_ms > MAX_VIDEO_DURATION_MS) {
+                       const std::int64_t minutes = (duration_ms + 59999) / 60000;
+                       return ErrorJson(http::Status::BadRequest, "video_too_long",
+                                        "视频最长 60 分钟，当前 " +
+                                            std::to_string(minutes) + " 分钟");
+                   }
 
                    // 队列已满时先拒绝，避免写入「永远不会被转码」的脏行。
                    if (m_queue != nullptr) {
@@ -1804,8 +1821,8 @@ void Api::Register(Router& router) {
                    if (cover_it != form.files.end()) {
                        input.cover_path = "media/" + cover_it->second.saved_path;
                    }
-                   input.duration_ms = static_cast<std::int64_t>(
-                       probe.duration_seconds > 0 ? probe.duration_seconds * 1000 : 5000);
+                   input.duration_ms = duration_ms;
+                   input.kind = VideoKindForDuration(duration_ms);
                    input.width = probe.width > 0 ? probe.width : 640;
                    input.height = probe.height > 0 ? probe.height : 360;
                    input.audio_codec = probe.has_audio ? probe.audio_codec : "aac";
@@ -1846,6 +1863,7 @@ void Api::Register(Router& router) {
                    }
                    std::string body = "{\"idempotent\":false,\"async\":";
                    body += m_queue != nullptr ? "true" : "false";
+                   body += ",\"kind\":\"" + JsonEscape(created->kind) + "\"";
                    body += ",\"video_id\":" + std::to_string(created->id);
                    if (!task_id.empty()) {
                        body += ",\"task_id\":\"" + task_id + "\"";
@@ -1920,7 +1938,8 @@ void Api::Register(Router& router) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
                    }
                    return Json(http::Status::Ok,
-                               "{\"ok\":true,\"video\":" + VideoJson(*video, false) + "}");
+                               "{\"ok\":true,\"kind\":\"" + JsonEscape(video->kind) +
+                                   "\",\"video\":" + VideoJson(*video, false) + "}");
                });
 
     // ---------------- 转码任务状态 + 分片上传（S6.3 / 500MB） ----------------
@@ -2192,15 +2211,33 @@ void Api::Register(Router& router) {
                        return ErrorJson(http::Status::BadRequest, "invalid_media",
                                         "合并结果不是 MP4/MOV（缺 ftyp）");
                    }
-                   // 同上：合并后不在请求线程 probe（转码完成回写元数据）。
+                   // 时长策略（2026-11-30）：合并完成后服务端探测；超限删除
+                   // 临时合并文件并 400，避免 >60 分钟视频落盘/入库。
+                   MediaPipeline pipeline;
                    MediaProbe probe;
+                   std::string probe_error;
+                   if (!pipeline.Probe(merged_abs, &probe, &probe_error) ||
+                       probe.duration_seconds <= 0.0) {
+                       fs::remove(merged_abs, ec);
+                       return ErrorJson(http::Status::BadRequest, "invalid_media",
+                                        "无法读取视频时长：" + probe_error);
+                   }
+                   const std::int64_t duration_ms =
+                       static_cast<std::int64_t>(probe.duration_seconds * 1000.0);
+                   if (duration_ms > MAX_VIDEO_DURATION_MS) {
+                       fs::remove(merged_abs, ec);
+                       const std::int64_t minutes = (duration_ms + 59999) / 60000;
+                       return ErrorJson(http::Status::BadRequest, "video_too_long",
+                                        "视频最长 60 分钟，当前 " +
+                                            std::to_string(minutes) + " 分钟");
+                   }
                    NewVideo input;
                    input.author_id = auth->user_id;
                    input.title = meta.at("title");
                    input.description = meta.at("description");
                    input.video_path = "media/" + merged_rel;
-                   input.duration_ms = static_cast<std::int64_t>(
-                       probe.duration_seconds > 0 ? probe.duration_seconds * 1000 : 5000);
+                   input.duration_ms = duration_ms;
+                   input.kind = VideoKindForDuration(duration_ms);
                    input.width = probe.width > 0 ? probe.width : 640;
                    input.height = probe.height > 0 ? probe.height : 360;
                    input.audio_codec = probe.has_audio ? probe.audio_codec : "aac";

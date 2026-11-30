@@ -21,6 +21,21 @@ struct User {
     std::string status = "active";
 };
 
+// ---------------- 视频时长策略（2026-11-30） ----------------
+// 真实抖音（调研见 README「视频时长策略」）：普通用户短视频 15–60 秒；
+// 创作者长视频 1–15 分钟（部分 30 分钟）；PC 创作平台最长 60 分钟。
+// 本实现采取「短视频 ≤60 秒，长视频 1–60 分钟，超过 60 分钟拒绝上传」的简化规则：
+//   * 上限是硬拒绝（HTTP 400 video_too_long），不是截断/转码；
+//   * 分类只做展示标签，不改变播放与转码流程。
+constexpr std::int64_t MAX_VIDEO_DURATION_MS = 60LL * 60 * 1000;  // 60 分钟
+constexpr std::int64_t SHORT_VIDEO_MAX_MS = 60LL * 1000;          // 60 秒
+
+/// @brief 按时长归类：≤60 秒 = "short"，其余 = "long"。
+/// 调用方保证 duration_ms 已通过 MAX_VIDEO_DURATION_MS 校验。
+inline std::string VideoKindForDuration(std::int64_t duration_ms) {
+    return duration_ms <= SHORT_VIDEO_MAX_MS ? "short" : "long";
+}
+
 struct Video {
     std::int64_t id = 0;
     std::int64_t author_id = 0;
@@ -30,6 +45,8 @@ struct Video {
     std::string video_path;
     std::string cover_path;
     std::int64_t duration_ms = 0;
+    /// @brief "short"（≤60 秒）/ "long"（1–60 分钟），由 duration_ms 推导后落库。
+    std::string kind = "short";
     int width = 0;
     int height = 0;
     std::string audio_codec;
@@ -129,6 +146,7 @@ inline std::string ToJson(const Video& video) {
            "\",\"video\":\"" + JsonEscape(video.video_path) +
            "\",\"cover\":\"" + JsonEscape(video.cover_path) +
            "\",\"duration_ms\":" + std::to_string(video.duration_ms) +
+           ",\"kind\":\"" + JsonEscape(video.kind) + "\"" +
            ",\"width\":" + std::to_string(video.width) +
            ",\"height\":" + std::to_string(video.height) +
            ",\"audio_codec\":\"" + JsonEscape(video.audio_codec) +

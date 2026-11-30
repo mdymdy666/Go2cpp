@@ -56,12 +56,16 @@ bool Dao::ApplyTranscodedMedia(std::int64_t video_id, std::string_view video_pat
         m_last_error = begin.ToString();
         return false;
     }
+    // 转码产物是最终时长：kind 按真实 duration_ms 重新归类，避免上传时
+    // 容器头时长与转码后不一致造成标签错误。
     auto media_update = m_db.raw()->Exec(
         "UPDATE videos SET video_path = ?, cover_path = ?, duration_ms = ?, "
-        "width = ?, height = ?, has_audio = ?, audio_codec = ? WHERE id = ?",
+        "width = ?, height = ?, has_audio = ?, audio_codec = ?, kind = ? "
+        "WHERE id = ?",
         std::string(video_path), std::string(cover_path), duration_ms,
         static_cast<std::int64_t>(width), static_cast<std::int64_t>(height),
-        has_audio ? 1 : 0, std::string(audio_codec), video_id);
+        has_audio ? 1 : 0, std::string(audio_codec),
+        VideoKindForDuration(duration_ms), video_id);
     if (!media_update) {
         transaction.Rollback();
         m_last_error = media_update.Err().ToString();

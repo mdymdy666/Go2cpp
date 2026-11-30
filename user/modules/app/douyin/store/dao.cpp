@@ -19,7 +19,7 @@ constexpr const char* kVideoColumns =
     "v.id, v.author_id, u.nickname, v.title, v.description, v.video_path, "
     "v.cover_path, v.duration_ms, v.width, v.height, v.audio_codec, v.has_audio, "
     "v.status, v.like_count, v.comment_count, v.favorite_count, v.share_count, "
-    "v.play_count, v.created_at";
+    "v.play_count, v.created_at, v.kind";
 
 User ReadUser(const storage::Rows& row) {
     User user;
@@ -54,6 +54,10 @@ Video ReadVideo(const storage::Rows& row) {
     video.share_count = row.Int64(16);
     video.play_count = row.Int64(17);
     video.created_at = row.Int64(18);
+    video.kind = row.Text(19);
+    if (video.kind.empty()) {
+        video.kind = VideoKindForDuration(video.duration_ms);
+    }
     return video;
 }
 
@@ -575,11 +579,25 @@ bool Dao::EnsureAccountSchema(std::string* error) {
         {"videos", "visibility", "visibility TEXT NOT NULL DEFAULT 'public'"},
         {"videos", "pinned_at", "pinned_at INTEGER NOT NULL DEFAULT 0"},
         {"videos", "taken_down", "taken_down INTEGER NOT NULL DEFAULT 0"},
+        {"videos", "kind", "kind TEXT NOT NULL DEFAULT 'short'"},
     };
     for (const auto& spec : columns) {
         if (!EnsureColumn(m_db.raw(), spec.table, spec.column, spec.ddl, error)) {
             return false;
         }
+    }
+    // 时长分类回填：旧库新增 kind 列默认 short，按真实时长归一一次（幂等）。
+    // 62 个种子视频 5.2–40.1 s 全部 short；历史长视频（若有）自动改 long。
+    auto kind_backfill = m_db.raw()->Exec(
+        "UPDATE videos SET kind = CASE WHEN duration_ms <= ? THEN 'short' "
+        "ELSE 'long' END WHERE kind IS NULL OR kind = '' OR kind <> "
+        "CASE WHEN duration_ms <= ? THEN 'short' ELSE 'long' END",
+        SHORT_VIDEO_MAX_MS, SHORT_VIDEO_MAX_MS);
+    if (!kind_backfill) {
+        if (error != nullptr) {
+            *error = kind_backfill.Err().ToString();
+        }
+        return false;
     }
     // 两张新表：审计日志（10.5）与埋点（10.3）。CREATE IF NOT EXISTS 幂等。
     const char* tables =
@@ -873,8 +891,8 @@ std::vector<Dao::UserVideoRow> Dao::ListUserVideos(std::int64_t author_id,
         UserVideoRow row;
         row.video = ReadVideo(rows);
         row.video.tags = LoadTags(row.video.id);
-        row.pinned = rows.Int64(19) > 0;
-        row.visibility = rows.Text(20);
+        row.pinned = rows.Int64(20) > 0;
+        row.visibility = rows.Text(21);
         videos.push_back(std::move(row));
     }
     return videos;
@@ -1103,8 +1121,8 @@ std::vector<Dao::AdminVideoRow> Dao::ListVideosForAdmin(int limit, int offset,
         AdminVideoRow row;
         row.video = ReadVideo(rows);
         row.video.tags = LoadTags(row.video.id);
-        row.taken_down = rows.Int64(19) != 0;
-        row.visibility = rows.Text(20);
+        row.taken_down = rows.Int64(20) != 0;
+        row.visibility = rows.Text(21);
         rows_out.push_back(std::move(row));
     }
     return rows_out;

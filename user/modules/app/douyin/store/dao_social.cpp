@@ -24,7 +24,7 @@ constexpr const char* kVideoColumns =
     "v.id, v.author_id, u.nickname, v.title, v.description, v.video_path, "
     "v.cover_path, v.duration_ms, v.width, v.height, v.audio_codec, v.has_audio, "
     "v.status, v.like_count, v.comment_count, v.favorite_count, v.share_count, "
-    "v.play_count, v.created_at";
+    "v.play_count, v.created_at, v.kind";
 
 User ReadUser(const storage::Rows& row) {
     User user;
@@ -59,6 +59,10 @@ Video ReadVideo(const storage::Rows& row) {
     video.share_count = row.Int64(16);
     video.play_count = row.Int64(17);
     video.created_at = row.Int64(18);
+    video.kind = row.Text(19);
+    if (video.kind.empty()) {
+        video.kind = VideoKindForDuration(video.duration_ms);
+    }
     return video;
 }
 
@@ -197,12 +201,13 @@ std::optional<Video> Dao::CreateVideo(const NewVideo& input, std::string* error)
     auto inserted = m_db.raw()->Exec(
         "INSERT INTO videos(author_id, title, description, video_path, cover_path, "
         "duration_ms, width, height, video_codec, audio_codec, has_audio, status, "
-        "created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'h264', ?, ?, ?, "
+        "kind, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'h264', ?, ?, ?, ?, "
         "strftime('%s','now'))",
         input.author_id, input.title, input.description, input.video_path,
         input.cover_path, input.duration_ms, static_cast<std::int64_t>(input.width),
         static_cast<std::int64_t>(input.height), input.audio_codec,
-        input.has_audio ? 1 : 0, input.status);
+        input.has_audio ? 1 : 0, input.status,
+        input.kind.empty() ? VideoKindForDuration(input.duration_ms) : input.kind);
     if (!inserted) {
         transaction.Rollback();
         return fail(inserted.Err().ToString());
@@ -1943,9 +1948,9 @@ std::vector<WatchHistoryItem> Dao::ListWatchHistory(std::int64_t user_id, int li
         WatchHistoryItem item;
         item.video = ReadVideo(rows);
         item.video.tags = LoadTags(item.video.id);
-        item.progress_ms = rows.Int64(19);
-        item.duration_ms = rows.Int64(20);
-        item.updated_at = rows.Int64(21);
+        item.progress_ms = rows.Int64(20);
+        item.duration_ms = rows.Int64(21);
+        item.updated_at = rows.Int64(22);
         items.push_back(std::move(item));
     }
     return items;

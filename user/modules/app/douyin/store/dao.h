@@ -141,6 +141,8 @@ struct NewVideo {
     std::string video_path;
     std::string cover_path;
     std::int64_t duration_ms = 5000;
+    /// @brief 留空时 CreateVideo 按 duration_ms 推导（≤60 s = short，其余 long）。
+    std::string kind;
     int width = 640;
     int height = 360;
     std::string audio_codec = "aac";
