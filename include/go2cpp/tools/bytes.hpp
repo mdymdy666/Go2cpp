@@ -554,7 +554,16 @@ public:
 
     // ---- 容量与状态 ----
     /// 对应 `Buffer.Grow(n)`：保证还能再写 `n` 字节而不重新分配。
-    void Grow(std::size_t extra) { m_data.reserve(m_data.size() + extra); }
+    /**
+     * @brief 预留 `extra` 字节；`size() + extra` 超出 `max_size()` 时抛
+     *        `std::length_error`（避免加法回绕后“预留成功”却违背契约）。
+     */
+    void Grow(std::size_t extra) {
+        if (extra > m_data.max_size() - m_data.size()) {
+            throw std::length_error("bytes.Buffer: Grow size out of range");
+        }
+        m_data.reserve(m_data.size() + extra);
+    }
     /// 对应 `Buffer.Len`：**未读**字节数；越过末尾时为 0（不下溢）。
     std::size_t Len() const noexcept { return Available(); }
     /// 对应 `Buffer.Cap`。
@@ -575,7 +584,7 @@ public:
         m_read_offset = 0;
         m_last_op_was_read = false;
     }
-    /// 对应 `Buffer.Truncate(n)`：只保留前 `n` 字节（必须 `n <= Cap`）。
+    /// 对应 `Buffer.Truncate(n)`：只保留前 `n` 字节（要求 `n <= size()`，否则报错）。
     /**
      * @brief 对应 `Buffer.Truncate`：只保留前 n 字节。
      *

@@ -808,9 +808,13 @@ public:
         EnsureWritable();
         m_buffer.clear();
     }
-    /// 对应 `Builder.Grow`。
+    /// 对应 `Builder.Grow`；`size() + extra` 超出 `max_size()` 时抛
+    /// `std::length_error`（避免加法回绕后预留量不足）。
     void Grow(std::size_t extra) {
         EnsureWritable();
+        if (extra > m_buffer.max_size() - m_buffer.size()) {
+            throw std::length_error("strings.Builder: Grow size out of range");
+        }
         m_buffer.reserve(m_buffer.size() + extra);
     }
 

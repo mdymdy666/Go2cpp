@@ -99,7 +99,7 @@ inline std::tm GmtimeUtc(std::time_t seconds) noexcept {
  * ## 不变量
  * - `m_nanoseconds` 是唯一状态，所有运算返回新值、不修改自身；
  * - 单位换算按整数除法向零截断（与 Go 一致）；
- * - `Truncate`/`Round` 的 `unit == 0` 时原样返回。
+ * - `Truncate`/`Round` 的 `unit <= 0` 时原样返回（与 Go 1.20+ 一致）。
  */
 class Duration final {
 public:
@@ -111,8 +111,28 @@ public:
     }
 
     /// 从秒构造（浮点，对应 `time.Duration(seconds * float64(time.Second))`）。
+    /**
+     * @brief 把浮点秒转换为 int64 纳秒；超范围输入按边界饱和，**不产生 UB**。
+     *
+     * 直接 `static_cast<std::int64_t>(seconds * 1e9)` 在结果超出 int64 时是
+     * 未定义行为（UBSan `float-cast-overflow`），故先判边界：
+     * - `+inf` / 超过 `INT64_MAX` -> `INT64_MAX`；
+     * - `-inf` / 低于 `INT64_MIN` -> `INT64_MIN`；
+     * - `NaN` -> `0`（Go 对 NaN 转换结果为实现定义，这里选确定性值并写进测试）。
+     */
     static constexpr Duration FromSeconds(double seconds) noexcept {
-        return Duration(static_cast<std::int64_t>(seconds * 1e9));
+        const double nanoseconds = seconds * 1e9;
+        // INT64_MAX 无法用 double 精确表示；最近的 double 是 2^63，故用 >= 判上界。
+        constexpr double kMax = 9223372036854775808.0;   // 2^63
+        constexpr double kMin = -9223372036854775808.0;  // -2^63
+        if (nanoseconds != nanoseconds) return Duration(0);
+        if (nanoseconds >= kMax) {
+            return Duration(std::numeric_limits<std::int64_t>::max());
+        }
+        if (nanoseconds <= kMin) {
+            return Duration(std::numeric_limits<std::int64_t>::min());
+        }
+        return Duration(static_cast<std::int64_t>(nanoseconds));
     }
 
     /// 对应 `Duration.Nanoseconds()`。
@@ -145,7 +165,8 @@ public:
 
     /// 对应 `Duration.Truncate(m)`：向零截断到 `m` 的整数倍。
     constexpr Duration Truncate(Duration unit) const noexcept {
-        if (unit.m_nanoseconds == 0) return *this;
+        // Go 1.20+：unit <= 0 时原样返回（负 unit 的 % / 半值判断没有意义）。
+        if (unit.m_nanoseconds <= 0) return *this;
         // `MinInt64 % -1` 在 C++ 是 UB（x86 的 idiv 触发 SIGFPE）；Go 返回 d 自身
         // （任何整数都是 -1 的整数倍），故先判掉唯一溢出组合。
         if (unit.m_nanoseconds == -1 &&
@@ -157,7 +178,8 @@ public:
 
     /// 对应 `Duration.Round(m)`：四舍五入到 `m` 的整数倍（半值远离零）。
     constexpr Duration Round(Duration unit) const noexcept {
-        if (unit.m_nanoseconds == 0) return *this;
+        // Go 1.20+：unit <= 0 时原样返回。
+        if (unit.m_nanoseconds <= 0) return *this;
         // 同 Truncate：先判掉 `MinInt64 % -1`（SIGFPE），该组合的舍入结果即原值。
         if (unit.m_nanoseconds == -1 &&
             m_nanoseconds == std::numeric_limits<std::int64_t>::min()) {

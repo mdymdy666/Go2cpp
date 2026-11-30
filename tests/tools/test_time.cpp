@@ -242,6 +242,33 @@ void run_time_tests() {
         GO2CPP_CHECK(min_duration.Round(minus_one).Nanoseconds() == kMin);
     }
 
+    // ---------------- 语义边界：FromSeconds 浮点越界（D2，禁止 UB） ----------------
+    {
+        constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+        constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+        // 直接 static_cast<int64_t>(1e30 * 1e9) 是 UB；修复后按边界饱和。
+        GO2CPP_CHECK(Duration::FromSeconds(1e30).Nanoseconds() == kMax);
+        GO2CPP_CHECK(Duration::FromSeconds(1e300).Nanoseconds() == kMax);
+        GO2CPP_CHECK(Duration::FromSeconds(-1e30).Nanoseconds() == kMin);
+        GO2CPP_CHECK(Duration::FromSeconds(-1e300).Nanoseconds() == kMin);
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        GO2CPP_CHECK(Duration::FromSeconds(nan).Nanoseconds() == 0);
+        GO2CPP_CHECK(Duration::FromSeconds(1.5).Nanoseconds() == 1500000000LL);
+        GO2CPP_CHECK(Duration::FromSeconds(-0.001).Nanoseconds() == -1000000LL);
+    }
+
+    // ---------------- 语义边界：Truncate/Round 的 unit <= 0（D3，对齐 Go 1.20+） ----------------
+    {
+        const Duration value = 1500 * Millisecond;
+        GO2CPP_CHECK(value.Truncate(-Second).Nanoseconds() == value.Nanoseconds());
+        GO2CPP_CHECK(value.Round(-Second).Nanoseconds() == value.Nanoseconds());
+        GO2CPP_CHECK(value.Truncate(Duration{}).Nanoseconds() == value.Nanoseconds());
+        GO2CPP_CHECK(value.Round(Duration{}).Nanoseconds() == value.Nanoseconds());
+        // 正 unit 的行为不受影响。
+        GO2CPP_CHECK(value.Truncate(Second).Nanoseconds() == 1000000000LL);
+        GO2CPP_CHECK(value.Round(Second).Nanoseconds() == 2000000000LL);
+    }
+
     // ---------------- 大数据量 1：10 万次 Duration 格式化 ----------------
     {
         constexpr std::size_t kIterations = 100000;

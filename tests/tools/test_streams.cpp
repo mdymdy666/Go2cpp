@@ -14,11 +14,15 @@
  * ⚠️ 注释中不得出现连续的斜杠加星号（GCC -Wcomment）。
  */
 #include "go2cpp/streams.hpp"
+#include "go2cpp/bytes.hpp"
 #include "test_support.hpp"
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <random>
+#include <stdexcept>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -330,4 +334,21 @@ void run_streams_tests() {
         }
         GO2CPP_CHECK(mismatches == 0);
     }
+    // ---------------- 边界：Buffer::Grow 加法回绕（D5） ----------------
+    {
+        go2cpp::bytes::Buffer buffer;
+        buffer.Write("abc", 3);
+        bool threw = false;
+        try {
+            buffer.Grow(std::numeric_limits<std::size_t>::max());
+        } catch (const std::length_error&) {
+            threw = true;
+        }
+        GO2CPP_CHECK(threw);
+        // 合法 Grow 仍可用，且内容不变。
+        buffer.Grow(4096);
+        GO2CPP_CHECK(buffer.Cap() >= buffer.Len() + 4096);
+        GO2CPP_CHECK(buffer.String() == "abc");
+    }
+
 }
