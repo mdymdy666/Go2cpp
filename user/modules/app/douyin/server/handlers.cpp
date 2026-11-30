@@ -708,24 +708,9 @@ std::string ClientKey(const http::Request& request) {
 
 // ---------------- 社交扩展（2.6 / 6.x / 9.x）辅助 ----------------
 
-/// @brief 管理员账号白名单：环境变量 DOUYIN_ADMIN_USERS（逗号分隔），默认 user01。
+/// @brief 管理员账号白名单：统一走 security::IsAdminUsername（DOUYIN_ADMIN_USERS）。
 bool IsAdminAccount(std::string_view username) {
-    const char* raw = std::getenv("DOUYIN_ADMIN_USERS");
-    const std::string list = (raw != nullptr && *raw != '\0') ? raw : "user01";
-    std::size_t begin = 0;
-    while (begin <= list.size()) {
-        const auto comma = list.find(',', begin);
-        const auto stop = comma == std::string::npos ? list.size() : comma;
-        const std::string item = Trim(list.substr(begin, stop - begin));
-        if (!item.empty() && item == username) {
-            return true;
-        }
-        if (comma == std::string::npos) {
-            break;
-        }
-        begin = comma + 1;
-    }
-    return false;
+    return IsAdminUsername(username);
 }
 
 /// @brief 当前用户是否管理员（查 users.username 后比对白名单）。
@@ -1061,7 +1046,7 @@ bool AdminCheck(AuthService& auth, Dao& dao, const http::Request& request,
     }
     if (!dao.IsAdmin(token->user_id)) {
         *error = ErrorJson(http::Status::Forbidden, "forbidden",
-                           "需要管理员权限（演示态为 user01）");
+                           "需要管理员权限（DOUYIN_ADMIN_USERS 白名单）");
         return false;
     }
     if (view != nullptr) {

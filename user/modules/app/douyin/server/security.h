@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace douyin {
 
@@ -41,5 +42,12 @@ bool VerifyPassword(std::string_view password, std::string_view stored);
 
 /// @brief 当前 Unix 秒。
 std::int64_t NowSeconds();
+
+/// @brief 管理员用户名白名单：环境变量 DOUYIN_ADMIN_USERS（逗号分隔），
+///        默认 user01；空项/空白项被忽略，全空时回退 user01。
+std::vector<std::string> AdminUsernames();
+
+/// @brief username 是否在管理员白名单内。
+bool IsAdminUsername(std::string_view username);
 
 }  // namespace douyin

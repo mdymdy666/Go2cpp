@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <random>
 #include <vector>
@@ -256,6 +257,55 @@ std::int64_t NowSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(
                std::chrono::system_clock::now().time_since_epoch())
         .count();
+}
+
+namespace {
+
+std::string TrimAdminName(std::string text) {
+    const auto is_space = [](unsigned char ch) {
+        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+    };
+    while (!text.empty() && is_space(static_cast<unsigned char>(text.front()))) {
+        text.erase(text.begin());
+    }
+    while (!text.empty() && is_space(static_cast<unsigned char>(text.back()))) {
+        text.pop_back();
+    }
+    return text;
+}
+
+}  // namespace
+
+std::vector<std::string> AdminUsernames() {
+    const char* raw = std::getenv("DOUYIN_ADMIN_USERS");
+    const std::string list = (raw != nullptr && *raw != '\0') ? raw : "user01";
+    std::vector<std::string> names;
+    std::size_t begin = 0;
+    while (begin <= list.size()) {
+        const auto comma = list.find(',', begin);
+        const auto stop = comma == std::string::npos ? list.size() : comma;
+        std::string item = TrimAdminName(list.substr(begin, stop - begin));
+        if (!item.empty()) {
+            names.push_back(item);
+        }
+        if (comma == std::string::npos) {
+            break;
+        }
+        begin = comma + 1;
+    }
+    if (names.empty()) {
+        names.push_back("user01");
+    }
+    return names;
+}
+
+bool IsAdminUsername(std::string_view username) {
+    for (const std::string& name : AdminUsernames()) {
+        if (name == username) {
+            return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace douyin

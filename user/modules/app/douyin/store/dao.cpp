@@ -1,6 +1,10 @@
 #include "store/dao.h"
 
+#include <string>
 #include <utility>
+#include <vector>
+
+#include "server/security.h"
 
 namespace douyin {
 
@@ -549,16 +553,25 @@ bool Dao::EnsureAccountSchema(std::string* error) {
         }
         return false;
     }
-    // 演示态管理员：seed 的第一个账号 user01（id=1）。README 有说明。
-    // 只在确实没有管理员时补，避免覆盖运营手工设置。
-    auto admin = m_db.raw()->Exec(
-        "UPDATE users SET is_admin = 1 WHERE id = 1 AND username = 'user01' "
-        "AND NOT EXISTS (SELECT 1 FROM users WHERE is_admin = 1)");
-    if (!admin) {
+    // 管理员白名单：DOUYIN_ADMIN_USERS（逗号分隔，默认 user01）。
+    // 启动时同步 is_admin 列，保证 Dao::IsAdmin 与接口层 AdminCheck 同源；
+    // 先清零再按白名单授予，环境变量调整后下次启动即生效。
+    auto reset = m_db.raw()->Exec("UPDATE users SET is_admin = 0 WHERE is_admin = 1");
+    if (!reset) {
         if (error != nullptr) {
-            *error = admin.Err().ToString();
+            *error = reset.Err().ToString();
         }
         return false;
+    }
+    for (const std::string& name : AdminUsernames()) {
+        auto grant = m_db.raw()->Exec(
+            "UPDATE users SET is_admin = 1 WHERE username = ?", name);
+        if (!grant) {
+            if (error != nullptr) {
+                *error = grant.Err().ToString();
+            }
+            return false;
+        }
     }
     return true;
 }

@@ -524,7 +524,9 @@ cmake --build .build-douyin-asan --target douyin -j 12
 | POST | `/api/events` | 埋点 `{event,target,ts}` → `analytics_events` | 匿名/登录；event 白名单 |
 | GET | `/api/ab/variant` | `feed_rank_v1` 按 user_id FNV-1a 分桶 → `control`/`treatment` | 匿名/登录 |
 
-> 演示态管理员：seed 的 `user01`（id=1），由 `Dao::EnsureAccountSchema()` 幂等置 `is_admin=1`；
+> 管理员白名单：`DOUYIN_ADMIN_USERS`（逗号分隔，默认 `user01`），由
+> `Dao::EnsureAccountSchema()` 启动时同步 `users.is_admin`；接口层 `AdminCheck` 与
+> `Dao::IsAdmin` 共用 `douyin::IsAdminUsername()`，未命中统一 403；
 > 同一函数补齐本轮列（`users.deleted_at/last_login_*/likes_visible/default_visibility/is_admin`、
 > `videos.visibility/pinned_at/taken_down`）与 `audit_logs`/`analytics_events` 表——**不改** `store/schema.sql`
 > （多 agent 共用该文件）。改密/全端登出的 token 版本表在内存中，重启后旧 token 会复活（与现有吊销记录同一边界）。
