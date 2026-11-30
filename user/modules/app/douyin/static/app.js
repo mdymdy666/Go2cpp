@@ -2300,6 +2300,11 @@ function setActiveTab(name) {
 
 async function render() {
   const route = parseRoute();
+  // BUG-10：登录态下地址栏仍是 #/login 时同步到 #/feed，避免页面与 URL 不一致。
+  if (route.name === 'login' && AUTH.user) {
+    location.replace('#/feed');
+    return;
+  }
   const previous = state.route;
   if (previous && previous.name === 'feed') state.feedScroll = window.scrollY;
   state.feedRestore = Boolean(
