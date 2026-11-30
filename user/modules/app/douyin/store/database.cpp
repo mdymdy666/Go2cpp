@@ -8,6 +8,11 @@ namespace douyin {
 
 namespace storage = go2cpp::storage;
 
+std::mutex& GlobalDbMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
 std::string ReadFile(const std::string& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -38,6 +43,7 @@ std::unique_ptr<Database> Database::Open(const std::string& path, std::string* e
         }
         return nullptr;
     }
+    (void)db->Exec("PRAGMA busy_timeout=5000");
     if (auto pragma = db->Exec("PRAGMA foreign_keys=ON"); !pragma) {
         if (error != nullptr) {
             *error = "开启 foreign_keys 失败: " + pragma.Err().ToString();

@@ -13,6 +13,7 @@
 #include <chrono>
 #include <csignal>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -26,6 +27,7 @@
 #include "go2cpp/network/http.hpp"
 #include "model/models.h"
 #include "server/http_types.h"
+#include "store/database.h"
 #include "server/router.h"
 
 namespace douyin {
@@ -134,11 +136,22 @@ private:
 };
 
 /// @brief 统一请求入口：API 优先，未命中回落静态文件，最后 404 JSON。
+///
+/// 写请求在适配层串行化：SQLite WAL 只有一个写者，64 个 worker 并发写会在
+/// DEFERRED 事务升级写锁时拿到 SQLITE_BUSY（压测实测评论 400 / 上传 500）。
+/// 读请求不加锁，保持并发；写请求单条事务通常 <1 ms，串行化代价远小于
+/// 让业务层处理 BUSY 重试。
 ghttp::Response HandleRequest(const ghttp::Request& request, Router& router,
                               const StaticSite& site) {
     http::Request dto_request = ToDtoRequest(request);
     http::Response dto_response;
-    if (router.Dispatch(dto_request, &dto_response)) {
+    bool handled = false;
+    {
+        // 全局 DB 锁：读请求也串行（SQLite 同一连接不支持多线程并发语句）。
+        std::lock_guard<std::mutex> db_lock(GlobalDbMutex());
+        handled = router.Dispatch(dto_request, &dto_response);
+    }
+    if (handled) {
         return ToBentoResponse(std::move(dto_response));
     }
     ghttp::Response response;

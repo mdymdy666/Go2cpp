@@ -7,6 +7,7 @@
 //   4. --check 做数据验收（30 用户 / 60 视频 / 全部有声 / 1-5 标签）；
 //   5. --serve 启动 go2cpp::bento::HttpServer（默认 127.0.0.1:30080），
 //      把 Router 与 static/、data/media/ 一起挂出去；未启用 bento 的构建只提示跳过。
+#include <chrono>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -14,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "media/media_pipeline.h"
@@ -33,6 +35,7 @@ struct Config {
     std::string data_dir = "data";
     std::string schema_path = "store/schema.sql";
     std::string static_dir = "static";
+    int workers = 8;
 };
 
 std::string Trim(std::string text) {
@@ -74,6 +77,7 @@ Config LoadConfig(const std::string& path) {
     if (values.count("data_dir") != 0) config.data_dir = values["data_dir"];
     if (values.count("schema_path") != 0) config.schema_path = values["schema_path"];
     if (values.count("static_dir") != 0) config.static_dir = values["static_dir"];
+    if (values.count("workers") != 0) config.workers = std::stoi(values["workers"]);
     // 相对路径一律相对配置文件所在目录，避免从仓库根启动时找错 data/ 或 static/。
     const std::string base = DirName(path);
     if (!config.data_dir.empty() && config.data_dir.front() != '/' && base != ".") {
@@ -230,16 +234,25 @@ int main(int argc, char** argv) {
                 queue_options,
                 [completion_dao, &queue_db_mutex](const douyin::TranscodeJob& job,
                                                   const douyin::TranscodeTask& task) {
-                    std::lock_guard<std::mutex> lock(queue_db_mutex);
-                    if (task.state == douyin::TranscodeState::Done) {
-                        completion_dao->ApplyTranscodedMedia(
-                            job.video_id, "media/" + task.output_relative,
-                            "media/" + task.cover_relative, task.duration_ms,
-                            task.width, task.height, task.has_audio,
-                            task.audio_codec);
-                    } else if (task.state == douyin::TranscodeState::Failed) {
-                        completion_dao->UpdateVideoTranscode(job.video_id, "failed",
-                                                             task.error);
+                    std::lock_guard<std::mutex> lock(douyin::GlobalDbMutex());
+                    // 独立连接与 HTTP 写者可能撞 SQLITE_BUSY：短退避重试。
+                    for (int attempt = 0; attempt < 5; ++attempt) {
+                        bool ok = true;
+                        if (task.state == douyin::TranscodeState::Done) {
+                            ok = completion_dao->ApplyTranscodedMedia(
+                                job.video_id, "media/" + task.output_relative,
+                                "media/" + task.cover_relative, task.duration_ms,
+                                task.width, task.height, task.has_audio,
+                                task.audio_codec);
+                        } else if (task.state == douyin::TranscodeState::Failed) {
+                            ok = completion_dao->UpdateVideoTranscode(
+                                job.video_id, "failed", task.error);
+                        }
+                        if (ok) {
+                            break;
+                        }
+                        std::this_thread::sleep_for(
+                            std::chrono::milliseconds(50 * (attempt + 1)));
                     }
                 });
             std::cout << "转码队列: workers=4 max_queued=16（独立 DB 连接）\n";
@@ -263,6 +276,9 @@ int main(int argc, char** argv) {
         server_config.port = static_cast<std::uint16_t>(config.port);
         server_config.static_dir = config.static_dir;
         server_config.media_dir = config.data_dir + "/media";
+        server_config.worker_threads = config.workers > 0
+                                           ? static_cast<std::size_t>(config.workers)
+                                           : 8;
         std::string serve_error;
         const int code = douyin::Serve(server_config, router, &serve_error);
         if (transcode_queue) {

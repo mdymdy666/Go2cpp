@@ -678,11 +678,9 @@ void Api::Register(Router& router) {
                        m_data_dir + "/media/" + transcoded_rel;
                    const std::string cover_abs = m_data_dir + "/media/" + cover_rel;
 
-                   // 同步只做 probe（毫秒级）；转码交给有界队列（S6.3）。
+                   // 不在请求线程做 ffmpeg probe：全局 DB 锁下 probe 会阻塞其它
+                   // 请求 ~80 ms（压测 P99 敏感）；转码完成后由队列回写正确元数据。
                    MediaProbe probe;
-                   std::string probe_error;
-                   MediaPipeline media;
-                   media.Probe(input_abs, &probe, &probe_error);
 
                    // 队列已满时先拒绝，避免写入「永远不会被转码」的脏行。
                    if (m_queue != nullptr) {
@@ -715,7 +713,7 @@ void Api::Register(Router& router) {
                    input.audio_codec = probe.has_audio ? probe.audio_codec : "aac";
                    input.has_audio = probe.has_audio;
                    input.status = "draft";
-                   input.transcode_status = m_queue != nullptr ? "queued" : "pending";
+                   input.transcode_status = "pending";
                    input.original_path = "media/" + input_rel;
                    input.tags = tags;
                    std::string create_error;
@@ -738,7 +736,7 @@ void Api::Register(Router& router) {
                        job.idempotency_key = idempotency;
                        const auto submitted = m_queue->Submit(std::move(job));
                        if (!submitted.accepted) {
-                           m_dao.UpdateVideoTranscode(created->id, "rejected",
+                           m_dao.UpdateVideoTranscode(created->id, "failed",
                                                       "transcode_queue_full");
                            http::Response response = ErrorJson(
                                http::Status::ServiceUnavailable,
@@ -1096,10 +1094,8 @@ void Api::Register(Router& router) {
                        return ErrorJson(http::Status::BadRequest, "invalid_media",
                                         "合并结果不是 MP4/MOV（缺 ftyp）");
                    }
+                   // 同上：合并后不在请求线程 probe（转码完成回写元数据）。
                    MediaProbe probe;
-                   std::string probe_error;
-                   MediaPipeline media;
-                   media.Probe(merged_abs, &probe, &probe_error);
                    NewVideo input;
                    input.author_id = auth->user_id;
                    input.title = meta.at("title");
@@ -1112,7 +1108,7 @@ void Api::Register(Router& router) {
                    input.audio_codec = probe.has_audio ? probe.audio_codec : "aac";
                    input.has_audio = probe.has_audio;
                    input.status = "draft";
-                   input.transcode_status = m_queue != nullptr ? "queued" : "pending";
+                   input.transcode_status = "pending";
                    input.original_path = "media/" + merged_rel;
                    input.tags = ParseTags(meta.at("tags"));
                    std::string create_error;
@@ -1135,7 +1131,7 @@ void Api::Register(Router& router) {
                        job.idempotency_key = upload_id;
                        const auto submitted = m_queue->Submit(std::move(job));
                        if (!submitted.accepted) {
-                           m_dao.UpdateVideoTranscode(created->id, "rejected",
+                           m_dao.UpdateVideoTranscode(created->id, "failed",
                                                       "transcode_queue_full");
                            http::Response response = ErrorJson(
                                http::Status::ServiceUnavailable,

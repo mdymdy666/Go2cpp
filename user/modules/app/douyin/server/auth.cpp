@@ -136,6 +136,14 @@ std::optional<TokenView> AuthService::Authenticate(std::string_view authorizatio
 }
 
 RateLimitResult AuthService::Allow(std::string_view key, int limit, int window_seconds) {
+    // 压测模式：DOUYIN_RATE_LIMIT=0 时全部放行（默认不设置，生产行为不变）。
+    static const bool kRateLimitDisabled = [] {
+        const char* env = std::getenv("DOUYIN_RATE_LIMIT");
+        return env != nullptr && std::string(env) == "0";
+    }();
+    if (kRateLimitDisabled) {
+        return RateLimitResult{true, 0};
+    }
     if (limit <= 0 || window_seconds <= 0) {
         return {};
     }
