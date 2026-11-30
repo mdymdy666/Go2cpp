@@ -2234,6 +2234,11 @@ async function publishVideo(id) {
   try {
     const data = await api(`/api/videos/${id}/publish`, { method: 'POST' });
     state.allVideos = null;
+    // 新作品必须重新出现在 Feed：清空 BUG-9 的列表缓存（否则后退复用旧列表）。
+    state.feed.items = [];
+    state.feed.done = false;
+    state.feed.cursor = 0;
+    state.feed.total = 0;
     toast('已发布到 Feed', 'ok');
     location.hash = `#/video/${data.video.id}`;
     await render();
