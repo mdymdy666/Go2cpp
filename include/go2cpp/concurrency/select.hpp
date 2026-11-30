@@ -1069,7 +1069,11 @@ class SelectLockSet {
     m_prepared = true;
   }
 
-  std::array<SelectLockEntry, kInlineCapacity> m_inline{};
+  // 故意不做值初始化：probe 一次命中的快路径从不读这些槽位（Add 只写
+  // [0, m_inline_count)，Prepare 只读同一区间）。每次 Select 构造
+  // SelectLockSet 时省掉 8*24=192 B 的 memset（约 2–4 ns），且不改变
+  // 任何可观察行为。
+  std::array<SelectLockEntry, kInlineCapacity> m_inline;
   std::size_t m_inline_count{0};
   std::vector<SelectLockEntry> m_overflow;
   std::vector<SelectLockEntry> m_heap;

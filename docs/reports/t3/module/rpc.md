@@ -792,3 +792,34 @@ D14 `SendSerialized` null UB、D17 `tcp_no_delay` 死字段）。协议编解码
 | ① | ② | ③ | ④ | ⑤ | ⑥ | ⑦ | ⑧ | ⑨ | ⑩ | ⑪ | ⑫ | ⑬ | ⑭ | ⑮ | 缺口 |
 |:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|--:|
 | ✅ | ✅ | ✅ | ✅ | 🟡 | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | **2.5** |
+
+## 12. 64 B「1.44×」口径澄清 + syscall 归因（2026-11-30）
+
+### 12.1 口径：1.44× 是 A/B 收益，不是「比 Go 慢」
+- `rpc.md:786` 与 `rpc-roll9.md §6.1` 的 1.44× 等于 **B 新路径 / A 旧路径**：旧
+  `Frame{payload}` 整块拷贝 + `Codec::Encode` = 0.037 µs/帧；新 `EncodeInto` 直写 thread_local
+  wire = 0.026 µs/帧。`bench/rpc/bench_rpc_send.cpp:3-6` 头注释明确「只测编码一帧，不含 socket 写」。
+- 方向：**越大越好**（1.44× = 编码快 44%）；`>1.1×` 是收益达标而不是超标。`bench/rpc/` 只有
+  `bench_rpc_send.cpp`，**rpc 模块没有 vs Go 的 RPC 基准**，故不存在「rpc 64 B 比 Go 慢 1.44×」的指标。
+
+### 12.2 syscall 归因（`strace -c -f`，2000 次 RPC，`.build-rpc-conc`）
+| syscall | calls | 每请求 | 说明 |
+|---|---:|---:|---|
+| sendto | 4000 | **2** | 客户端 request 1 + 服务端 response 1；每帧 1 次 `Send` |
+| recvfrom | 4001 | **2** | 服务端读 request 1 + 客户端读 response 1 |
+| poll | 2067 | ~1 | 等可读 |
+| futex | 5973 | ~3 | 客户端等完成 + 服务端 worker 唤醒 |
+
+- **写批量已达成**：`SendFrame`（`client.cpp:368-427`）把帧头 + payload + CRC 经 `EncodeInto`
+  写进同一 wire，`WriteAll`（`transport.cpp:404-444`）单次 `Send` 整帧，不存在 header/payload 分裂写；
+  服务端 `SendPayload`（`server.cpp:392-440`）同构。strace 的 2 sendto/请求 = 请求 + 响应各 1 次，
+  已是 loopback 下限。
+- objdump（`libgo2cpp_rpc.a`，`objdump -d -C`）：`SendFrame` **555 指令**、`WriteAll` **440 指令**
+  （含回退与错误路径；热路径 = EncodeInto + mutex + 1 次 `Send`）。
+
+### 12.3 结论
+- 64 B 端到端 p50 85.1 µs（§6.2）的瓶颈是 futex/poll（~3 futex + 1 poll/请求），编码仅
+  26 ns/帧（0.03%）；**每请求 syscall 下限 = 2 sendto + 2 recvfrom + futex 唤醒**，已达成。
+- 「把 1.44× 压到 ≤1.1×」不适用于本指标（方向相反）；若指端到端 vs Go，本模块无对照基准，**不谎报**。
+- 未做（如实）：⑤ 改造前 objdump 同 HEAD 对照（仍 🟡）、⑥ perf（WSL2 无 perf_event）、
+  ⑮ gRPC/brpc 真库（仍 ❌）。

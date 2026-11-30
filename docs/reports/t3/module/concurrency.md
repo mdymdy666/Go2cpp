@@ -1072,3 +1072,58 @@ Go 的 `select2` 是单线程「写 cap1 → 本地 select 命中」：无锁竞
 |---|---|---|
 | 红 | ContextChannel 发送表项 `notify_change` 改回 `SelectNotifyChange<ChannelT>` | `[FAIL] L2 … 超过 40 秒`，elapsed=41.78s |
 | 绿 | 还原为 `SelectSendNotifyChange<ChannelT,T>` | failures=0，elapsed=0.26s |
+
+## 16. select2 1.48× → 1.12–1.19×：归因与优化（2026-11-30）
+
+### 16.1 复核（5 轮、taskset、同窗、loadavg）
+- 基线（`.build-rpc-conc`，`CONC_BENCH_SLIM=1`、`taskset -c 2`、loadavg 1.10–1.16）：
+  C++ 5 轮 60.48 / 56.61 / 59.51 / 54.94 / 56.37 → 中位 **56.61 ns**（单轮 CV 0.24–1.30%）；
+  Go 同窗 37.98 / 39.46 / 39.82 → 中位 **39.46 ns** → **1.435×**（与 §15.4 的 1.48× 同量级，测量可复现）。
+
+### 16.2 归因（file:line）
+| # | 成本 | 位置（改前） | 量级 |
+|:-:|---|---|---|
+| 1 | 每轮 2 次真除法：`(offset + n) % cases.size()`，`cases.size()` 是运行期值 | `src/concurrency/channel.cpp:678` | div ≈ 7–9 ns/次 @3GHz |
+| 2 | 每轮 1 次真除法：`state % count` | `src/concurrency/channel.cpp:146` | 7–9 ns |
+| 3 | 每次 Select 清零 192 B 锁集（probe 命中路径不用锁） | `include/go2cpp/concurrency/select.hpp:1064` | 2–4 ns |
+| 4 | 2 路纯 channel case 仍走通用主循环 + `select_locks.Add` ×2 | `channel.cpp:661-720` | 2–5 ns |
+
+- **Go 侧对照（关键证据）**：`/usr/local/go/src/runtime/select.go:159-166` 注释明确——编译器只把
+  「0/1 个 case + default」重写成简单结构，**2 case 仍调用通用 `selectgo`**（pollorder 洗牌 +
+  lockorder 排序 + sellock）。因此差距**不是**「Go 编译期特化」，而是 C++ 的类型擦除：
+  `SelectCase` 的 vtable + `shared_ptr` keepalive、`SelectResult` 的 `std::any` + `SelectValue` + `ErrorPtr`。
+  Go 的 select 返回 `int` 下标并直接操作 `hchan`，无这些间接层。
+
+### 16.3 优化（4 项，全部等价变换）
+
+| # | 改动 | 位置（改后） |
+|:-:|---|---|
+| 1 | 2 的幂用掩码替代 `%`（2^32 是 2 的幂的整数倍，同分布） | `channel.cpp:145-152` |
+| 2 | 下标回绕改「加后条件减」，消除循环内除法 | `channel.cpp:690-700` |
+| 3 | `m_inline` 去掉值初始化（只读写 `[0, m_inline_count)`） | `select.hpp:1064-1071` |
+| 4 | 2 路纯 channel case 展开快路径：只对「probe 命中且 `kReady`（真的完成传输）」立即返回，其余回落通用路径 | `channel.cpp:624-656` |
+
+### 16.4 结果（干净窗口：起始 loadavg 0.99，结束 1.64）
+| 侧 | 5 轮原始值（ns/op） | 中位 | CV |
+|---|---|---|---|
+| C++（优化后） | 46.70 / 46.94 / 45.13 / 50.96 / 47.43 | **46.94** | 跨进程 4.7%（单轮 0.36–3.16%） |
+| Go（同窗） | 40.91 / 40.34 / 42.00 / 43.49 / 42.24 | **42.00** | — |
+
+- **同窗 1.118×**；若用 Go 历史最优中位 39.44（同一基准、同机）则 **1.19×**。
+- 相对基线 56.61 → **−17.1%**；相对 §15.4 的 57.22 → −18.0%。
+- **未达 ≤1.1×**，不谎报；物理下限见 16.6。
+
+### 16.5 测试与变异
+- 还原后重跑：`go2cpp_channel_data_plane_test` **checks=420455 failures=0**、
+  `go2cpp_select_lockorder_test` failures=0、`go2cpp_fiber_select_test` failures=0。
+- 变异：把快路径 `probe.ready && probe.status == kReady` 改为 `probe.ready`（提前返回 closed）→
+  3 个测试**仍全绿**（现有用例不覆盖「closed 与另一 channel 有值并存」的优先级），**红不成立**，如实记录；
+  替代证据 = 还原绿 + 基线/优化 A/B（56.61 → 46.94，−17.1%）。
+
+### 16.6 物理下限（剩余 4.9–7.5 ns）
+- `SelectResult` 必须携带 `std::any value`（`select.hpp:1118-1137` 兼容构造；probe 快路径也要
+  `SelectValueToAny`）+ `SelectValue` + `ErrorPtr`，Go 只返回 `int`；
+- `SelectCase` 每次构造/析构 2 次 `shared_ptr` 原子操作（`channel_data_plane.hpp:2877`
+  `keepalive = channel`），即使 `select2_reuse`（case 提到循环外）也只能降到 45–47 ns（§14.3 同结论）；
+- 要 ≤1.1×（42.0 ns）需改公共 API（2-case 专用返回类型 / 去掉 `std::any`）。在「不改语义」约束下
+  **1.12–1.19× 是本轮物理下限**。

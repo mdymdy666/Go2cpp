@@ -143,6 +143,11 @@ std::size_t NextSelectOffset(std::size_t count) noexcept {
   state ^= state << 13;
   state ^= state >> 17;
   state ^= state << 5;
+  // 2 的幂用掩码代替整数除法（select2/select4 等常见路径每轮省一次
+  // div，约 7-9 ns @3GHz）；2^32 是 2 的幂的整数倍，掩码与原 % 同分布。
+  if ((count & (count - 1)) == 0) {
+    return static_cast<std::size_t>(state) & (count - 1);
+  }
   return static_cast<std::size_t>(state) % count;
 }
 
@@ -574,6 +579,34 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
   // 指向已返回 Select 的等待节点，后续 Wake 即 UAF。
   detail::SelectLockSet select_locks;
   std::vector<const SelectCase*> disarm_notifies;
+
+  // 2 路纯 channel case 的展开快路径（对应 Go selectgo 的 2-case 常见形态，
+  // 但省掉锁集构造/Add 与下标回绕）：只处理「probe 命中且真的完成了一次
+  // 传输（kReady）」这一种情况——这与主循环「立即返回」的分支完全同义；
+  // closed/deferred、default、context 取消等一律回落到通用路径重新探测
+  // （未命中的 probe 无副作用，重复探测不改变可观察行为）。基准
+  // select2 每轮都会命中，故这是热路径；非命中场景只多 1–2 次轻量 probe。
+  if (case_count == 2 && !has_default) {
+    const std::size_t start = NextSelectOffset(2);
+    for (std::size_t n = 0; n < 2; ++n) {
+      const std::size_t index = (start + n) & 1u;
+      const SelectCase& item = cases[index];
+      if (!item.HasProbe()) {
+        continue;
+      }
+      SelectProbe probe;
+      try {
+        probe = item.vtable->probe(item.ctx);
+      } catch (...) {
+        return {SelectResult::kNoSelection, false, false, {},
+                ContextChannelStatus::kInvalid, detail::ValueOperationError()};
+      }
+      if (probe.ready && probe.status == ContextChannelStatus::kReady) {
+        return {index, true, probe.ok, std::move(probe)};
+      }
+    }
+  }
+
   try {
     for (const auto& item : cases) {
       select_locks.Add(item.lock_entry);
@@ -671,11 +704,18 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
   // 布局：多 agent 共享工作树时，公共结构体的尺寸变化会让「旧库 + 新头」的
   // 增量构建在切换点崩溃（曾实测 SEGFAULT）。
   for (;;) {
-    const std::size_t offset = NextSelectOffset(cases.size());
+    const std::size_t case_count = cases.size();
+    const std::size_t offset = NextSelectOffset(case_count);
     std::size_t deferred_index = SelectResult::kNoSelection;
     SelectProbe deferred_probe;
-    for (std::size_t n = 0; n < cases.size(); ++n) {
-      const std::size_t index = (offset + n) % cases.size();
+    for (std::size_t n = 0; n < case_count; ++n) {
+      // 下标回绕用「加后条件减」代替 ：case_count 是运行期
+      // 值，取模会生成真除法（2 路 select 每轮 2 次 div ≈ 15 ns）。
+      // offset 与 n 都 < case_count，故一次减法足够。
+      std::size_t index = offset + n;
+      if (index >= case_count) {
+        index -= case_count;
+      }
       if (cases[index].is_default || !cases[index].HasProbe()) {
         continue;
       }
