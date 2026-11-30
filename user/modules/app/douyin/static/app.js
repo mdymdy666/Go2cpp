@@ -2214,7 +2214,11 @@ async function uploadVideo(form) {
         : `上传成功：视频 #${result.video.id} 已存为草稿${result.transcoded ? '，已转码并抽帧' : '（转码待处理）'}。点击“发布到 Feed”上线。`;
     }
     const publishBtn = $('#publishToFeed');
-    if (publishBtn) { publishBtn.hidden = false; publishBtn.dataset.id = String(state.publishVideoId); }
+    if (publishBtn) {
+      publishBtn.hidden = false;
+      publishBtn.disabled = false;
+      publishBtn.dataset.id = String(state.publishVideoId);
+    }
     toast('上传成功，已保存草稿', 'ok');
   } catch (error) {
     if (notice) { notice.className = 'notice err'; notice.textContent = '上传失败：' + error.message; }
