@@ -8,6 +8,9 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 const PAGE_SIZE = 8;
 
+// BUG-9：后退时由 SPA 自己恢复 Feed 滚动位置，禁用浏览器的自动恢复。
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+
 const AUTH = {
   token: localStorage.getItem('douyin_token') || '',
   user: null,
