@@ -706,7 +706,7 @@ async function videoPage(route) {
         </button>
         <button class="action-btn" type="button" data-action="share" data-id="${video.id}">↗ 分享</button>
         <button class="action-btn${watchLater ? ' liked' : ''}" type="button" data-action="watch-later"
-          data-id="${video.id}" data-saved="${watchLater ? 'true' : 'false'}">${watchLater ? '✓ 已加稍后再看' : '🕒 稍后再看'}</button>
+          data-id="${video.id}" data-saved="${watchLater ? 'true' : 'false'}">${watchLater ? '✓ 已加稍后再看' : '＋ 稍后再看'}</button>
         <button class="action-btn" type="button" data-action="report" data-type="video"
           data-id="${video.id}" data-label="${esc(video.title)}">⚑ 举报</button>
       </div>
@@ -1487,7 +1487,7 @@ async function toggleWatchLater(button) {
     const now = !saved;
     button.dataset.saved = String(now);
     button.classList.toggle('liked', now);
-    button.textContent = now ? '✓ 已加稍后再看' : '🕒 稍后再看';
+    button.textContent = now ? '✓ 已加稍后再看' : '＋ 稍后再看';
     toast(now ? '已加入稍后再看' : '已移出稍后再看', 'ok');
   } catch (error) {
     toast('操作失败：' + error.message, 'err');
