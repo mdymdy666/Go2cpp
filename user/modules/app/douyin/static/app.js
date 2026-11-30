@@ -839,14 +839,23 @@ async function profilePage(route) {
     }
   }
   const canPin = isMe && state.profileTab === 'works';
-  const grid = works.map((video) => `<div style="position:relative">
+  // BUG-4：主页卡片必须有标题/作者/时长/播放量，封面固定 16:9，不再只画一个小图。
+  const grid = works.map((video) => `<article class="work-card">
       <a class="work" href="#/video/${video.id}" aria-label="${esc(video.title)}">
         <img src="${esc(asset(video.cover))}" alt="${esc(video.title)}" loading="lazy" onerror="this.style.opacity=0">
-        <span class="work-like">♥ ${fmtCount(video.like_count)}</span>
+        <span class="duration">${fmtDuration(video.duration_ms)}</span>
+        ${video.pinned ? '<span class="pin-badge">置顶</span>' : ''}
       </a>
-      ${video.pinned ? '<span style="position:absolute;top:6px;left:6px;background:#fe2c55;color:#fff;font-size:11px;padding:2px 6px;border-radius:4px">置顶</span>' : ''}
-      ${canPin ? `<button type="button" data-action="${video.pinned ? 'unpin-video' : 'pin-video'}" data-id="${video.id}" style="width:100%;font-size:11px;padding:3px 0;border:1px solid #e5e5e5;background:#fff;border-radius:4px;margin-top:4px">${video.pinned ? '取消置顶' : '置顶'}</button>` : ''}
-    </div>`).join('');
+      <div class="work-body">
+        <h3 class="work-title"><a href="#/video/${video.id}">${esc(video.title)}</a></h3>
+        <div class="work-meta">
+          <span>${esc(video.author || user.nickname)}</span>
+          <span>♥ ${fmtCount(video.like_count)}</span>
+          <span>▶ ${fmtCount(video.play_count)}</span>
+        </div>
+        ${canPin ? `<button class="work-pin" type="button" data-action="${video.pinned ? 'unpin-video' : 'pin-video'}" data-id="${video.id}">${video.pinned ? '取消置顶' : '置顶'}</button>` : ''}
+      </div>
+    </article>`).join('');
 
   const editForm = isMe && state.editingProfile ? `<form class="edit-form" id="editProfileForm">
       <label>昵称 <input id="editNickname" maxlength="20" value="${esc(user.nickname)}"></label>
