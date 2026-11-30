@@ -23,12 +23,21 @@
 
 | # | 要求 | 验收 |
 |---|---|---|
-| 2.1 | 上传：视频（mp4/mov，≤500 MB，≤15 min）+ 封面（自动抽帧或手选） | 上传成功、封面生成 |
+| 2.1 | 上传：视频（mp4/mov，≤500 MB，**≤60 min**；>60 min 返回 400 `video_too_long`）+ 封面（自动抽帧或手选） | 上传成功、封面生成；61 分钟拒绝、61 秒/30 秒分别归 long/short |
 | 2.2 | 转码：多分辨率（360p/720p/1080p）+ HLS 切片 | 三档可播放 |
 | 2.3 | 元数据：标题（≤100 字）、**标签（1–5 个，从标签库选或新建）**、位置、@提及 | 标签可检索 |
 | 2.4 | 草稿：自动保存（30 s）+ 手动保存 + 恢复 | 断网重进可恢复 |
 | 2.5 | 发布：即时/定时（≤7 天）+ 审核状态（待审/通过/驳回+原因） | 定时到点发布、驳回可见原因 |
 | 2.6 | 编辑/删除：已发布视频可改标题/标签；删除软删 + 7 天回收站 | 编辑生效、回收站可恢复 |
+| 2.7 | **视频时长策略**：短视频 ≤60 秒（`kind=short`）；长视频 1–60 分钟（`kind=long`）；>60 分钟拒绝上传 | 上传 61 分钟 → 400 `video_too_long`；61 秒 → `kind=long`；30 秒 → `kind=short`；`migrate_video_kind.py --check` mismatch=0 |
+
+
+> **时长策略补充（2026-11-30）**：真实抖音短视频 15–60 秒、创作者长视频 1–15 分钟
+> （部分 30 分钟）、PC 创作平台最长 60 分钟；参考
+> [上传视频](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-video/upload-video)
+> 与[分片上传](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-video/video-part-upload)。
+> 本实现按用户策略简化为「≤60 秒 short / 1–60 分钟 long / >60 分钟 400 拒绝」，
+> 详情见 `user/modules/app/douyin/README.md`「视频时长策略」。
 
 ### 3. 视频 Feed 与推荐（Feed & Ranking）
 

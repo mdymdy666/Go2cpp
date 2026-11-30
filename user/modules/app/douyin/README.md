@@ -246,6 +246,59 @@ HTTP_ERRORS 0`。
 - 禁止 `xdg-open` / `start chrome` 等任何会打开有头浏览器的调用；
 - 测试结束必须 kill 启动的服务进程（0 残留）。
 
+## 视频时长策略（2026-11-30）
+
+真实抖音的时长分层（2026-11-30 调研）：
+
+- 普通用户短视频 **15–60 秒**；创作者长视频 **1–15 分钟**（部分账号 30 分钟）；
+- **PC 创作平台**上传最长 **60 分钟**；
+- 开放平台的上传/分片上传接口本身不校验时长，业务侧需自行限制：
+  [上传视频](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-video/upload-video)、
+  [分片上传](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-video/video-part-upload)。
+
+本实现的简化规则（对应用户策略「默认短视频，最长 60 分钟，超过拒绝上传」）：
+
+| 能力 | 规则 | 位置 |
+|---|---|---|
+| 短视频 | `duration_ms <= 60_000` → `kind="short"` | `SHORT_VIDEO_MAX_MS`（`model/models.h`） |
+| 长视频 | `60_000 < duration_ms <= 3_600_000` → `kind="long"` | `MAX_VIDEO_DURATION_MS` |
+| 超限 | `duration_ms > 3_600_000` → **400 `video_too_long`**，文案「视频最长 60 分钟，当前 X 分钟」 | `POST /api/videos`、分片合并 `POST /api/videos/upload/:upload_id/complete` |
+| 落库 | `videos.kind TEXT NOT NULL DEFAULT 'short'`；启动时 `EnsureAccountSchema` 幂等 `ALTER TABLE` 并按 `duration_ms` 回填 | `store/dao.cpp` |
+| 转码后 | 用产物真实时长重新归类（容器头与转码结果不一致时以转码为准） | `store/dao_transcode.cpp` |
+| 前端 | 选文件后读 `video.duration`：>60 秒显示「长视频」，>60 分钟显示「超出上限」并禁用上传/发布；提示「短视频 ≤60 秒；长视频 1–60 分钟；超过 60 分钟不能上传」 | `static/app.js` |
+| 展示 | Feed 卡片、详情标题、主页作品封面给 `long` 加「长视频」徽标；`short` 不标 | `static/app.js` / `static/styles.css` |
+| 种子 | 既有种子 5.2–40.1 秒全部 `kind='short'`；`scripts/migrate_video_kind.py --check` 可复核 | `scripts/migrate_video_kind.py` |
+
+实现取舍：
+
+- 时长以**服务端 `ffprobe`** 为准；前端 `video.duration` 只做交互提示（可伪造），
+  上传入口在入库/入队前探测，超限请求不会产生 `videos` 行、也不会占用转码队列。
+- probe 只读容器头（约几十毫秒），发生在 DB 写之前，不持有 `GlobalDbMutex`；
+  代价是每个上传请求多一次 `ffprobe` 进程（本地实测对 21 MiB / 61 分钟文件无压力）。
+- `kind` 只是展示标签，不改变转码/播放流程；**没有**做长视频白名单、裁剪工具或
+  前端本地转码，与真实抖音的「部分账号可发 30 分钟」差异如实保留。
+
+验证（本机 127.0.0.1:30080，`scripts/migrate_video_kind.py` 可复跑）：
+
+```bash
+# 61 分钟（ffmpeg 生成 21 MiB 低码率）→ 400 video_too_long
+curl -s -X POST http://127.0.0.1:30080/api/videos -H "Authorization: Bearer $TOKEN" \
+  -H 'Idempotency-Key: dur-long61' -F 'title=超长视频' -F 'tags=测试' \
+  -F 'video=@/tmp/long61min.mp4;type=video/mp4'
+# 实测：HTTP 400 {"error":"video_too_long","detail":"视频最长 60 分钟，当前 61 分钟"}
+
+# 61 秒 → 202 + kind=long；30 秒 → 202 + kind=short
+# 实测：{"kind":"long","video":{...,"duration_ms":61000,"kind":"long"}}
+#       {"kind":"short","video":{...,"duration_ms":30000,"kind":"short"}}
+
+python3 scripts/migrate_video_kind.py --check   # mismatch=0 才通过
+```
+
+headless 验证（Playwright，`headless=True`）：上传页选 61 分钟文件 →
+`#videoMeta` 显示「时长 61:00 | 超出上限」且 `#publishSubmit` 禁用；改选 61 秒 →
+显示「长视频」且按钮可用；Feed 与详情 `#/video/64` 均显示「长视频」徽标，
+console/page error 均为 0。
+
 ## 已知限制
 
 - 上传/转码、发表评论、收藏、通知已读、编辑资料：**v2 已接线**（见文末「v2 补全」）；
@@ -253,7 +306,8 @@ HTTP_ERRORS 0`。
 - 登录/鉴权：**v2 已接入 HMAC token**（见文末）；点赞只增不减（无取消接口）；
 - `videos` 播放依赖浏览器 H.264 支持；Playwright Chromium 本机可播放；
 - `data/douyin.db` 会因冒烟点赞（幂等）产生一次 `like_count +1`；
-- 无 WebSocket 实时通知、无限流（S2/S9 属后续轮次）。
+- 无 WebSocket 实时通知、无限流（S2/S9 属后续轮次）；
+- 视频时长：>60 分钟直接拒绝上传，无长视频白名单/在线裁剪；服务端每个上传多一次 `ffprobe`。
 
 ---
 
