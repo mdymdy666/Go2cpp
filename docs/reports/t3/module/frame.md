@@ -373,3 +373,18 @@ redis/kafka 客户端库），三者的载荷语义不同，比值只用于同�
 | 绿 | 同命令 → 、 |
 
 **结论**：改坏→红→还原→绿成立；变异已还原，工作区无该文件改动。
+
+
+## B 组正确性收尾（2026-11-30 @ `be02a38`）
+
+| ID | 处置 | 证据 |
+|---|---|---|
+| F-1 | **修（文档）**：写明 length 篡改是「整帧收齐后」的延迟检测，等待窗口由 `max_payload` 封顶 | `include/go2cpp/frame/frame_codec.hpp` §1 |
+| F-3 | **修**：`FeedImpl` 在 `frame_bytes - m_buffer.size()` 前显式拦截 `buffer > frame_bytes`，防下溢越界读 | `src/frame/frame_codec.cpp` |
+| F-4 | **修**：错误文案改为 `computed`（本地重算）/`wire`（线上帧尾），并加测试断言 | `tests/frame/test_frame_codec.cpp:466-467` |
+| F-5 | **修（文档）**：`error_bridge.hpp` 标注「生产消费者 0，仅测试验证」 | 头文件顶部 |
+| F-6 | **修（文档）**：构造函数不校验 spec 的警告 + 建议先 `spec.Valid()` | `frame_codec.hpp` |
+| F-2/F-7 | 复核已修（`kMaxFrameSize` 64 MiB + `catch length_error`） | 历史提交 |
+
+验证：`go2cpp_frame_codec_test` **2,046,244 checks / 0 failures**；变异把文案改回 got/want → 2 failures，还原 → 0。
+

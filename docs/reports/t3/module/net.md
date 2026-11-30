@@ -298,3 +298,19 @@ g++ -std=c++17 -O2 -Wall -Wextra -I include tests/net/test_net_api_gaps.cpp \
 - net **不满足**「D2 核心比值达标」；其价值证据是 L1–L6 齐备 + 微基准（3.46/5.74/73.5 ns），
   与 `nine-stage-final` 的「6 达标」清单分离，**不得写成 15 项达标或 1.1× 达标**。
 - 若要补齐：objdump（0.5 h）→ ⑮ 用 WebRTC 模块源码级对照（2 h，需说明非运行时库）→ cachegrind（1 h）。
+
+
+## B 组正确性收尾（2026-11-30 @ `9c4a62f`）
+
+| ID | 处置 |
+|---|---|
+| N1 | **修**：延迟样本改 4096 环形缓冲，`Stats().latency_samples` 改用独立累计计数 |
+| N2 | **修**：容量检查/丢弃包含 `m_ready`（heap 空时从 ready 最旧端丢弃） |
+| N3 | **未修**：装饰模式等待期间新到期包不转发（P2，需返回前重试 flush，时间盒外） |
+| N4 | **修**：下限分支不再累积 `down_confirm_`（防饱和后闸门失效） |
+| N5 | **修**：`start + timeout` 溢出饱和到 `time_point::max()` |
+| N6 | **未修**：`Stats()` 整表复制（P3，文档已注明不要热路径调用） |
+| N7 | **修**：重传包也更新 `max_reorder_distance` |
+
+验证：`go2cpp_simulated_network_test` **108,353 checks / 0 failures**、`go2cpp_net_batch_test` 46,156 checks / 0；变异删除 `latency_seen` 累加 → 1 failure，还原 → 0。
+

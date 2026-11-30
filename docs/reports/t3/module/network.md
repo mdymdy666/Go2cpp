@@ -782,3 +782,10 @@ FdManager（fd_manager.cpp）
 - 吞吐维计时口径有缺陷（服务端批量响应先入内核缓冲），需改为「逐请求 RTT + 稳态窗口」；
 - 未注册 ctest（独立可执行，避免改共享 `cmake/Go2CppTests.cmake`），未跑全量 ctest；
 - L3 oracle 覆盖请求侧 10 类非法，未覆盖响应侧解析与 chunked trailer 非法组合。
+
+
+## B 组正确性收尾复核（2026-11-30）
+
+- §8.1 已处置 9 项（D1/D2/D3/D8/D10/D11 修，D4/D5/D7/D9/D12 有理由不修）；本轮无新增 P1/P2 待修。
+- 验证（本轮 Release）：`go2cpp_network_api_coverage_t3_test` all checks passed。
+

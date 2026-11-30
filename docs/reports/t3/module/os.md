@@ -187,3 +187,11 @@ ninja -C .build-p204 go2cpp_os_test          # 只编 os 测试目标，不跑�
   - 5 维对照：vs libuv spawn **0.72×** / stat **0.96×** / ENOENT **1.02×**；vs Boost.Process spawn **0.97×**；批量/循环 **0.87×**；全部 ≤1.1×，CV <5%。
   - **未达标**：Boost.Process 无 stat/目录 API，「2 库×5 维」仅 libuv 4/5 + Boost 1/5；⑥ callgrind 补 Ir（StatPath 47/次、StatManyInDir 115/项、Spawn 407/次父进程侧），无真 PMU。
 - 未做：spawn 1e5（≈100 s）、18 类后 13 类、⑮ Boost 其余 4 维、5 轮以外重复。
+
+
+## B 组正确性收尾复核（2026-11-30）
+
+- **D1/D2（P2）复核为已修**：`src/os/shm.cpp` 的 `Init` 用 `<` 边界、`RequiredBytes` 返回值可直接传入；覆盖模式 CAS 已用 `min(need, write_pos)` 封顶并逐轮重算。本轮未改源码。
+- **D3（P3 容量回绕）、D4（P3 Windows 桩对齐公式）、D5（P3 头注释过期）未修**：时间盒外，建议下一轮按原建议处理。
+- 验证：`go2cpp_os_test` failures=0（本轮 Release 构建）。
+

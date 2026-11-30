@@ -835,3 +835,11 @@ ctest --test-dir .build-t3-logging -R go2cpp_log_api_test --output-on-failure
   glog 同核同窗口复测；按 0.5 粒度 **6.5 → 1.5 项**。
 - **未做理由**：SinkRegistry 与 `LoggerManager` 配置面耦合、磁盘满需 FileSink 注入路径，
   均超出本轮 60 min；已写进 `logging-roll2.md` §1 backlog。
+
+
+## B 组正确性收尾复核（2026-11-30）
+
+- **P1×4（D-01～D-04）已由 `2016bcc` 修复**；P2 D-05/06/07/11/13、P3 D-14/15/16 已修（见 §8.1）。
+- 剩余 D-08/09/10/12/17 均有明确不修理由（需 OOM/fsync/并发注入或文档 owner 落点）。
+- 验证（本轮 Release）：`go2cpp_log_api_test` all checks passed、`go2cpp_log_rotate_test` PASS 6.59s。无新增缺陷。
+

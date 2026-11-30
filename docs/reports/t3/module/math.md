@@ -411,3 +411,10 @@ Go 内联为无分支 `SQRTSD`。追平可改用 `__builtin_sqrt`/`_mm_sqrtsd`�
 - ⑦ 只补 18 类前 5，其余 13 类未覆盖；⑫ 混合负载未扩（`test_math_b4.cpp` 仍未注册 CMake）。
 - 风险：`MaxArray/MinArray` 为新增 public API（API 数 90→92），已逐位对拍；
   回滚 = revert `98020c9`，标量 API 与既有调用方不受影响。
+
+
+## B 组正确性收尾复核（2026-11-30）
+
+- §1.1 的 #3/#4 已修、#5/#6/#7 已由大任务 4 收尾（§1.3）；#1/#2 为性能项（inline 化），不属于正确性缺陷，本轮不动以免性能回退。
+- 验证（本轮 Release）：`go2cpp_math_test` failures=0、`go2cpp_rand_test` 退出期探针 ok。无新增缺陷。
+

@@ -999,3 +999,19 @@ loadavg 1.25 起测；绝对值含每包 FNV 对拍哈希，故高于历史 20.5
 回滚 = revert `be426dc`（单 commit，测试与 bench 同 commit）；D1 修复改变 ROC 推断边界行为，
 但只影响「roc==0 + 超前包」这一非法初始状态，正常回绕路径不变（293 checks 覆盖）。
 
+
+## B 组正确性收尾（2026-11-30 @ `10070ae`）
+
+| ID | 处置 |
+|---|---|
+| D1 | **复核已修**（`srtp.cpp` roc==0 钳位）；审计测试改为钉住修复后行为 |
+| D2 | **修**：新增 `SrtpReceiver`（认证 → 重放窗口 → ROC 推进），裸 `Unprotect` 仍无状态 |
+| D3 | **修**：`ResetTo` 清 `m_has_timing/m_prev_*/m_jitter_ns/target`；参考实现 `bench/media/jitter_ref.hpp` 同步 |
+| D4 | **修**：`PacketRef::bytes` 改 `uint32_t`，65536 不再截断为 0 |
+| D5 | **修**：`peer_count`/`peers`/`Join` 上限统一排除 dead peer |
+| D6 | **修**：转发深度改 RAII guard，sink 抛异常不再让 Cleanup 永久 pending |
+| D7 | **未修**：DTLS 真实握手（功能缺口，需 OpenSSL 后端，单独排期） |
+| D8/D9 | **未修**：P3（SDP token 上限、seq 跨度符号翻转），时间盒外 |
+
+验证：`media_test_t4_audit` 73 / `media_test_jitter_buffer` 17,646 / `media_test_srtp` 293 / `media_test_sfu` 103,853 checks 全 0 failure；变异跳过窗口 `Accept` → 2 failures，还原 → 0。
+
