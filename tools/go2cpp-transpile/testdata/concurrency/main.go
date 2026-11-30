@@ -1,12 +1,13 @@
 package main
 
 import (
+	"context"
 	"sync"
 	"time"
 )
 
-// Phase C：goroutine + WaitGroup + Mutex + time.Sleep 的接口级等价。
-// 输出确定（Mutex 保护 total；Wait 之后再打印）。
+// Phase C：goroutine + WaitGroup + Mutex + context + time.Sleep 的接口级等价。
+// 输出确定（Mutex 保护 total；Wait 之后再打印；cancel 后的 Done 立即完成）。
 func main() {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -25,5 +26,9 @@ func main() {
 	println(total)
 
 	time.Sleep(time.Millisecond * 1)
-	println("done")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	<-ctx.Done()
+	println("canceled")
 }

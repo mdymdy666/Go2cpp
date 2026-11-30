@@ -237,6 +237,10 @@ func (l *lowerer) exprStmt(s *ExprStmt) error {
 		}
 	}
 	if recv, ok := s.X.(*RecvExpr); ok {
+		if ctxExpr, ok := l.doneSignalCtx(recv.Chan); ok {
+			l.emit("go::WaitDone(%s);", ctxExpr)
+			return nil
+		}
 		ch, err := l.expr(recv.Chan)
 		if err != nil {
 			return err
@@ -625,6 +629,27 @@ func (l *lowerer) goStmt(s *GoStmt) error {
 	return nil
 }
 
+// doneSignalCtx 识别 `ctx.Done()`，返回 ctx 表达式；用于 `<-ctx.Done()` 与 select。
+func (l *lowerer) doneSignalCtx(e Expr) (string, bool) {
+	call, ok := e.(*CallExpr)
+	if !ok {
+		return "", false
+	}
+	sel, ok := call.Fun.(*SelectorExpr)
+	if !ok || sel.X == nil {
+		return "", false
+	}
+	key, ok := stdMethodKey(sel.X.Type(), sel.Sel)
+	if !ok || key != "context.Context.Done" {
+		return "", false
+	}
+	ctxExpr, err := l.expr(sel.X)
+	if err != nil {
+		return "", false
+	}
+	return ctxExpr, true
+}
+
 // selectStmt 把 select 通信子句 lowering 成：
 //
 //	auto __selN = go::Select({(...).SendCase(v), (...).RecvCase(), go::DefaultCase()});
@@ -640,6 +665,10 @@ func (l *lowerer) selectStmt(s *SelectStmt) error {
 	for _, c := range s.Clauses {
 		if c.Default {
 			cases = append(cases, "go::DefaultCase()")
+			continue
+		}
+		if ctxExpr, ok := l.doneSignalCtx(c.Chan); ok {
+			cases = append(cases, fmt.Sprintf("go::DoneCase(%s)", ctxExpr))
 			continue
 		}
 		ch, err := l.expr(c.Chan)

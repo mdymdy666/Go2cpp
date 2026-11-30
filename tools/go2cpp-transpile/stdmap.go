@@ -62,6 +62,8 @@ var stdMethodMap = map[string]string{
 	"sync.RWMutex.RUnlock": "RUnlock",
 	"sync.RWMutex.Lock":    "Lock",
 	"sync.RWMutex.Unlock":  "Unlock",
+	"context.Context.Done": "Done",
+	"context.Context.Err":  "Err",
 }
 
 // stdKey 拼接映射表的键。

@@ -561,6 +561,12 @@ func (b *irBuilder) selectStmt(st *ast.SelectStmt) (Stmt, error) {
 	return out, nil
 }
 
+// isTupleAST 判断表达式是否是多值（返回 *types.Tuple），用于 `a, b := f()`。
+func isTupleAST(info *types.Info, e ast.Expr) bool {
+	_, ok := info.TypeOf(e).(*types.Tuple)
+	return ok
+}
+
 func (b *irBuilder) assign(st *ast.AssignStmt) (Stmt, error) {
 	if len(st.Lhs) == 0 || len(st.Rhs) == 0 {
 		return nil, unsupported(b.pos(st.Pos()), "空赋值")
@@ -570,7 +576,7 @@ func (b *irBuilder) assign(st *ast.AssignStmt) (Stmt, error) {
 		Tok:      st.Tok,
 		Define:   st.Tok == token.DEFINE,
 	}
-	if len(st.Lhs) != len(st.Rhs) && !(len(st.Rhs) == 1 && isRecvAST(st.Rhs[0])) {
+	if len(st.Lhs) != len(st.Rhs) && !(len(st.Rhs) == 1 && (isRecvAST(st.Rhs[0]) || isTupleAST(b.info, st.Rhs[0]))) {
 		return nil, unsupported(b.pos(st.Pos()), "赋值两侧数量不匹配")
 	}
 	for _, l := range st.Lhs {

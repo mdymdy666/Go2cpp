@@ -177,6 +177,8 @@ if grep -q "go::Chan" "$OUT/chan2/gen/main.cpp" 2>/dev/null; then pass "chan2 ch
 if grep -q "go::Select" "$OUT/select_doc/gen/main.cpp" 2>/dev/null; then pass "select lowering"; else fail "select lowering"; fi
 if grep -q "go2cpp_pkg_util" "$OUT/multipkg/gen/CMakeLists.txt" 2>/dev/null; then pass "multipkg target name"; else fail "multipkg target name"; fi
 if grep -q "go2cpp_pkg_root" "$OUT/concurrency/gen/CMakeLists.txt" 2>/dev/null; then pass "concurrency cmake target"; else fail "concurrency cmake target"; fi
+if grep -q "go::WithCancel" "$CG/main.cpp" 2>/dev/null && grep -q "go::WaitDone" "$CG/main.cpp" 2>/dev/null; then pass "concurrency context mapping"; else fail "concurrency context mapping"; fi
+if grep -q "go2cpp/go/context.go.hpp" "$CG/main.hpp" 2>/dev/null; then pass "concurrency context include"; else fail "concurrency context include"; fi
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then

@@ -12,7 +12,7 @@
 | Go2Cpp 现状 | `go::Chan` 默认构造即 nil（`m_channel == nullptr`）；`Send`/`Recv` 在 nil 上**立即返回 false**，不阻塞（`include/go2cpp/go/chan.go.hpp` 语义边界第 1 条） |
 | 差异性质 | 可观察行为不同：Go 挂起，C++ 继续执行——**必须显式失败**，不能静默继续 |
 | 生成策略 | 对**非 make 直接产生**的 chan 操作（变量/参数/字段），在 send/recv/select 前插入守卫：`if (!ch.Valid()) { throw std::logic_error("nil channel: Go 语义为永久阻塞（见 task100-deviations）"); }`；`make` 产生的 chan 静态非 nil，不插入守卫 |
-| 状态 | Phase C 第一刀实现（守卫 + 注释）；select 的 per-case 守卫在 Phase C 第二刀 |
+| 状态 | **守卫尚未实现**（Phase C 第三刀补）：当前只在本文档记录差异；生成代码对 nil chan 的 send/recv 会静默返回 false。待实现方案见上「生成策略」。 |
 
 ## 2. GC / 所有权
 
@@ -55,6 +55,8 @@
 | `ctx.Done()` | `<-chan struct{}` | `go::Done(ctx)` 返回 `DoneSignal`（非 chan） | `<-ctx.Done()` → `go::WaitDone(ctx)`；select 中用 `go::DoneCase(ctx)` |
 | `ctx.Err()` | `error` | `go::Err(ctx)` 返回 `error` | 直接映射（error 的 lowering 待 Phase C 第二刀） |
 | `ctx.Value(k)` | `any` | `go::Value(ctx, key)` 返回 `std::any` | 暂不支持（any 无 C++ 值语义映射） |
+
+> 状态：`WithCancel`/`Done`/`Err` 已在 Phase C 第二刀实现——生成 `auto [ctx, cancel] = go::WithCancel(...)`、`<-ctx.Done()` → `go::WaitDone(ctx)`、`select` 的 `<-ctx.Done()` → `go::DoneCase(ctx)`；`WithTimeout`/`WithValue` 已登记映射但未在 golden 覆盖。
 
 ## 7. time
 
