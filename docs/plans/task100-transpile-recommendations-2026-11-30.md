@@ -16,7 +16,7 @@
 
 ## 2. 工具链建议：`go/ast` + `go/types` 做前端
 
-- **本机可用**：`/usr/local/go/src/go/ast/ast.go`、`go/parser/parser.go`、`go/types/api.go`、`go/token`、`go/importer` 均在 GOROOT；
+- **本机可用**：`/usr/local/go/src/go/ast/ast.go`、`go/parser/parser.go:84 ParseFile`、`go/types/api.go:122 Config`、`api.go:202 Info`、`go/importer/importer.go:48 ForCompiler` 均在 GOROOT；
   `go list -json -deps ./...` 可得到包图/文件集/import path（本机已验证：`cmd/go` 334 个依赖、`encoding/json` 74 个）。
 - **不可用**：`golang.org/x/tools/go/packages` 不在 GOROOT，模块缓存也没有；tree-sitter / tree-sitter-go 未安装（`which tree-sitter` 空），且本机 WSL 无外网。
 - **推荐流水线**：
