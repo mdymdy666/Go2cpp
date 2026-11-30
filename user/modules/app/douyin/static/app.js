@@ -86,6 +86,8 @@ const state = {
   searchSort: 'hot',
   notifications: [],
   publishFile: null,
+  publishDurationMs: 0,
+  publishTooLong: false,
   publishTags: [],
   publishKey: '',
   publishVideoId: 0,
@@ -422,6 +424,7 @@ function feedCard(video) {
   return `<article class="video-card">
     <a class="cover" href="#/video/${video.id}" aria-label="播放 ${esc(video.title)}">
       <img src="${esc(cover)}" alt="${esc(video.title)}封面" loading="lazy" onerror="this.style.opacity=0">
+      ${video.kind === 'long' ? '<span class="kind-badge cover-kind">长视频</span>' : ''}
       <span class="play-badge">▶</span>
       <span class="duration">${fmtDuration(video.duration_ms)}</span>
     </a>
@@ -687,7 +690,7 @@ async function videoPage(route) {
         <div class="form-actions"><button class="primary-btn" type="submit">保存</button>
           <button class="ghost-btn" type="button" data-action="cancel-edit-video">取消</button></div>
       </form>` : ''}` : ''}
-      <h1 class="detail-title">${esc(video.title)}</h1>
+      <h1 class="detail-title">${video.kind === 'long' ? '<span class="kind-badge">长视频</span> ' : ''}${esc(video.title)}</h1>
       <p class="detail-desc">${esc(video.description)}</p>
       <div class="tags">${tags}</div>
       <div class="stat-row">
@@ -985,6 +988,7 @@ async function profilePage(route) {
   const grid = works.map((video) => `<article class="work-card">
       <a class="work" href="#/video/${video.id}" aria-label="${esc(video.title)}">
         <img src="${esc(asset(video.cover))}" alt="${esc(video.title)}" loading="lazy" onerror="this.style.opacity=0">
+        ${video.kind === 'long' ? '<span class="kind-badge cover-kind">长视频</span>' : ''}
         <span class="duration">${fmtDuration(video.duration_ms)}</span>
         ${video.pinned ? '<span class="pin-badge">置顶</span>' : ''}
       </a>
@@ -2397,9 +2401,10 @@ async function publishPage() {
         <input id="fileInput" type="file" accept="video/mp4,video/quicktime,video/*">
         <span class="dz-icon">↑</span>
         <b>点击或拖入视频</b>
-        <span>MP4 / MOV · ≤ 30 MB · 上传后由 ffmpeg 转码与抽帧</span>
+        <span>MP4 / MOV · ≤ 30 MB · 短视频 ≤60 秒；长视频 1–60 分钟；超过 60 分钟不能上传</span>
         <video class="preview-video" id="previewVideo" controls hidden playsinline></video>
       </div>
+      <div class="video-meta" id="videoMeta" hidden></div>
       <div class="field">
         <label for="titleInput">标题 <small>2–100 字</small></label>
         <input id="titleInput" type="text" maxlength="100" placeholder="给视频起个标题" autocomplete="off">
@@ -2417,7 +2422,7 @@ async function publishPage() {
           </label>`).join('')}
         </div>
       </div>
-      <div class="notice" id="publishNotice">请先选择视频文件；标题 2–100 字、标签 1–5 个。未满足时按钮置灰。</div>
+      <div class="notice" id="publishNotice">请先选择视频文件（短视频 ≤60 秒；长视频 1–60 分钟，超过 60 分钟不能上传）；标题 2–100 字、标签 1–5 个。</div>
       <div class="form-actions">
         <button class="primary-btn" type="submit" id="publishSubmit" ${(AUTH.token && state.publishFile) ? '' : 'disabled'}>上传并保存草稿</button>
         <button class="ghost-btn" type="button" data-action="publish-video" id="publishToFeed"
@@ -2430,40 +2435,99 @@ async function publishPage() {
 /* BUG-8：按「已选文件 / 已有草稿」同步按钮可用性，避免空点无反馈。 */
 function syncPublishButtons() {
   const submit = $('#publishSubmit');
-  if (submit) submit.disabled = !AUTH.token || !state.publishFile;
+  if (submit) submit.disabled = !AUTH.token || !state.publishFile || state.publishTooLong;
   const toFeed = $('#publishToFeed');
   if (toFeed) toFeed.disabled = !state.publishVideoId;
   const notice = $('#publishNotice');
   if (notice && !state.publishFile) {
     notice.className = 'notice';
-    notice.textContent = '请先选择视频文件；标题 2–100 字、标签 1–5 个。未满足时按钮置灰。';
+    notice.textContent = '请先选择视频文件（短视频 ≤60 秒；长视频 1–60 分钟，超过 60 分钟不能上传）；标题 2–100 字、标签 1–5 个。';
   }
+}
+
+/* 时长策略（2026-11-30）：短视频 ≤60 秒；长视频 1–60 分钟；>60 分钟禁用发布。
+   时长以浏览器解码出的 video.duration 为准，服务端 ffprobe 再校验一次。 */
+const MAX_UPLOAD_DURATION_MS = 60 * 60 * 1000;
+const SHORT_VIDEO_MAX_MS = 60 * 1000;
+
+function resetPublishDuration() {
+  state.publishDurationMs = 0;
+  state.publishTooLong = false;
+  const meta = $('#videoMeta');
+  if (meta) { meta.hidden = true; meta.className = 'video-meta'; meta.textContent = ''; }
+}
+
+function applyPublishDuration(durationMs) {
+  const ms = Math.max(0, Math.round(Number(durationMs) || 0));
+  state.publishDurationMs = ms;
+  state.publishTooLong = ms > MAX_UPLOAD_DURATION_MS;
+  const meta = $('#videoMeta');
+  const notice = $('#publishNotice');
+  if (meta) {
+    meta.hidden = ms <= 0;
+    meta.className = `video-meta${state.publishTooLong ? ' err' : ''}`;
+    if (ms > 0) {
+      const badge = state.publishTooLong
+        ? '<span class="kind-badge over">超出上限</span>'
+        : (ms > SHORT_VIDEO_MAX_MS ? '<span class="kind-badge">长视频</span>' : '<span class="kind-badge short">短视频</span>');
+      const hint = state.publishTooLong
+        ? '<span class="meta-hint">抖音最长 60 分钟，请裁剪后重试</span>'
+        : (ms > SHORT_VIDEO_MAX_MS ? '<span class="meta-hint">1–60 分钟，按长视频发布</span>' : '<span class="meta-hint">≤60 秒</span>');
+      meta.innerHTML = `<span class="duration-text">时长 ${fmtDuration(ms)}</span>${badge}${hint}`;
+    }
+  }
+  if (notice) {
+    if (state.publishTooLong) {
+      notice.className = 'notice err';
+      notice.textContent = `视频时长 ${fmtDuration(ms)} 超过 60 分钟上限，已禁用上传；请裁剪到 60 分钟以内。`;
+    } else if (ms > 0) {
+      notice.className = 'notice ok';
+      notice.textContent = `已选择视频，时长 ${fmtDuration(ms)}（${ms > SHORT_VIDEO_MAX_MS ? '长视频' : '短视频'}），点击“上传并保存草稿”开始上传。`;
+    }
+  }
+  syncPublishButtons();
+}
+
+function bindPublishDuration(preview) {
+  if (!preview) return;
+  const read = () => applyPublishDuration((preview.duration || 0) * 1000);
+  preview.addEventListener('loadedmetadata', read, { once: true });
+  if (preview.readyState >= 1 && preview.duration > 0) read();
 }
 
 function handlePublishFile(file) {
   if (!file) return;
-  state.publishFile = file;
+  resetPublishDuration();
   const notice = $('#publishNotice');
   if (!file.type.startsWith('video/')) {
+    state.publishFile = null;
     if (notice) { notice.className = 'notice err'; notice.textContent = '请选择视频文件（video/*）。'; }
+    syncPublishButtons();
     return;
   }
   if (file.size > 30 * 1024 * 1024) {
+    state.publishFile = null;
     if (notice) { notice.className = 'notice err'; notice.textContent = '文件超过 30 MB，请压缩后再试。'; }
+    syncPublishButtons();
     return;
   }
+  state.publishFile = file;
   const preview = $('#previewVideo');
   if (preview) {
     if (preview.dataset.url) URL.revokeObjectURL(preview.dataset.url);
+    preview.removeAttribute('src');
+    preview.load();
     const url = URL.createObjectURL(file);
     preview.src = url;
     preview.dataset.url = url;
     preview.hidden = false;
+    bindPublishDuration(preview);
   }
   if (notice) {
     notice.className = 'notice ok';
-    notice.textContent = `已选择：${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB（点击“上传并保存草稿”开始上传）`;
+    notice.textContent = `已选择：${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB，正在读取时长…`;
   }
+  syncPublishButtons();
 }
 
 function selectedTags() {
@@ -2482,6 +2546,7 @@ function validatePublish() {
     return false;
   };
   if (!file) return fail('请先选择视频文件。', $('#dropzone'));
+  if (state.publishTooLong) return fail('视频超过 60 分钟，无法上传；请裁剪到 60 分钟以内。', $('#dropzone'));
   if (title.length < 2 || title.length > 100) return fail('标题需要 2–100 个字符。', $('#titleInput'));
   if (tags.length === 0) return fail('至少选择 1 个标签。', $('#tagPicker'));
   if (tags.length > 5) return fail('最多选择 5 个标签。', $('#tagPicker'));
@@ -2513,7 +2578,7 @@ async function uploadVideo(form) {
       notice.className = 'notice ok';
       notice.textContent = result.idempotent
         ? `已存在同一上传（幂等键命中），视频 #${result.video.id}`
-        : `上传成功：视频 #${result.video.id} 已存为草稿${result.transcoded ? '，已转码并抽帧' : '（转码待处理）'}。点击“发布到 Feed”上线。`;
+        : `上传成功：视频 #${result.video.id} 已存为草稿（${result.kind === 'long' ? '长视频' : '短视频'}）${result.transcoded ? '，已转码并抽帧' : '（转码待处理）'}。点击“发布到 Feed”上线。`;
     }
     const publishBtn = $('#publishToFeed');
     if (publishBtn) {
@@ -2994,6 +3059,7 @@ document.addEventListener('click', (event) => {
       state.publishFile = null;
       state.publishVideoId = 0;
       state.publishKey = '';
+      resetPublishDuration();
       render();
       break;
     case 'publish-video':

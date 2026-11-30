@@ -917,3 +917,36 @@ html[data-theme="light"] .edit-form {
   background: var(--card);
   border-color: var(--line);
 }
+
+
+/* ---------------- 视频时长策略（2026-11-30） ---------------- */
+.kind-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  white-space: nowrap;
+}
+.kind-badge.short { color: var(--ok); background: rgba(61, 220, 132, 0.16); }
+.kind-badge.over { background: #ff3b5c; }
+.cover-kind { position: absolute; left: 8px; top: 8px; z-index: 3; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); }
+.detail-title .kind-badge { vertical-align: middle; margin-right: 6px; }
+.video-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  font-size: 13px;
+}
+.video-meta.err { border-color: rgba(254, 44, 85, 0.45); background: rgba(254, 44, 85, 0.08); }
+.video-meta .duration-text { font-weight: 600; font-variant-numeric: tabular-nums; }
+.video-meta .meta-hint { color: var(--faint); font-size: 12px; }
