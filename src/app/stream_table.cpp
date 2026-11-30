@@ -242,6 +242,11 @@ void StreamTable::RemoveReady(Stream& stream) noexcept {
     }
     const std::size_t index = stream.ready_slot;
     stream.ready_slot = Stream::kNoSlot;
+    // ST-1：ready_slot 与堆数组不一致时（外部破坏/旧 bug 残留）必须防御，
+    // 否则空堆会让 size()-1 下溢成 SIZE_MAX，m_ready[index] 越界写。
+    if (index >= m_ready.size()) {
+        return;
+    }
     const std::size_t last = m_ready.size() - 1;
     if (index == last) {
         m_ready.pop_back();

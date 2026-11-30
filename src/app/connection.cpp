@@ -36,6 +36,18 @@ void SetError(std::string* error, std::string message) {
     }
 }
 
+/// FC-1：成员初始化列表里 decoder 依赖 max_frame_payload，必须在构造 decoder
+/// 之前把 0 归一化为默认值；否则 decoder 只接受 <=64B 帧，而配置却变成 256KiB。
+ConnectionConfig NormalizeConnectionConfig(ConnectionConfig config) {
+    if (config.max_frame_payload == 0) {
+        config.max_frame_payload = 256u * 1024u;
+    }
+    if (config.read_chunk_bytes == 0) {
+        config.read_chunk_bytes = 64u * 1024u;
+    }
+    return config;
+}
+
 /**
  * @brief 裸字节流的生产者：HEADERS（可选元数据）+ DATA 分片 + END_STREAM。
  * @details 首帧一定是 HEADERS（即使 meta 为空），这样流表可以在不占用
@@ -179,7 +191,7 @@ std::string Event::Describe() const {
 Connection::Connection(TransportPtr transport, Role role, ConnectionConfig config)
     : m_transport(std::move(transport)),
       m_role(role),
-      m_config(std::move(config)),
+      m_config(NormalizeConnectionConfig(std::move(config))),
       m_table([this] {
           StreamTableConfig table = m_config.table;
           table.client = (m_role == Role::kClient);
@@ -190,12 +202,6 @@ Connection::Connection(TransportPtr transport, Role role, ConnectionConfig confi
         m_closed = true;
         m_close_error = ErrorCode::kInternalError;
         m_close_message = "null transport";
-    }
-    if (m_config.max_frame_payload == 0) {
-        m_config.max_frame_payload = 256u * 1024u;
-    }
-    if (m_config.read_chunk_bytes == 0) {
-        m_config.read_chunk_bytes = 64u * 1024u;
     }
     m_read_buffer.resize(std::max<std::size_t>(4096, m_config.read_chunk_bytes));
     m_write_buffer.reserve(static_cast<std::size_t>(m_config.max_frame_payload) +
@@ -1319,7 +1325,13 @@ void Connection::HandlePriority(const Frame& frame) {
         return;
     }
     std::string error;
-    m_table.SetPriority(frame.stream_id, parent, weight, &error);
+    if (!m_table.SetPriority(frame.stream_id, parent, weight, &error)) {
+        // FC-5：自依赖/环是明确的协议错误，不能静默吞掉（对端会以为已生效）。
+        // 未知流/未知父流按 HTTP/2 允许依赖 idle stream，保持忽略。
+        if (error.find("cycle") != std::string::npos) {
+            FailConnection(ErrorCode::kProtocolError, error);
+        }
+    }
 }
 
 void Connection::HandleResourceIndex(const Frame& frame) {
