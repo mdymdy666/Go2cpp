@@ -62,6 +62,9 @@
  *
  * - `Remove(e)` 之后 **`e` 自身立即失效**（节点已 `erase`），只有其它 `Element*` 保持有效。
  *   Go 有 GC 所以能继续读 `e.Value`；C++ 侧照抄会在 ASan 下直接报 use-after-free。
+ * - `Clear()` / `Init()` 会释放**全部**节点：调用方持有的**每一个** `Element*`
+ *   立即悬垂（不只是某个 `e`）。清空后继续用旧句柄是 use-after-free；需要保留
+ *   的句柄请先用 `Remove` 逐个摘除，或改用下标/值重建索引。
  * - `Element` 不可复制/移动：它只是链表节点的句柄，复制出的副本会带着原链表的
  *   `m_list`/`m_it` 元数据（`copy.Next()` 返回原链表节点），被 `Adopt` 会双删/悬垂。
  *   要复制元素值，请显式 `PushBack(e->Value)` 建新节点。
@@ -209,6 +212,8 @@ class List {
     /**
      * @brief 清空链表并释放全部节点（`std::list::clear`）。
      * @details 不是 Go 的 API（GC 语言不需要），但 C++ 侧必须有显式释放入口。
+     * @warning `Clear()` 后**所有**由本链表返回的 `Element*` 立即悬垂（D9）；
+     *          与 `Remove(e)` 只销毁 `e` 不同，这里没有仍然有效的句柄。
      */
     void Clear() { m_data.clear(); }
 
