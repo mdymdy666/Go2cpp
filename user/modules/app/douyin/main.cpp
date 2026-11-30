@@ -9,6 +9,7 @@
 //      把 Router 与 static/、data/media/ 一起挂出去；未启用 bento 的构建只提示跳过。
 #include <algorithm>
 #include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -159,6 +160,10 @@ int main(int argc, char** argv) {
     // 限制 arena 数量让空闲块集中复用，降低 60s 压测的 RSS 峰值。
     mallopt(M_ARENA_MAX, 4);
 #endif
+    // 浏览器中止视频/封面连接时，写已关闭 socket 会触发 SIGPIPE（默认 Term，
+    // 无 core、无日志）。bento 的 send 已用 MSG_NOSIGNAL，其他写路径仍可能触发；
+    // 进程级忽略，让写失败返回 EPIPE 由连接层处理。
+    std::signal(SIGPIPE, SIG_IGN);
     std::string config_path = "config.ini";
     std::string data_override;
     bool check_only = false;
