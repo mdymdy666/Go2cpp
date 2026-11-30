@@ -62,6 +62,15 @@ struct NewVideo {
     std::vector<std::string> tags;
 };
 
+/// @brief video_uploads 表的转码状态（S6.3 队列 worker 与 status 路由共用）。
+struct VideoTranscodeInfo {
+    bool found = false;
+    std::int64_t video_id = 0;
+    std::string original_path;
+    std::string transcode_status = "pending";
+    std::string transcode_error;
+};
+
 class Dao final {
 public:
     explicit Dao(Database& db) : m_db(db) {}
@@ -116,6 +125,18 @@ public:
     std::optional<Video> PublishVideo(std::int64_t video_id, std::int64_t author_id,
                                       std::string* error);
     bool VideoExists(std::int64_t video_id);
+
+    // ---- 转码状态（S6.3 异步队列） ----
+    /// @brief 读 video_uploads 的转码状态；不存在时 found=false。
+    VideoTranscodeInfo GetVideoTranscode(std::int64_t video_id);
+    /// @brief 只更新转码状态/错误（队列 worker 用）；失败返回 false。
+    bool UpdateVideoTranscode(std::int64_t video_id, std::string_view status,
+                              std::string_view error);
+    /// @brief 转码成功：更新 videos 的路径/时长/分辨率/音轨，并标记 done。
+    bool ApplyTranscodedMedia(std::int64_t video_id, std::string_view video_path,
+                              std::string_view cover_path, std::int64_t duration_ms,
+                              int width, int height, bool has_audio,
+                              std::string_view audio_codec);
 
     // ---- 评论（S4.1） ----
     /// @brief 新增评论/回复；校验视频与父评论；计数 + 通知作者。

@@ -18,8 +18,11 @@ set(DOUYIN_SOURCES
     server/security.cpp
     server/auth.cpp
     server/multipart.cpp
+    server/stream_multipart.cpp
     store/dao_social.cpp
+    store/dao_transcode.cpp
     media/media_pipeline.cpp
+    media/transcode_queue.cpp
 )
 set(DOUYIN_LIBS Threads::Threads PkgConfig::DOUYIN_SQLITE3)
 

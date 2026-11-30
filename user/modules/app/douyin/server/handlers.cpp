@@ -4,13 +4,17 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "media/media_pipeline.h"
+#include "media/transcode_queue.h"
 #include "server/multipart.h"
+#include "server/stream_multipart.h"
 #include "server/security.h"
 
 namespace douyin {
@@ -18,6 +22,39 @@ namespace douyin {
 namespace {
 
 namespace fs = std::filesystem;
+
+/// 单分片上限 8 MiB：bento 默认 8 MiB / 本服务 32 MiB，留足余量。
+constexpr std::size_t kPartBytes = 8ull * 1024 * 1024;
+/// 分片上传总文件上限（500 MiB）。
+constexpr std::int64_t kUploadMaxBytes = 500ll * 1024 * 1024;
+
+/// @brief upload_id 只允许字母/数字/下划线，避免路径穿越。
+bool ValidUploadId(std::string_view id) {
+    if (id.size() < 3 || id.size() > 64) {
+        return false;
+    }
+    for (const char ch : id) {
+        if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// @brief 读 `key=value` 行格式的 meta 文件（分片上传会话）。
+std::map<std::string, std::string> ReadKeyValueFile(const std::string& path) {
+    std::map<std::string, std::string> out;
+    std::ifstream input(path);
+    std::string line;
+    while (std::getline(input, line)) {
+        const auto eq = line.find('=');
+        if (eq == std::string::npos) {
+            continue;
+        }
+        out[line.substr(0, eq)] = line.substr(eq + 1);
+    }
+    return out;
+}
 
 http::Response Json(http::Status status, std::string body) {
     http::Response response;
@@ -576,9 +613,19 @@ void Api::Register(Router& router) {
                    if (auto existing = m_dao.FindIdempotentVideo(
                            "video_upload", idempotency, auth->user_id)) {
                        if (auto video = m_dao.GetVideo(*existing)) {
-                           return Json(http::Status::Ok,
-                                       "{\"idempotent\":true,\"video\":" +
-                                           VideoJson(*video, false) + "}");
+                           std::string task_id;
+                           if (m_queue != nullptr) {
+                               TranscodeTask task;
+                               if (m_queue->FindByVideo(*existing, &task)) {
+                                   task_id = task.task_id;
+                               }
+                           }
+                           std::string body = "{\"idempotent\":true";
+                           if (!task_id.empty()) {
+                               body += ",\"task_id\":\"" + task_id + "\"";
+                           }
+                           body += ",\"video\":" + VideoJson(*video, false) + "}";
+                           return Json(http::Status::Ok, std::move(body));
                        }
                    }
                    const std::string content_type = Header(request, "content-type");
@@ -630,36 +677,37 @@ void Api::Register(Router& router) {
                    const std::string transcoded_abs =
                        m_data_dir + "/media/" + transcoded_rel;
                    const std::string cover_abs = m_data_dir + "/media/" + cover_rel;
-                   MediaPipeline media;
-                   std::string transcode_error;
-                   const bool transcoded =
-                       media.Transcode(input_abs, transcoded_abs, cover_abs,
-                                       &transcode_error);
+
+                   // 同步只做 probe（毫秒级）；转码交给有界队列（S6.3）。
                    MediaProbe probe;
                    std::string probe_error;
-                   std::string video_rel;
-                   std::string cover_final;
-                   std::string transcode_status;
-                   if (transcoded) {
-                       video_rel = transcoded_rel;
-                       cover_final = cover_rel;
-                       transcode_status = "done";
-                       media.Probe(transcoded_abs, &probe, &probe_error);
-                   } else {
-                       video_rel = input_rel;
-                       const auto cover_it = form.files.find("cover");
-                       if (cover_it != form.files.end()) {
-                           cover_final = cover_it->second.saved_path;
+                   MediaPipeline media;
+                   media.Probe(input_abs, &probe, &probe_error);
+
+                   // 队列已满时先拒绝，避免写入「永远不会被转码」的脏行。
+                   if (m_queue != nullptr) {
+                       const auto queue_stats = m_queue->Stats();
+                       if (queue_stats.queued >= queue_stats.max_queued) {
+                           http::Response response = ErrorJson(
+                               http::Status::ServiceUnavailable,
+                               "transcode_queue_full",
+                               "转码队列已满（上限 " +
+                                   std::to_string(queue_stats.max_queued) +
+                                   "），请稍后重试");
+                           response.headers["Retry-After"] = "5";
+                           return response;
                        }
-                       transcode_status = "pending";
-                       media.Probe(input_abs, &probe, &probe_error);
                    }
+
                    NewVideo input;
                    input.author_id = auth->user_id;
                    input.title = title;
                    input.description = description;
-                   input.video_path = "media/" + video_rel;
-                   input.cover_path = cover_final.empty() ? "" : "media/" + cover_final;
+                   input.video_path = "media/" + input_rel;
+                   const auto cover_it = form.files.find("cover");
+                   if (cover_it != form.files.end()) {
+                       input.cover_path = "media/" + cover_it->second.saved_path;
+                   }
                    input.duration_ms = static_cast<std::int64_t>(
                        probe.duration_seconds > 0 ? probe.duration_seconds * 1000 : 5000);
                    input.width = probe.width > 0 ? probe.width : 640;
@@ -667,7 +715,7 @@ void Api::Register(Router& router) {
                    input.audio_codec = probe.has_audio ? probe.audio_codec : "aac";
                    input.has_audio = probe.has_audio;
                    input.status = "draft";
-                   input.transcode_status = transcode_status;
+                   input.transcode_status = m_queue != nullptr ? "queued" : "pending";
                    input.original_path = "media/" + input_rel;
                    input.tags = tags;
                    std::string create_error;
@@ -678,12 +726,40 @@ void Api::Register(Router& router) {
                    }
                    m_dao.SaveIdempotent("video_upload", idempotency, auth->user_id,
                                         created->id);
-                   return Json(http::Status::Created,
-                               "{\"idempotent\":false,\"transcoded\":" +
-                                   std::string(transcoded ? "true" : "false") +
-                                   ",\"transcode_error\":\"" +
-                                   JsonEscape(transcode_error) + "\",\"video\":" +
-                                   VideoJson(*created, false) + "}");
+
+                   std::string task_id;
+                   if (m_queue != nullptr) {
+                       TranscodeJob job;
+                       job.video_id = created->id;
+                       job.input_path = input_abs;
+                       job.output_path = transcoded_abs;
+                       job.cover_path = cover_abs;
+                       job.idempotency_scope = "video_transcode";
+                       job.idempotency_key = idempotency;
+                       const auto submitted = m_queue->Submit(std::move(job));
+                       if (!submitted.accepted) {
+                           m_dao.UpdateVideoTranscode(created->id, "rejected",
+                                                      "transcode_queue_full");
+                           http::Response response = ErrorJson(
+                               http::Status::ServiceUnavailable,
+                               "transcode_queue_full", "转码队列已满，请稍后重试");
+                           response.headers["Retry-After"] = "5";
+                           return response;
+                       }
+                       task_id = submitted.task_id;
+                   }
+                   std::string body = "{\"idempotent\":false,\"async\":";
+                   body += m_queue != nullptr ? "true" : "false";
+                   body += ",\"video_id\":" + std::to_string(created->id);
+                   if (!task_id.empty()) {
+                       body += ",\"task_id\":\"" + task_id + "\"";
+                       body += ",\"status_url\":\"/api/videos/" +
+                               std::to_string(created->id) + "/status\"";
+                   }
+                   body += ",\"video\":" + VideoJson(*created, false) + "}";
+                   return Json(m_queue != nullptr ? http::Status::Accepted
+                                                  : http::Status::Created,
+                               std::move(body));
                });
 
     router.Add(http::Method::Post, "/api/videos/draft",
@@ -749,6 +825,361 @@ void Api::Register(Router& router) {
                    }
                    return Json(http::Status::Ok,
                                "{\"ok\":true,\"video\":" + VideoJson(*video, false) + "}");
+               });
+
+    // ---------------- 转码任务状态 + 分片上传（S6.3 / 500MB） ----------------
+
+    router.Add(http::Method::Get, "/api/transcode/queue",
+               [this](const http::Request&, const PathParams&) {
+                   if (m_queue == nullptr) {
+                       return Json(http::Status::Ok,
+                                   "{\"enabled\":false,\"workers\":0,\"queued\":0}");
+                   }
+                   const auto stats = m_queue->Stats();
+                   return Json(http::Status::Ok,
+                               "{\"enabled\":true,\"workers\":" +
+                                   std::to_string(stats.workers) + ",\"running\":" +
+                                   std::to_string(stats.running) + ",\"queued\":" +
+                                   std::to_string(stats.queued) + ",\"max_queued\":" +
+                                   std::to_string(stats.max_queued) + ",\"accepted\":" +
+                                   std::to_string(stats.accepted) + ",\"done\":" +
+                                   std::to_string(stats.done) + ",\"failed\":" +
+                                   std::to_string(stats.failed) + ",\"rejected\":" +
+                                   std::to_string(stats.rejected) +
+                                   ",\"idempotent_hits\":" +
+                                   std::to_string(stats.idempotent_hits) + "}");
+               });
+
+    // 转码进度/状态：先查内存任务快照，查不到回落 DB 的 transcode_status。
+    router.Add(http::Method::Get, "/api/videos/:id/status",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t video_id = ParamInt(params, "id");
+                   const auto video = m_dao.GetVideo(video_id);
+                   if (!video) {
+                       return ErrorJson(http::Status::NotFound, "video_not_found");
+                   }
+                   if (video->author_id != auth->user_id) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden",
+                                        "只能查看自己视频的转码状态");
+                   }
+                   TranscodeTask task;
+                   const bool has_task =
+                       m_queue != nullptr && m_queue->FindByVideo(video_id, &task);
+                   const std::string state =
+                       has_task ? TranscodeStateName(task.state)
+                                : m_dao.GetVideoTranscode(video_id).transcode_status;
+                   return Json(http::Status::Ok,
+                               "{\"video_id\":" + std::to_string(video_id) +
+                                   ",\"state\":\"" + state +
+                                   "\",\"transcode_status\":\"" + state +
+                                   "\",\"progress\":" +
+                                   std::to_string(has_task ? task.progress : 0) +
+                                   ",\"task_id\":\"" +
+                                   (has_task ? task.task_id : std::string()) +
+                                   "\",\"video_path\":\"" + video->video_path +
+                                   "\",\"cover_path\":\"" + video->cover_path +
+                                   "\",\"transcoded\":" +
+                                   ((has_task && task.state == TranscodeState::Done)
+                                        ? "true"
+                                        : "false") +
+                                   ",\"error\":\"" +
+                                   JsonEscape(has_task ? task.error : std::string()) +
+                                   "\"}");
+               });
+
+    // 分片上传 1/4：创建会话（客户端切 ≤8 MiB 分片，绕开 bento body 上限）。
+    router.Add(http::Method::Post, "/api/videos/uploads",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const auto limit = m_auth.AllowUpload(auth->user_id);
+                   if (!limit.allowed) {
+                       return TooMany(limit.retry_after);
+                   }
+                   const std::string title = Trim(JsonField(request.body, "title"));
+                   const std::string description =
+                       Trim(JsonField(request.body, "description"));
+                   const std::string tags_text = JsonField(request.body, "tags");
+                   const std::vector<std::string> tags = ParseTags(tags_text);
+                   const std::string filename = Trim(JsonField(request.body, "filename"));
+                   const std::int64_t size = JsonInt(request.body, "size", 0);
+                   const std::int64_t total_parts =
+                       JsonInt(request.body, "total_parts", 0);
+                   if (!ValidTitle(title)) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_title",
+                                        "标题需 2-100 个字符");
+                   }
+                   if (tags.empty() || tags.size() > 5) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_tags",
+                                        "标签需 1-5 个");
+                   }
+                   if (size <= 0 || size > kUploadMaxBytes) {
+                       return ErrorJson(http::Status::PayloadTooLarge, "file_too_large",
+                                        "单文件上限 500 MiB");
+                   }
+                   const std::int64_t max_parts =
+                       (kUploadMaxBytes + static_cast<std::int64_t>(kPartBytes) - 1) /
+                       static_cast<std::int64_t>(kPartBytes);
+                   if (total_parts <= 0 || total_parts > max_parts) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_parts",
+                                        "total_parts 非法（1..64）");
+                   }
+                   const std::string upload_id = "up_" + RandomHex(12);
+                   const std::string dir = m_data_dir + "/tmp/uploads/" + upload_id;
+                   std::error_code ec;
+                   fs::create_directories(dir, ec);
+                   if (ec) {
+                       return ErrorJson(http::Status::InternalError,
+                                        "upload_dir_failed", ec.message());
+                   }
+                   std::ofstream meta(dir + "/meta.txt", std::ios::trunc);
+                   meta << "user_id=" << auth->user_id << "\n"
+                        << "title=" << title << "\n"
+                        << "description=" << description << "\n"
+                        << "tags=" << tags_text << "\n"
+                        << "filename=" << filename << "\n"
+                        << "size=" << size << "\n"
+                        << "total_parts=" << total_parts << "\n"
+                        << "created_at=" << NowSeconds() << "\n";
+                   if (!meta) {
+                       return ErrorJson(http::Status::InternalError,
+                                        "upload_meta_failed", "写 meta 失败");
+                   }
+                   return Json(http::Status::Created,
+                               "{\"upload_id\":\"" + upload_id +
+                                   "\",\"part_size\":" + std::to_string(kPartBytes) +
+                                   ",\"total_parts\":" + std::to_string(total_parts) +
+                                   ",\"complete_url\":\"/api/videos/uploads/" +
+                                   upload_id + "/complete\"}");
+               });
+
+    // 分片上传 2/4：写一个分片（body 是原始二进制，≤8 MiB）。
+    router.Add(http::Method::Put, "/api/videos/uploads/:id/parts/:index",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::string upload_id =
+                       params.count("id") != 0 ? params.at("id") : std::string();
+                   if (!ValidUploadId(upload_id)) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_upload_id");
+                   }
+                   const std::int64_t index = ParamInt(params, "index");
+                   const std::string dir = m_data_dir + "/tmp/uploads/" + upload_id;
+                   const auto meta = ReadKeyValueFile(dir + "/meta.txt");
+                   if (meta.empty()) {
+                       return ErrorJson(http::Status::NotFound, "upload_not_found");
+                   }
+                   const std::int64_t owner = std::strtoll(meta.at("user_id").c_str(), nullptr, 10);
+                   const std::int64_t total_parts =
+                       std::strtoll(meta.at("total_parts").c_str(), nullptr, 10);
+                   if (owner != auth->user_id) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden",
+                                        "不能写他人的上传会话");
+                   }
+                   if (index < 0 || index >= total_parts) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_part_index",
+                                        "分片序号越界");
+                   }
+                   if (request.body.empty() ||
+                       request.body.size() > kPartBytes) {
+                       return ErrorJson(http::Status::PayloadTooLarge,
+                                        "invalid_part_size",
+                                        "分片大小需在 1..8 MiB");
+                   }
+                   const std::string part_path =
+                       dir + "/part_" + std::to_string(index);
+                   std::ofstream out(part_path, std::ios::binary | std::ios::trunc);
+                   out.write(request.body.data(),
+                             static_cast<std::streamsize>(request.body.size()));
+                   if (!out) {
+                       return ErrorJson(http::Status::InternalError,
+                                        "part_write_failed", "写分片失败");
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"upload_id\":\"" + upload_id + "\",\"index\":" +
+                                   std::to_string(index) + ",\"size\":" +
+                                   std::to_string(request.body.size()) + "}");
+               });
+
+    // 分片上传 3/4：按序拼接（64 KiB 缓冲，不整文件进内存）+ 入队转码。
+    router.Add(http::Method::Post, "/api/videos/uploads/:id/complete",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::string upload_id =
+                       params.count("id") != 0 ? params.at("id") : std::string();
+                   if (!ValidUploadId(upload_id)) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_upload_id");
+                   }
+                   const std::string dir = m_data_dir + "/tmp/uploads/" + upload_id;
+                   const auto meta = ReadKeyValueFile(dir + "/meta.txt");
+                   if (meta.empty()) {
+                       return ErrorJson(http::Status::NotFound, "upload_not_found");
+                   }
+                   const std::int64_t owner = std::strtoll(meta.at("user_id").c_str(), nullptr, 10);
+                   if (owner != auth->user_id) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden",
+                                        "不能完成他人的上传会话");
+                   }
+                   const std::int64_t declared_size =
+                       std::strtoll(meta.at("size").c_str(), nullptr, 10);
+                   const std::int64_t total_parts =
+                       std::strtoll(meta.at("total_parts").c_str(), nullptr, 10);
+                   if (m_queue != nullptr) {
+                       const auto queue_stats = m_queue->Stats();
+                       if (queue_stats.queued >= queue_stats.max_queued) {
+                           http::Response response = ErrorJson(
+                               http::Status::ServiceUnavailable,
+                               "transcode_queue_full", "转码队列已满，请稍后重试");
+                           response.headers["Retry-After"] = "5";
+                           return response;
+                       }
+                   }
+                   const std::string stem = RandomHex(8);
+                   const std::string merged_rel = "videos/" + stem + "_src.mp4";
+                   const std::string merged_abs = m_data_dir + "/media/" + merged_rel;
+                   std::error_code ec;
+                   fs::create_directories(m_data_dir + "/media/videos", ec);
+                   std::ofstream merged(merged_abs,
+                                        std::ios::binary | std::ios::trunc);
+                   if (!merged) {
+                       return ErrorJson(http::Status::InternalError,
+                                        "merge_open_failed", "无法创建合并文件");
+                   }
+                   std::vector<char> buffer(64 * 1024);
+                   std::int64_t merged_bytes = 0;
+                   for (std::int64_t i = 0; i < total_parts; ++i) {
+                       std::ifstream part(dir + "/part_" + std::to_string(i),
+                                          std::ios::binary);
+                       if (!part) {
+                           merged.close();
+                           fs::remove(merged_abs, ec);
+                           return ErrorJson(http::Status::BadRequest,
+                                            "missing_part",
+                                            "缺少分片 " + std::to_string(i));
+                       }
+                       while (part.read(buffer.data(),
+                                        static_cast<std::streamsize>(buffer.size())) ||
+                              part.gcount() > 0) {
+                           merged.write(buffer.data(), part.gcount());
+                           merged_bytes += part.gcount();
+                           if (!merged) {
+                               break;
+                           }
+                       }
+                   }
+                   merged.close();
+                   if (merged_bytes != declared_size) {
+                       fs::remove(merged_abs, ec);
+                       return ErrorJson(http::Status::BadRequest, "size_mismatch",
+                                        "合并大小与声明不一致");
+                   }
+                   // 魔数校验：读前 64 字节判断 ISO BMFF。
+                   std::string head(64, '\0');
+                   {
+                       std::ifstream input(merged_abs, std::ios::binary);
+                       input.read(head.data(), static_cast<std::streamsize>(head.size()));
+                       head.resize(static_cast<std::size_t>(input.gcount()));
+                   }
+                   if (!LooksLikeMp4(head)) {
+                       fs::remove(merged_abs, ec);
+                       return ErrorJson(http::Status::BadRequest, "invalid_media",
+                                        "合并结果不是 MP4/MOV（缺 ftyp）");
+                   }
+                   MediaProbe probe;
+                   std::string probe_error;
+                   MediaPipeline media;
+                   media.Probe(merged_abs, &probe, &probe_error);
+                   NewVideo input;
+                   input.author_id = auth->user_id;
+                   input.title = meta.at("title");
+                   input.description = meta.at("description");
+                   input.video_path = "media/" + merged_rel;
+                   input.duration_ms = static_cast<std::int64_t>(
+                       probe.duration_seconds > 0 ? probe.duration_seconds * 1000 : 5000);
+                   input.width = probe.width > 0 ? probe.width : 640;
+                   input.height = probe.height > 0 ? probe.height : 360;
+                   input.audio_codec = probe.has_audio ? probe.audio_codec : "aac";
+                   input.has_audio = probe.has_audio;
+                   input.status = "draft";
+                   input.transcode_status = m_queue != nullptr ? "queued" : "pending";
+                   input.original_path = "media/" + merged_rel;
+                   input.tags = ParseTags(meta.at("tags"));
+                   std::string create_error;
+                   const auto created = m_dao.CreateVideo(input, &create_error);
+                   if (!created) {
+                       fs::remove(merged_abs, ec);
+                       return ErrorJson(http::Status::InternalError, "create_failed",
+                                        create_error);
+                   }
+                   const std::string transcoded_rel = "videos/" + stem + "_t.mp4";
+                   const std::string cover_rel = "covers/" + stem + ".jpg";
+                   std::string task_id;
+                   if (m_queue != nullptr) {
+                       TranscodeJob job;
+                       job.video_id = created->id;
+                       job.input_path = merged_abs;
+                       job.output_path = m_data_dir + "/media/" + transcoded_rel;
+                       job.cover_path = m_data_dir + "/media/" + cover_rel;
+                       job.idempotency_scope = "video_transcode";
+                       job.idempotency_key = upload_id;
+                       const auto submitted = m_queue->Submit(std::move(job));
+                       if (!submitted.accepted) {
+                           m_dao.UpdateVideoTranscode(created->id, "rejected",
+                                                      "transcode_queue_full");
+                           http::Response response = ErrorJson(
+                               http::Status::ServiceUnavailable,
+                               "transcode_queue_full", "转码队列已满，请稍后重试");
+                           response.headers["Retry-After"] = "5";
+                           return response;
+                       }
+                       task_id = submitted.task_id;
+                   }
+                   fs::remove_all(dir, ec);
+                   return Json(http::Status::Accepted,
+                               "{\"idempotent\":false,\"async\":true,\"upload_id\":\"" +
+                                   upload_id + "\",\"video_id\":" +
+                                   std::to_string(created->id) + ",\"task_id\":\"" +
+                                   task_id + "\",\"status_url\":\"/api/videos/" +
+                                   std::to_string(created->id) + "/status\",\"video\":" +
+                                   VideoJson(*created, false) + "}");
+               });
+
+    // 分片上传 4/4：取消并清理会话。
+    router.Add(http::Method::Delete, "/api/videos/uploads/:id",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::string upload_id =
+                       params.count("id") != 0 ? params.at("id") : std::string();
+                   if (!ValidUploadId(upload_id)) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_upload_id");
+                   }
+                   const std::string dir = m_data_dir + "/tmp/uploads/" + upload_id;
+                   const auto meta = ReadKeyValueFile(dir + "/meta.txt");
+                   if (meta.empty()) {
+                       return ErrorJson(http::Status::NotFound, "upload_not_found");
+                   }
+                   const std::int64_t owner = std::strtoll(meta.at("user_id").c_str(), nullptr, 10);
+                   if (owner != auth->user_id) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden");
+                   }
+                   std::error_code ec;
+                   fs::remove_all(dir, ec);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"upload_id\":\"" + upload_id + "\"}");
                });
 
     // ---------------- 评论（S4.1 + 敏感词） ----------------

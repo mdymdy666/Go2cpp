@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "media/transcode_queue.h"
 #include "server/auth.h"
 #include "server/router.h"
 #include "store/dao.h"
@@ -15,8 +16,10 @@ namespace douyin {
 
 class Api final {
 public:
-    Api(Dao& dao, AuthService& auth, std::string data_dir)
-        : m_dao(dao), m_auth(auth), m_data_dir(std::move(data_dir)) {}
+    Api(Dao& dao, AuthService& auth, std::string data_dir,
+        TranscodeQueue* transcode_queue = nullptr)
+        : m_dao(dao), m_auth(auth), m_data_dir(std::move(data_dir)),
+          m_queue(transcode_queue) {}
 
     /// @brief 注册全部路由。
     void Register(Router& router);
@@ -27,6 +30,7 @@ private:
     Dao& m_dao;
     AuthService& m_auth;
     std::string m_data_dir;
+    TranscodeQueue* m_queue = nullptr;
 };
 
 }  // namespace douyin

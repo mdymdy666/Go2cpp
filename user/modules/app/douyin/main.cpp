@@ -11,10 +11,13 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "media/media_pipeline.h"
+#include "media/transcode_queue.h"
 #include "server/auth.h"
 #include "server/bento_adapter.h"
 #include "server/handlers.h"
@@ -206,7 +209,44 @@ int main(int argc, char** argv) {
     douyin::AuthService::Options auth_options;
     auth_options.secret = auth_secret;
     douyin::AuthService auth(auth_options);
-    douyin::Api api(dao, auth, config.data_dir);
+    // 有界转码队列（S6.3）：独立 SQLite 连接，避免与 HTTP worker 竞争同一连接。
+    std::unique_ptr<douyin::TranscodeQueue> transcode_queue;
+    std::unique_ptr<douyin::Database> queue_db;
+    std::unique_ptr<douyin::Dao> queue_dao;
+    std::mutex queue_db_mutex;
+#if defined(DOUYIN_HAVE_BENTO_HTTP)
+    if (serve) {
+        std::string queue_db_error;
+        queue_db = douyin::Database::Open(config.data_dir + "/douyin.db", &queue_db_error);
+        if (!queue_db) {
+            std::cerr << "转码队列独立连接打开失败（回退同步 pending）: "
+                      << queue_db_error << '\n';
+        } else {
+            queue_dao = std::make_unique<douyin::Dao>(*queue_db);
+            douyin::TranscodeQueue::Options queue_options;
+            queue_options.media_dir = config.data_dir + "/media";
+            douyin::Dao* completion_dao = queue_dao.get();
+            transcode_queue = std::make_unique<douyin::TranscodeQueue>(
+                queue_options,
+                [completion_dao, &queue_db_mutex](const douyin::TranscodeJob& job,
+                                                  const douyin::TranscodeTask& task) {
+                    std::lock_guard<std::mutex> lock(queue_db_mutex);
+                    if (task.state == douyin::TranscodeState::Done) {
+                        completion_dao->ApplyTranscodedMedia(
+                            job.video_id, "media/" + task.output_relative,
+                            "media/" + task.cover_relative, task.duration_ms,
+                            task.width, task.height, task.has_audio,
+                            task.audio_codec);
+                    } else if (task.state == douyin::TranscodeState::Failed) {
+                        completion_dao->UpdateVideoTranscode(job.video_id, "failed",
+                                                             task.error);
+                    }
+                });
+            std::cout << "转码队列: workers=4 max_queued=16（独立 DB 连接）\n";
+        }
+    }
+#endif
+    douyin::Api api(dao, auth, config.data_dir, transcode_queue.get());
     api.Register(router);
     std::cout << "已注册路由 " << router.size() << " 条:\n" << router.Describe();
 
@@ -225,6 +265,9 @@ int main(int argc, char** argv) {
         server_config.media_dir = config.data_dir + "/media";
         std::string serve_error;
         const int code = douyin::Serve(server_config, router, &serve_error);
+        if (transcode_queue) {
+            transcode_queue->Stop();
+        }
         if (code != 0) {
             std::cerr << "HTTP 启动失败: " << serve_error << '\n';
         }
