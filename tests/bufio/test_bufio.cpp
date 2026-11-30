@@ -1111,6 +1111,15 @@ void TestScannerBasics() {
         CHECK(scanner.Text() == "no-delimiter-here");
         CHECK(!scanner.Scan());
     }
+
+    {
+        // C-2 回归：底层谎报 count > room 时必须报 IoErrShortWrite，不能
+        // 静默截断后继续切分（违约 Reader 会让 token 边界错位却无诊断）。
+        OverreportingSource source;
+        Scanner<OverreportingSource> scanner(source);
+        CHECK(!scanner.Scan());
+        CHECK(Is(scanner.Err(), streams::IoErrShortWrite()));
+    }
 }
 
 void TestScannerSplits() {
