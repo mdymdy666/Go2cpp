@@ -708,14 +708,14 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
      否则 grid 自动放置会把倍速条放进第二列、.detail-side 掉到第二行左列。 */
   .detail {
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
-    grid-template-rows: max-content 1fr;
-    grid-template-areas:
-      "player side"
-      "tools  side";
+    grid-template-areas: "player side";
     align-items: start;
   }
-  .detail .player-wrap { grid-area: player; position: sticky; top: 76px; }
-  .detail .player-tools { grid-area: tools; }
+  /* BUG-2：sticky 只作用于播放器容器；限高避免矮窗口下视频占满整列，
+     作者/标题/评论都在右栏独立滚动，不与其重叠。 */
+  .detail .player-wrap { grid-area: player; position: sticky; top: 76px;
+    max-height: calc(100vh - 120px); overflow: hidden; }
+  .detail .player { max-height: calc(100vh - 160px); }
   .detail-side { grid-area: side; display: grid; gap: 16px; min-width: 0; }
   .publish-form { max-width: 640px; }
   .profile-head, .profile-stats, .profile-actions { max-width: 760px; }
@@ -834,8 +834,12 @@ html[data-theme="light"] .share-sheet { background: var(--card); color: var(--te
 /* 倍速控制条 */
 .player-tools {
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
-  padding: 10px 12px; margin: -4px 0 10px;
+  padding: 10px 12px; margin: 0;
   background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-sm);
+}
+/* BUG-2：倍速条已移入播放器 sticky 容器，作为贴底控制条绘制。 */
+.player-wrap .player-tools {
+  border: 0; border-top: 1px solid var(--line); border-radius: 0;
 }
 .speed-group { display: flex; align-items: center; gap: 6px; }
 .speed-label { font-size: 12px; color: var(--muted); margin-right: 2px; }

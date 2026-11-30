@@ -661,14 +661,15 @@ async function videoPage(route) {
         <source src="${esc(asset(video.video))}" type="video/mp4">
       </video>
       <div class="player-fallback">视频加载失败<br><span class="hint">${esc(video.video)}</span></div>
-    </div>
-    <div class="player-tools" id="playerTools">
-      <div class="speed-group" role="group" aria-label="播放倍速">
-        <span class="speed-label">倍速</span>
-        ${SPEED_OPTIONS.map((value) => `<button class="speed-btn${value === savedSpeed() ? ' active' : ''}"
-          type="button" data-action="speed" data-speed="${value}">${value}x</button>`).join('')}
+      <!-- BUG-2：倍速条与播放器同属 sticky 容器，滚动时整体固定，避免被视频盖住。 -->
+      <div class="player-tools" id="playerTools">
+        <div class="speed-group" role="group" aria-label="播放倍速">
+          <span class="speed-label">倍速</span>
+          ${SPEED_OPTIONS.map((value) => `<button class="speed-btn${value === savedSpeed() ? ' active' : ''}"
+            type="button" data-action="speed" data-speed="${value}">${value}x</button>`).join('')}
+        </div>
+        <span class="resume-hint" id="resumeHint" hidden></span>
       </div>
-      <span class="resume-hint" id="resumeHint" hidden></span>
     </div>
     <div class="detail-side">
       <div class="author-row">
