@@ -299,7 +299,9 @@ CodecStatus EncodeEnvelope(TypeId type_id, std::string_view type_name, Encoding 
     text += EscapeJsonString(type_name);
     text += "\",\"payload\":";
     if (payload.empty()) {
-        text += "null";
+        // D6：空载荷编码为 {} 而不是 null，与解码端「payload 必须是 object」
+        // 对称；null 仍被解码拒绝（严格校验），只是编码不再产出不可回读的消息。
+        text += "{}";
     } else {
         text.append(reinterpret_cast<const char*>(payload.data().data()), payload.size());
     }

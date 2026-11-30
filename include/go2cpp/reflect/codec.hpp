@@ -109,12 +109,10 @@ CodecStatus DecodeEnvelope(const std::uint8_t* data, std::size_t size, Envelope&
 template <typename T>
 CodecStatus CheckWireType(const Envelope& envelope) {
     using Value = std::remove_cv_t<std::remove_reference_t<T>>;
-    const TypeId local_id = TypeIdOf<Value>();
     const char* local_name = TypeNameOf<Value>();
+    // 类型名是跨进程身份：必须精确相等。id 在不同进程可能因注册顺序不同而
+    // 指向别的类型，绝不能凭 id 相等就接受（否则共享/碰撞 id 会静默类型混淆）。
     if (envelope.type_name == local_name) {
-        return CodecStatus::kOk;
-    }
-    if (envelope.type_id != kUnknownType && envelope.type_id == local_id) {
         return CodecStatus::kOk;
     }
     // 名字不同：若线上 id 是本地已注册的另一个类型，属于明确的类型不匹配；
@@ -164,6 +162,13 @@ CodecStatus DecodeBinaryCompact(const std::uint8_t* data, std::size_t size, T& o
     }
     if (name_length > kMaxTypeNameBytes ||
         name_length > static_cast<std::uint64_t>(end - cursor)) {
+        return CodecStatus::kUnsupportedEncoding;
+    }
+    // 紧凑快路径同样必须校验类型名：id 只做快速路由，名字才是跨进程身份。
+    // 长度已读，直接用 string_view 比较，零分配。
+    const std::string_view wire_name(reinterpret_cast<const char*>(cursor),
+                                     static_cast<std::size_t>(name_length));
+    if (wire_name != std::string_view(TypeNameOf<Value>())) {
         return CodecStatus::kUnsupportedEncoding;
     }
     cursor += static_cast<std::size_t>(name_length);
@@ -268,6 +273,9 @@ CodecStatus DecodeTextDirect(const std::uint8_t* data, std::size_t size, T& out,
         bool type_escaped = false;
         bool has_payload = false;
         Value temp{};
+        // 已见键位图：v=1/id=2/type=4/payload=8。重复键必须拒绝——严格解析器
+        // （JsonParser）已拒绝，直读路径不能给出相反语义（重复键走私/对账绕过）。
+        unsigned seen = 0;
         reader.SkipWhitespace();
         if (reader.Consume('}')) {
             return CodecStatus::kUnsupportedEncoding;
@@ -279,6 +287,17 @@ CodecStatus DecodeTextDirect(const std::uint8_t* data, std::size_t size, T& out,
             if (!reader.ScanString(key, key_escaped)) {
                 return CodecStatus::kUnsupportedEncoding;
             }
+            unsigned key_bit = 0;
+            if (!key_escaped) {
+                if (key == "v") key_bit = 1U;
+                else if (key == "id") key_bit = 2U;
+                else if (key == "type") key_bit = 4U;
+                else if (key == "payload") key_bit = 8U;
+            }
+            if (key_bit != 0 && (seen & key_bit) != 0) {
+                return CodecStatus::kUnsupportedEncoding;
+            }
+            seen |= key_bit;
             reader.SkipWhitespace();
             if (!reader.Consume(':')) {
                 return CodecStatus::kUnsupportedEncoding;

@@ -483,22 +483,23 @@ void TestWireTypeConsistency() {
     const auto a_wire = ReflectCodec::Encode(a, Encoding::kBinary, Compression::kNone,
                                              WireFormat::kSelfDescribed);
     audit::TypeB b;
-    CHECK(ReflectCodec::Decode(a_wire, b) == CodecStatus::kOk);
-    CHECK(b.v == 42);
+    // 修复后：名字不匹配即拒绝，即使 id 与本地某类型相同（id 不是跨进程身份）。
+    CHECK(ReflectCodec::Decode(a_wire, b) != CodecStatus::kOk);
+    CHECK(b.v == 0);  // 失败时目标对象保持不变
 
     // AUDIT P3: compact fast path never validates type_name (codec.hpp:157-169).
     const std::vector<std::uint8_t> payload = {1, 0, 84};
     const auto wrong_name_wire = MakeWire(403, "AuditTypeB", payload, true);
     audit::TypeA a2;
-    CHECK(ReflectCodec::Decode(wrong_name_wire.data(), wrong_name_wire.size(), a2) ==
+    CHECK(ReflectCodec::Decode(wrong_name_wire.data(), wrong_name_wire.size(), a2) !=
           CodecStatus::kOk);
-    CHECK(a2.v == 42);
 
     // AUDIT P2: text fast path accepts duplicate object keys, strict parser rejects.
     const std::string duplicate =
         "{\"v\":1,\"id\":400,\"type\":\"AuditEmpty\",\"payload\":{},\"payload\":{}}";
     audit::Empty empty;
-    CHECK(DecodeText(duplicate, empty) == CodecStatus::kOk);
+    // 修复后：直读路径与严格解析器一致，重复键必须失败（不再静默后者覆盖）。
+    CHECK(DecodeText(duplicate, empty) != CodecStatus::kOk);
     JsonValue root;
     CHECK(!JsonParser::Parse(duplicate, root));
 
