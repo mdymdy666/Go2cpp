@@ -40,4 +40,16 @@ func main() {
 	case <-ch:
 		println("discard")
 	}
+
+	closed := make(chan int, 1)
+	closed <- 3
+	close(closed)
+	select {
+	case v, ok := <-closed:
+		println("closed", v, ok)
+	}
+	select {
+	case _, ok := <-closed:
+		println("drained", ok)
+	}
 }

@@ -129,7 +129,7 @@ GO2CPP_BUILD_DIR=/UserData/CodexWorkSpace/Go2cpp/.build-fix-a   tools/go2cpp-tra
 
 - `testdata/mvp`（goroutine + 缓冲 chan + range + send/recv/close）；
 - `testdata/chan2`（无缓冲 chan + comma-ok + 空白标识符 + bool 输出）；
-- `testdata/select_doc`（select send/recv/default/default 命中/comma-ok/无绑定接收）；
+- `testdata/select_doc`（select send/recv/default 命中/comma-ok/无绑定接收/关闭通道零值）；
 - `testdata/neg_reflect` / `neg_cgo` / `neg_select`（空 select）/ `neg_time_after`：
   断言 exit=1、含 `unsupported` + `file:line`、无输出目录；
 - 设置 `GO2CPP_BUILD_DIR` 时额外做：链接、运行、与 `go run .` 的 stderr `diff`。
@@ -149,6 +149,8 @@ send
 default-hit
 recv 7 true
 discard
+closed 3 true
+drained false
 ```
 
 ## 7. 下一刀（P1 第三刀建议）
