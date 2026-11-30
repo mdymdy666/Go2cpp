@@ -704,9 +704,19 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 @media (min-width: 700px) {
   .feed-grid { grid-template-columns: repeat(2, 1fr); }
   .works-grid { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
-  .detail { grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); align-items: start; }
-  .detail .player-wrap { position: sticky; top: 76px; }
-  .detail-side { display: grid; gap: 16px; }
+  /* BUG-1：显式命名网格区域——倍速条回左栏、信息/评论区进右栏，
+     否则 grid 自动放置会把倍速条放进第二列、.detail-side 掉到第二行左列。 */
+  .detail {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    grid-template-rows: max-content 1fr;
+    grid-template-areas:
+      "player side"
+      "tools  side";
+    align-items: start;
+  }
+  .detail .player-wrap { grid-area: player; position: sticky; top: 76px; }
+  .detail .player-tools { grid-area: tools; }
+  .detail-side { grid-area: side; display: grid; gap: 16px; min-width: 0; }
   .publish-form { max-width: 640px; }
   .profile-head, .profile-stats, .profile-actions { max-width: 760px; }
   .works-grid { max-width: 1200px; margin: 0 auto; }
