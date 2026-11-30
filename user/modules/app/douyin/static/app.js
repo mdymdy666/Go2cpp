@@ -126,7 +126,8 @@ class ApiError extends Error {
 /* ---------------- 登录态 ---------------- */
 
 function meId() {
-  return AUTH.user ? Number(AUTH.user.id) : 1;
+  // BUG-8：未登录没有「我的 id」，不能回退到 1（否则会展示 user01 的主页）。
+  return AUTH.user ? Number(AUTH.user.id) : 0;
 }
 
 function setAuth(token, user) {
@@ -154,11 +155,15 @@ function updateAuthEntry() {
     entry.dataset.state = '';
   }
   const profileTab = document.querySelector('.tab[data-tab="profile"]');
-  if (profileTab) profileTab.href = `#/profile/${meId()}`;
+  if (profileTab) {
+    // BUG-8：未登录点「我」应去登录页，而不是 user01 的主页。
+    profileTab.href = AUTH.user ? `#/profile/${meId()}` : '#/login';
+  }
 }
 
 async function restoreAuth() {
-  if (!AUTH.token) return;
+  // BUG-8：无 token 也要刷新「我」的入口，避免静态 HTML 的 #/profile/1 生效。
+  if (!AUTH.token) { updateAuthEntry(); return; }
   try {
     AUTH.user = await api('/api/auth/me', { allow401: true });
   } catch {
@@ -943,6 +948,11 @@ async function submitComment(form) {
 
 async function profilePage(route) {
   const id = Number(route.id) || meId();
+  // BUG-8：未登录访问「我」统一跳登录页（公开主页 #/profile/<id> 不受影响）。
+  if (!id) {
+    location.hash = '#/login';
+    return loginPrompt('登录后查看个人主页');
+  }
   const isMe = Boolean(AUTH.user) && id === meId();
   // BUG-12：先探测管理员身份，普通用户不显示「审核后台」入口。
   if (isMe && AUTH.token) {
