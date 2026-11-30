@@ -63,6 +63,13 @@ func run(args []string) error {
 		for _, imp := range set.StdImports[path] {
 			switch imp {
 			case "net/http":
+				if url, ct, body, ok := scanHTTPPost(set.Pkgs[path]); ok {
+					if err := EmitHTTPPostClient(set.Pkgs[path], url, ct, body, outDir); err != nil {
+						return err
+					}
+					fmt.Printf("go2cpp-transpile: %s -> %s（http.Post 客户端）\n", srcDir, outDir)
+					return nil
+				}
 				if url, ok := scanHTTPClient(set.Pkgs[path]); ok {
 					if err := EmitHTTPClient(set.Pkgs[path], url, outDir); err != nil {
 						return err

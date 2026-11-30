@@ -18,6 +18,7 @@ var allowedStdlib = map[string]bool{
 	"net":      true,
 	"fmt":      true,
 	"io":       true,
+	"strings":  true,
 }
 
 // stdTypeMap：Go 命名类型 -> C++ 类型（键为 "pkg.Name"）。

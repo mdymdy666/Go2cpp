@@ -215,18 +215,20 @@ func buildHTTPMain(project *Project, prog *httpProgram) string {
 	fmt.Fprintf(&b, "namespace {\nvolatile std::sig_atomic_t g_stop = 0;\nvoid on_signal(int) { g_stop = 1; }\n}  // namespace\n\n")
 	fmt.Fprintf(&b, "int main() {\n")
 	fmt.Fprintf(&b, "  go2cpp::bento::HttpServer server;\n")
-	for _, r := range prog.Routes {
+	for i, r := range prog.Routes {
 		body, err := cppStringLiteral(strconv.Quote(r.Body))
 		if err != nil {
 			body = `""`
 		}
-		fmt.Fprintf(&b, "  server.Route(go2cpp::http::Method::Get, %s, [](const go2cpp::http::Request&) {\n", strconv.Quote(r.Pattern))
+		fmt.Fprintf(&b, "  auto handler_%d = [](const go2cpp::http::Request&) {\n", i)
 		fmt.Fprintf(&b, "    go2cpp::http::Response resp;\n")
 		fmt.Fprintf(&b, "    resp.status = go2cpp::http::Status::OK;\n")
 		fmt.Fprintf(&b, "    resp.header.set(\"Content-Type\", \"text/plain; charset=utf-8\");\n")
 		fmt.Fprintf(&b, "    resp.body = %s;\n", body)
 		fmt.Fprintf(&b, "    return resp;\n")
-		fmt.Fprintf(&b, "  });\n")
+		fmt.Fprintf(&b, "  };\n")
+		fmt.Fprintf(&b, "  server.Route(go2cpp::http::Method::Get, %s, handler_%d);\n", strconv.Quote(r.Pattern), i)
+		fmt.Fprintf(&b, "  server.Route(go2cpp::http::Method::Post, %s, handler_%d);\n", strconv.Quote(r.Pattern), i)
 	}
 	fmt.Fprintf(&b, "  auto listen_result = server.Listen(%s, %d);\n", strconv.Quote(prog.Host), prog.Port)
 	fmt.Fprintf(&b, "  if (!listen_result.ok()) {\n")

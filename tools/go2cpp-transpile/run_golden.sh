@@ -116,6 +116,7 @@ positive http
 positive tcp
 positive http_client
 positive tcp_client
+positive http_post
 negative neg_reflect "main.go:3"
 negative neg_cgo "main.go:1"
 negative neg_select "main.go:4"
@@ -358,6 +359,32 @@ if [ -x "$TCP_BIN2" ]; then
   fi
   kill -KILL "$CLIENT_TCP_PID" 2>/dev/null
   CLIENT_TCP_PID=""
+fi
+
+
+HPG="$OUT/http_post/gen"
+if grep -q 'client.post("http://127.0.0.1:30010/hello", "post-body", "text/plain")' "$HPG/main.cpp" 2>/dev/null; then pass "http_post call"; else fail "http_post call"; fi
+if [ -x "$OUT/http/gen/httpbin" ]; then
+  "$OUT/http/gen/httpbin" >"$OUT/http_post/server.log" 2>&1 &
+  POST_PID=$!
+  READY=0
+  for _ in $(seq 1 50); do
+    if curl -s -m 1 -o /dev/null "http://127.0.0.1:30010/ping" 2>/dev/null; then READY=1; break; fi
+    sleep 0.1
+  done
+  if [ "$READY" -eq 1 ] && "$CXX" -std=c++20 -I"$ROOT/include" "$HPG/main.cpp" \
+      -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+      -lgo2cpp_network -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+      -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+      -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+      -lpthread -o "$HPG/httppost" 2>"$HPG/link.log"; then
+    pass "http_post link"
+    HPOUT=$("$HPG/httppost" 2>&1)
+    if [ "$HPOUT" = "hello from go2cpp" ]; then pass "http_post body"; else fail "http_post body"; fi
+  else
+    fail "http_post link"
+  fi
+  kill -KILL "$POST_PID" 2>/dev/null
 fi
 
 echo "checks=$checks failures=$failures"
