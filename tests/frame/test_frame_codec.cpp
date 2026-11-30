@@ -460,6 +460,12 @@ void TestMalformedFrames() {
         CHECK_EQ(codec.BufferedBytes(), 0);  // 错误后缓冲必须清空
         // 错误码名字各不相同，上层日志/监控可直接用它做标签。
         CHECK(std::strcmp(go2cpp::frame::ErrorCodeName(item.want), "none") != 0);
+        if (item.want == ErrorCode::kChecksumMismatch) {
+            // F-4：诊断必须能区分「线上收到的帧尾值」与「本地重算值」。
+            // 旧文案用 got/want 且语义颠倒，排障时会把发送端/接收端判断反。
+            CHECK(outcome.error.message.find("computed") != std::string::npos);
+            CHECK(outcome.error.message.find("wire") != std::string::npos);
+        }
     }
 
     // 四类错误码互不相等（可区分）。

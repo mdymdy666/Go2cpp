@@ -26,7 +26,11 @@
  * ```
  *
  * 校验和覆盖 **帧头前 header_len 字节 + payload**（不含校验和自身）。把 length
- * 纳入校验是刻意的：篡改长度字段会被校验和发现，而不是悄悄改变后续帧的边界。
+ * 纳入校验是刻意的：**整帧收齐后**一旦长度字段被篡改，校验和会立即报错，
+ * 不会悄悄改变后续帧的边界。注意这是**延迟检测**：length 被改大时，解码器
+ * 会先按新长度等待 `header_len + length + 4` 字节（上限 `kMaxFrameSize`），
+ * 期间表现为半包，消耗的字节不会交给上层；该等待窗口由
+ * `FrameSpec::max_payload`（默认 64 KiB）封顶，调用方可用它限制最坏缓冲。
  * 校验和放在**帧尾**而不是帧头，是为了让 12 字节帧头与 RDRL/RDCH 现有布局逐字节
  * 一致（见 §3）；关闭校验时整帧就是 `header_len + length`。
  *
@@ -406,6 +410,9 @@ class FrameCodec {
     /**
      * @brief 用给定 spec 构造；spec 非法时所有操作返回 `kInvalidSpec`。
      * @param spec 帧格式（拷贝保存）。
+     * @note 构造函数**不校验** spec：配置错误要等到首次 `Encode`/`Feed` 才以
+     *       `kInvalidSpec` 暴露。业务代码应在构造前调用 `spec.Valid()`（或直接用
+     *       `MakeFrameSpec()`，它返回的 spec 已合法），不要让坏配置跑到线上。
      */
     explicit FrameCodec(FrameSpec spec);
 

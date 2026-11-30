@@ -14,6 +14,12 @@
  *          传播错误的 TU 才 include 本文件，帧层自身的依赖面不变（这也是
  *          转换函数放在独立头文件、而不是塞进 `frame_codec.hpp` 的原因）。
  *
+ *          **生产消费者：0（截至 2026-11-30）**。`src/rpc`、`src/tunnel` 目前
+ *          都直接消费 `frame::Error`，`src/` 内没有任何 `ToErrorPtr` 调用；
+ *          唯一的调用点在 `tests/frame/test_frame_codec.cpp`。因此本桥接属于
+ *          **未被生产验证的设计预留层**，不要把它当成「唯一错误入口」；
+ *          在出现首个生产调用点之前，改映射规则只需要跑 frame 单测。
+ *
  * ## 有损转换的边界（重要）
  *
  * `frame::ErrorCode`（9 个值，其中 `kNone` 是成功）与

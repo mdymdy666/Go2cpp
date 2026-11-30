@@ -279,6 +279,16 @@ bool FrameCodec::FeedImpl(const std::uint8_t* data, std::size_t len,
             *consumed = pos;
             return false;
         }
+        if (m_buffer.size() > frame_bytes) {
+            // 防御性不变量：内部缓冲最多只装一帧。正常路径不会触发；一旦未来
+            // 改成「预读多帧」破坏该前提，这里显式失败，避免无符号下溢把
+            // frame_bytes - m_buffer.size() 变成极大 take 而越界读。
+            m_buffer.clear();
+            SetError(err, ErrorCode::kLengthExceeded,
+                     "buffered bytes exceed declared frame size");
+            *consumed = pos;
+            return false;
+        }
         const std::size_t take = std::min(frame_bytes - m_buffer.size(), len - pos);
         if (take != 0) {
             append(data + pos, take);
@@ -382,13 +392,15 @@ bool FrameCodec::ExtractFrame(const std::uint8_t* frame,
     const std::size_t payload_bytes =
         frame_bytes - header_len - (m_spec.HasChecksum() ? kChecksumBytes : 0);
     if (m_spec.HasChecksum()) {
-        const std::uint32_t want = LoadLe32(frame + header_len + payload_bytes);
-        const std::uint32_t got = m_spec.checksum(frame, header_len + payload_bytes);
-        if (got != want) {
+        // wire = 线上收到的帧尾值；computed = 本地重算值。旧文案用
+        // got/want 命名且语义颠倒，排障时会误判是发送端还是接收端出错。
+        const std::uint32_t wire = LoadLe32(frame + header_len + payload_bytes);
+        const std::uint32_t computed = m_spec.checksum(frame, header_len + payload_bytes);
+        if (computed != wire) {
             char buffer[128] = {};
             std::snprintf(buffer, sizeof(buffer),
-                          "checksum mismatch: got 0x%08x, want 0x%08x", got,
-                          want);
+                          "checksum mismatch: computed 0x%08x, wire 0x%08x",
+                          computed, wire);
             SetError(err, ErrorCode::kChecksumMismatch, buffer);
             return false;
         }
