@@ -127,6 +127,7 @@ positive map_basic
 positive method_basic
 positive sort_slice
 positive io_copy
+positive interface_any
 positive select_nil
 positive stdlib
 negative neg_reflect "main.go:3"
@@ -625,6 +626,30 @@ if grep -q 'std::string buf' "$IO/main.cpp" 2>/dev/null; then pass "io_copy buff
 if grep -q 'std::string r = "hello io"' "$IO/main.cpp" 2>/dev/null; then pass "io_copy reader"; else fail "io_copy reader"; fi
 if grep -q 'std::string(data)' "$IO/main.cpp" 2>/dev/null; then pass "io_copy byte-string"; else fail "io_copy byte-string"; fi
 if grep -q '(buf) += (r2)' "$IO/main.cpp" 2>/dev/null; then pass "io_copy copy"; else fail "io_copy copy"; fi
+
+
+IA="$OUT/interface_any/gen"
+if grep -q 'std::any x' "$IA/main.cpp" 2>/dev/null; then pass "interface any var"; else fail "interface any var"; fi
+if grep -q 'std::any_cast' "$IA/main.cpp" 2>/dev/null; then pass "interface type assert"; else fail "interface type assert"; fi
+if grep -q 'err == errBoom' "$IA/main.cpp" 2>/dev/null; then pass "errors.Is"; else fail "errors.Is"; fi
+if "$CXX" -std=c++20 -I"$ROOT/include" "$IA/main.cpp" \
+    -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+    -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+    -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+    -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+    -lpthread -o "$IA/bin" 2>"$IA/link.log"; then
+  pass "interface_any link"
+  IACPP=$("$IA/bin" 2>&1)
+  IAGO=$(cd "$HERE/testdata/interface_any" && /usr/local/go/bin/go run . 2>&1)
+  if [ "$IACPP" = "$IAGO" ]; then pass "interface_any output"; else fail "interface_any output"; fi
+else
+  fail "interface_any link"
+fi
+
+
+if grep -q 'any_to_string' "$IA/main.cpp" 2>/dev/null; then pass "interface any print"; else fail "interface any print"; fi
+if grep -q 'std::any_cast<std::int64_t>(&x)' "$IA/main.cpp" 2>/dev/null; then pass "interface assert ptr"; else fail "interface assert ptr"; fi
+if grep -q '#include <any>' "$IA/main.cpp" 2>/dev/null; then pass "interface any include"; else fail "interface any include"; fi
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then

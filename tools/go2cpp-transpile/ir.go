@@ -136,6 +136,13 @@ type StructLit struct {
 	Elems    []Expr
 }
 
+// TypeAssertExpr 是 x.(T)。
+type TypeAssertExpr struct {
+	ExprBase
+	X        Expr
+	Asserted types.Type
+}
+
 // RefExpr 是 &x（io.Copy(&buf, ...) 等场景）。
 type RefExpr struct {
 	ExprBase
@@ -1095,7 +1102,17 @@ func (b *irBuilder) expr(e ast.Expr) (Expr, error) {
 	case *ast.StarExpr:
 		return nil, unsupported(at, "指针解引用（P1 未实现）")
 	case *ast.TypeAssertExpr:
-		return nil, unsupported(at, "类型断言（P1 未实现）")
+		x0, err := b.expr(x.X)
+		if err != nil {
+			return nil, err
+		}
+		var asserted types.Type
+		if x.Type != nil {
+			asserted = b.info.TypeOf(x.Type)
+		} else {
+			asserted = typ
+		}
+		return &TypeAssertExpr{ExprBase: ExprBase{At: at, Typ: typ}, X: x0, Asserted: asserted}, nil
 	case *ast.SliceExpr:
 		x0, err := b.expr(x.X)
 		if err != nil {

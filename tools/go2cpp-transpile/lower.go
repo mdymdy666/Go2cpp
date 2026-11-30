@@ -400,6 +400,36 @@ func (l *lowerer) printCall(call *CallExpr) error {
 }
 
 func (l *lowerer) assign(s *AssignStmt) error {
+	// v, ok := x.(T) -> any_cast 指针检测。
+	if s.Define && len(s.Lhs) == 2 && len(s.Rhs) == 1 {
+		if ta, ok := s.Rhs[0].(*TypeAssertExpr); ok {
+			base, err := l.expr(ta.X)
+			if err != nil {
+				return err
+			}
+			t, err := cppType(ta.Asserted, ta.Pos())
+			if err != nil {
+				return err
+			}
+			tmp := l.newTmp("__any")
+			l.emit("auto* %s = std::any_cast<%s>(&%s);", tmp, t, base)
+			varName := ""
+			if id, ok := s.Lhs[0].(*Ident); ok && id.Name != "_" {
+				varName = cppIdent(id.Name)
+			}
+			okName := ""
+			if id, ok := s.Lhs[1].(*Ident); ok && id.Name != "_" {
+				okName = cppIdent(id.Name)
+			}
+			if okName != "" {
+				l.emit("bool %s = %s != nullptr;", okName, tmp)
+			}
+			if varName != "" {
+				l.emit("%s %s = %s != nullptr ? *%s : %s{};", t, varName, tmp, tmp, t)
+			}
+			return nil
+		}
+	}
 	// data, _ := io.ReadAll(r) -> std::string data = <内容>;
 	if s.Define && len(s.Lhs) == 2 && len(s.Rhs) == 1 {
 		if call, ok := s.Rhs[0].(*CallExpr); ok {
@@ -678,6 +708,12 @@ func (l *lowerer) varDecl(s *VarDeclStmt) error {
 			typ, err := cppType(s.Types[i], s.Pos())
 			if err != nil {
 				return err
+			}
+			if typ == "std::any" {
+				if vt, verr := cppType(s.Values[i].Type(), s.Pos()); verr == nil && vt != "std::any" {
+					l.emit("std::any %s = %s{%s};", cppIdent(name), vt, rhs)
+					continue
+				}
 			}
 			l.emit("%s %s = %s;", typ, cppIdent(name), rhs)
 		} else {
@@ -1180,6 +1216,16 @@ func (l *lowerer) expr(e Expr) (string, error) {
 			parts = append(parts, "{"+k+", "+v+"}")
 		}
 		return "std::unordered_map<" + keyT + ", " + valT + ">{" + strings.Join(parts, ", ") + "}", nil
+	case *TypeAssertExpr:
+		base, err := l.expr(x.X)
+		if err != nil {
+			return "", err
+		}
+		t, err := cppType(x.Asserted, x.Pos())
+		if err != nil {
+			return "", err
+		}
+		return "std::any_cast<" + t + ">(" + base + ")", nil
 	case *RefExpr:
 		inner, err := l.expr(x.X)
 		if err != nil {
@@ -1524,6 +1570,11 @@ func cppType(t types.Type, at Pos) (string, error) {
 			}
 		}
 		return "", unsupported(at, "命名类型 %s（Phase C 只支持 sync/context/time 的已登记类型）", typeName(t))
+	case *types.Interface:
+		if tt.NumMethods() != 0 {
+			return "", unsupported(at, "非空接口 %s（P5 只支持 interface{}）", typeName(t))
+		}
+		return "std::any", nil
 	case *types.Pointer:
 		if named, ok := types.Unalias(tt.Elem()).(*types.Named); ok {
 			if obj := named.Obj(); obj.Pkg() != nil && obj.Pkg().Path() == "strings" && obj.Name() == "Reader" {

@@ -8,6 +8,7 @@ package main
 // 填充（Go2Cpp 侧没有反射，%v 等价于默认格式）。
 
 import (
+	"go/types"
 	"strings"
 )
 
@@ -52,6 +53,33 @@ std::string go_sprintf(const std::string& format, Args&&... args) {
   std::vector<std::string> parts;
   (parts.push_back(to_str(std::forward<Args>(args))), ...);
   return go_format(format, parts);
+}
+
+inline std::string any_to_string(const std::any& v) {
+  if (v.type() == typeid(std::string)) {
+    return std::any_cast<const std::string&>(v);
+  }
+  if (v.type() == typeid(const char*)) {
+    return std::any_cast<const char*>(v);
+  }
+  if (v.type() == typeid(bool)) {
+    return std::any_cast<bool>(v) ? "true" : "false";
+  }
+  if (v.type() == typeid(int)) {
+    return std::to_string(std::any_cast<int>(v));
+  }
+  if (v.type() == typeid(long)) {
+    return std::to_string(std::any_cast<long>(v));
+  }
+  if (v.type() == typeid(long long)) {
+    return std::to_string(std::any_cast<long long>(v));
+  }
+  if (v.type() == typeid(double)) {
+    std::ostringstream os;
+    os << std::any_cast<double>(v);
+    return os.str();
+  }
+  return "(any)";
 }
 
 inline std::string getenv(const std::string& name) {
@@ -341,6 +369,16 @@ func (l *lowerer) stdlibCall(pkgPath, sel string, c *CallExpr) (string, bool, er
 		}
 		return "std::to_string(" + a[0] + ")", true, nil
 
+	case "errors.Is":
+		a, err := args()
+		if err != nil {
+			return "", true, err
+		}
+		if len(a) != 2 {
+			return "", true, unsupported(c.Pos(), "errors.Is 需要 2 个参数")
+		}
+		return "(" + a[0] + " == " + a[1] + ")", true, nil
+
 	case "errors.New":
 		a, err := args()
 		if err != nil {
@@ -368,6 +406,10 @@ func (l *lowerer) printCallTo(c *CallExpr, sel string) error {
 			e, err := l.expr(arg)
 			if err != nil {
 				return err
+			}
+			if _, isAny := types.Unalias(arg.Type()).(*types.Interface); isAny {
+				l.pkg.NeedsStdlib = true
+				e = "go2cpp_transpile_stdlib::any_to_string(" + e + ")"
 			}
 			parts = append(parts, "<< "+e)
 			if i != len(c.Args)-1 {
