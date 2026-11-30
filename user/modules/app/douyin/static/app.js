@@ -29,6 +29,7 @@ const state = {
   authMode: 'login',
   replyTo: 0,
   replyUser: '',
+  replyVideoId: 0,
   profileTab: 'works',
   editingProfile: false,
 };
@@ -374,17 +375,67 @@ function setupFeedObserver() {
 
 /* ---------------- 视频详情 ---------------- */
 
-function commentHtml(comment) {
+function commentHtml(comment, replies = [], orphan = false) {
   const reply = Number(comment.parent_id) > 0;
-  return `<article class="comment${reply ? ' reply' : ''}">
-    ${avatar(comment.user, '')}
-    <div class="comment-body">
-      <div class="comment-top"><b>${esc(comment.user)}</b><time>${timeAgo(comment.created_at)}</time></div>
-      <p>${esc(comment.content)}</p>
-      <button class="link-btn" type="button" data-action="reply-comment"
-        data-id="${comment.id}" data-user="${esc(comment.user)}">回复</button>
+  const selfName = AUTH.user ? String(AUTH.user.nickname || '') : '';
+  const parentUser = reply ? String(comment.parent_user || '').trim() : '';
+  const showAt = Boolean(parentUser) && parentUser !== selfName;
+  const target = reply
+    ? `<span class="reply-target"${parentUser ? ` data-parent-user="${esc(parentUser)}"` : ''}>回复${showAt ? ` @${esc(parentUser)}：` : '：'}</span>`
+    : '';
+  const nested = (replies || []).map((child) => commentHtml(child, [], false)).join('');
+  return `<article class="comment${reply ? ' reply' : ''}${orphan ? ' orphan' : ''}"
+    data-comment-id="${comment.id}" data-parent-id="${Number(comment.parent_id) || 0}" data-depth="${reply ? 1 : 0}">
+    <div class="comment-row">
+      ${avatar(comment.user, '')}
+      <div class="comment-body">
+        <div class="comment-top"><b>${esc(comment.user)}</b><time>${timeAgo(comment.created_at)}</time></div>
+        <p>${target}${esc(comment.content)}</p>
+        <button class="link-btn" type="button" data-action="reply-comment"
+          data-id="${comment.id}" data-user="${esc(comment.user)}">回复</button>
+      </div>
     </div>
+    ${nested ? `<div class="comment-replies" data-replies-of="${comment.id}">${nested}</div>` : ''}
   </article>`;
+}
+
+/* 评论分组：parent_id=0 为一级；其余挂到父评论下；父不在当前页的作为「孤儿回复」附在末尾。 */
+function groupComments(items) {
+  const list = (items || []).map((comment) => ({
+    ...comment,
+    id: Number(comment.id) || 0,
+    parent_id: Number(comment.parent_id) || 0,
+  }));
+  const byId = new Map(list.map((comment) => [comment.id, comment]));
+  const roots = [];
+  const replies = new Map();
+  const orphans = [];
+  for (const comment of list) {
+    const parentId = comment.parent_id;
+    if (parentId > 0 && parentId !== comment.id && byId.has(parentId)) {
+      const bucket = replies.get(parentId) || [];
+      bucket.push(comment);
+      replies.set(parentId, bucket);
+    } else if (parentId > 0) {
+      orphans.push(comment);
+    } else {
+      roots.push(comment);
+    }
+  }
+  return { roots, replies, orphans };
+}
+
+function commentListHtml(items) {
+  const { roots, replies, orphans } = groupComments(items);
+  if (!roots.length && !orphans.length) {
+    return '<p class="hint" style="padding:14px 0">还没有评论，来抢沙发。</p>';
+  }
+  const body = roots.map((comment) => commentHtml(comment, replies.get(comment.id) || [])).join('');
+  if (!orphans.length) return body;
+  const note = `<p class="hint orphan-note">以下 ${orphans.length} 条回复的原评论不在当前页（已翻页或未加载），无法嵌套显示。</p>`;
+  return body + `<div class="comment-orphans">${note}${orphans
+    .map((comment) => commentHtml(comment, [], true))
+    .join('')}</div>`;
 }
 
 async function videoPage(route) {
@@ -401,9 +452,7 @@ async function videoPage(route) {
     .map((tag) => `<a class="tag" href="#/search?q=${encodeURIComponent(tag)}">#${esc(tag)}</a>`)
     .join('');
   const commentItems = comments.items || [];
-  const commentHtmlAll = commentItems.length
-    ? commentItems.map(commentHtml).join('')
-    : '<p class="hint" style="padding:14px 0">还没有评论，来抢沙发。</p>';
+  const commentHtmlAll = commentListHtml(commentItems);
   const isMine = AUTH.user && video.author_id === Number(AUTH.user.id);
   const favorited = Boolean(video.favorited);
 
@@ -433,7 +482,7 @@ async function videoPage(route) {
         <button class="action-btn" type="button" data-action="like" data-id="${video.id}">
           ♥ <span data-like-count data-raw="${video.like_count}">${fmtCount(video.like_count)}</span>
         </button>
-        <button class="action-btn" type="button" data-action="focus-comment">评论 ${commentItems.length}</button>
+        <button class="action-btn" type="button" data-action="focus-comment">评论 <span data-comment-total>${commentItems.length}</span></button>
         <button class="action-btn${favorited ? ' liked' : ''}" type="button" data-action="favorite"
           data-id="${video.id}" data-favorited="${favorited ? 'true' : 'false'}">
           ${favorited ? '★ 已收藏' : '☆ 收藏'}
@@ -441,14 +490,14 @@ async function videoPage(route) {
         <button class="action-btn" type="button" data-action="share" data-id="${video.id}">↗ 分享</button>
       </div>
       <section>
-        <h2 class="section-title" style="margin:16px 0 10px">评论 ${commentItems.length}</h2>
+        <h2 class="section-title" style="margin:16px 0 10px">评论 <span data-comment-total>${commentItems.length}</span></h2>
         ${AUTH.user ? `<form class="comment-form" id="commentForm">
           <input id="commentInput" type="text" maxlength="200"
             placeholder="${state.replyTo ? '回复 @' + esc(state.replyUser) : '说点什么…'}" autocomplete="off">
-          ${state.replyTo ? `<button class="ghost-btn" type="button" data-action="cancel-reply">取消回复</button>` : ''}
+          <button class="ghost-btn" type="button" id="cancelReplyBtn" data-action="cancel-reply"${state.replyTo ? '' : ' hidden'}>取消回复</button>
           <button class="primary-btn" type="submit">发送</button>
         </form>` : `<p class="hint" style="padding:10px 0">登录后才能发表评论。<a class="link-btn" href="#/login">去登录</a></p>`}
-        <div class="comments" style="margin-top:6px">${commentHtmlAll}</div>
+        <div class="comments" id="commentList" style="margin-top:6px">${commentHtmlAll}</div>
       </section>
     </div>
   </div>`;
@@ -536,6 +585,45 @@ function shareVideo(id) {
   }
 }
 
+/* 回复态与输入框联动：更新 placeholder / 取消按钮，并滚动聚焦到输入框。 */
+function syncReplyComposer(focus) {
+  const input = $('#commentInput');
+  if (!input) return;
+  input.placeholder = state.replyTo ? `回复 @${state.replyUser}` : '说点什么…';
+  const cancel = $('#cancelReplyBtn');
+  if (cancel) cancel.hidden = !state.replyTo;
+  if (focus) {
+    input.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    input.focus({ preventScroll: true });
+  }
+}
+
+function highlightComment(id) {
+  const node = document.querySelector(`.comment[data-comment-id="${Number(id)}"]`);
+  if (!node) return;
+  node.classList.add('just-added');
+  node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  window.setTimeout(() => node.classList.remove('just-added'), 1500);
+}
+
+/* 局部刷新评论列表：保持嵌套结构，不重载播放器、不丢滚动位置。 */
+async function refreshComments(highlightId = 0) {
+  const videoId = Number(state.route && state.route.id);
+  if (!videoId) return;
+  try {
+    const data = await api(`/api/videos/${videoId}/comments?limit=50`);
+    const items = data.items || [];
+    const list = $('#commentList');
+    if (list) list.innerHTML = commentListHtml(items);
+    $$('[data-comment-total]').forEach((node) => {
+      node.textContent = String(items.length);
+    });
+    if (highlightId) highlightComment(highlightId);
+  } catch (error) {
+    toast('评论刷新失败：' + error.message, 'err');
+  }
+}
+
 async function submitComment(form) {
   const input = $('#commentInput');
   if (!input) return;
@@ -554,10 +642,12 @@ async function submitComment(form) {
       body: JSON.stringify(body),
     });
     input.value = '';
+    const newId = data && data.comment ? Number(data.comment.id) : 0;
     state.replyTo = 0;
     state.replyUser = '';
+    syncReplyComposer(false);
     toast(data.deduplicated ? '60 秒内重复评论已去重' : '评论成功', 'ok');
-    await render();
+    await refreshComments(newId);
   } catch (error) {
     toast('评论失败：' + error.message, 'err');
   } finally {
@@ -1113,6 +1203,11 @@ function setActiveTab(name) {
 async function render() {
   const route = parseRoute();
   state.route = route;
+  if (route.name !== 'video' || Number(route.id) !== Number(state.replyVideoId)) {
+    state.replyTo = 0;
+    state.replyUser = '';
+  }
+  state.replyVideoId = route.name === 'video' ? Number(route.id) : 0;
   setActiveTab(route.name);
   state.feedObserver?.disconnect();
   const token = ++state.renderToken;
@@ -1220,19 +1315,22 @@ document.addEventListener('click', (event) => {
       break;
     case 'focus-comment': {
       const input = $('#commentInput');
-      if (input) input.focus();
+      if (input) {
+        input.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        input.focus({ preventScroll: true });
+      }
       break;
     }
     case 'reply-comment': {
       state.replyTo = Number(trigger.dataset.id) || 0;
       state.replyUser = trigger.dataset.user || '';
-      render();
+      syncReplyComposer(true);
       break;
     }
     case 'cancel-reply':
       state.replyTo = 0;
       state.replyUser = '';
-      render();
+      syncReplyComposer(true);
       break;
     case 'more-feed':
       loadMoreFeed().then(() => setupFeedObserver());
