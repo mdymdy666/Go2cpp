@@ -227,19 +227,25 @@ ldd .build-min/libgo2cpp_io.so | grep -v go2cpp   # 只剩 libc/libstdc++
 ### 并发：Channel + select（Go 语义）
 
 ```cpp
-#include "go2cpp/concurrency/select.hpp"
-#include "go2cpp/concurrency/channel_data_plane.hpp"
+#include "go2cpp/concurrency/scheduler/scheduler.hpp"
+#include "go2cpp/go/chan.go.hpp"          // Go 风格 Chan / Select / RecvCase / AfterCase
 
-using namespace go2cpp::concurrency;
+using go2cpp::scheduler::Scheduler;
+namespace go = go2cpp::go;
 
-Channel<int, 16> ch;                       // 对标 chan int, cap=16
-go2cpp::fiber::go([&] {
+Scheduler sched(2);                        // 2 个 P（对标 GOMAXPROCS）
+sched.Start();
+
+auto ch = go::Chan<int>::Make(16);         // 对标 make(chan int, 16)
+sched.spawn([&] {                          // 对标 go func（spawn/go 同义）
     for (int i = 0; i < 10; ++i) ch.Send(i);
     ch.Close();
 });
 
-SelectResult r = Select(Receive(ch));      // 单路；多路见 Select(A, B, default)
-if (r.Ready()) use(r.Value<int>());
+// 单路；多路可加 ch.SendCase(v) / go::AfterCase(d) / go::DefaultCase()
+auto r = go::Select({ch.RecvCase()});
+(void)r;                                   // 结果访问见 go/chan.go.hpp
+sched.Shutdown();
 ```
 
 ### 网络：HTTP 服务（bento）
