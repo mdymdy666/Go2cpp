@@ -363,11 +363,24 @@ void ServerConnection::Close() {
 }
 
 void ServerConnection::Join() {
+    // D2：在连接自己的 reader/worker 线程里调用 Join 会 join 自己，抛
+    // std::system_error（Resource deadlock avoided）；自线程改为 detach，
+    // 线程退出后由 shared_ptr 收尾（与 client.cpp 的读线程分支同款）。
+    const std::thread::id self = std::this_thread::get_id();
     if (m_reader.joinable()) {
-        m_reader.join();
+        if (m_reader.get_id() == self) {
+            m_reader.detach();
+        } else {
+            m_reader.join();
+        }
     }
     for (std::thread& worker : m_workers) {
-        if (worker.joinable()) {
+        if (!worker.joinable()) {
+            continue;
+        }
+        if (worker.get_id() == self) {
+            worker.detach();
+        } else {
             worker.join();
         }
     }
@@ -903,6 +916,10 @@ bool ServerImpl::Listen(const Endpoint& endpoint) {
 }
 
 bool ServerImpl::AddConnection(std::unique_ptr<Transport> transport) {
+    // D2：不引入 lifecycle 锁（Stop 会 join accept 线程，而 accept 线程会进
+    // 本函数，拿 lifecycle 锁会死锁）。改为让「复查 running + push + Start」
+    // 全程持有 m_connections_mutex；Stop 的 swap 也持同一把锁，因此二者必
+    // 定串行：要么本连接进入 Stop 的列表被 Join，要么复查到 running=false。
     if (!transport || !m_running.load(std::memory_order_acquire)) {
         return false;
     }
@@ -922,8 +939,10 @@ bool ServerImpl::AddConnection(std::unique_ptr<Transport> transport) {
         }
         m_connections.push_back(connection);
         m_connection_count.fetch_add(1, std::memory_order_acq_rel);
+        // Start 必须在锁内：Stop 的 swap 也要拿这把锁，若 Start 在锁外，
+        // Stop 可能已 swap/Close/Join 完返回，随后这里才创建线程。
+        connection->Start();
     }
-    connection->Start();
     return true;
 }
 
