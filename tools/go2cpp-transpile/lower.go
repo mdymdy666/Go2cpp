@@ -253,6 +253,9 @@ func (l *lowerer) stmt(s Stmt) error {
 
 func (l *lowerer) exprStmt(s *ExprStmt) error {
 	if call, ok := s.X.(*CallExpr); ok {
+		if sel, ok := call.Fun.(*SelectorExpr); ok && sel.X == nil && sel.PkgPath == "io" && sel.Sel == "Copy" {
+			return l.ioCopy(call)
+		}
 		if call.Builtin == "delete" {
 			m, err := l.expr(call.Args[0])
 			if err != nil {
@@ -397,6 +400,21 @@ func (l *lowerer) printCall(call *CallExpr) error {
 }
 
 func (l *lowerer) assign(s *AssignStmt) error {
+	// data, _ := io.ReadAll(r) -> std::string data = <内容>;
+	if s.Define && len(s.Lhs) == 2 && len(s.Rhs) == 1 {
+		if call, ok := s.Rhs[0].(*CallExpr); ok {
+			if sel, ok := call.Fun.(*SelectorExpr); ok && sel.X == nil && sel.PkgPath == "io" && sel.Sel == "ReadAll" {
+				expr, err := l.expr(call)
+				if err != nil {
+					return err
+				}
+				if id, ok := s.Lhs[0].(*Ident); ok && id.Name != "_" {
+					l.emit("std::string %s = %s;", cppIdent(id.Name), expr)
+				}
+				return nil
+			}
+		}
+	}
 	// v, ok := m[k] / _, ok := m[k] -> find() 语义（Go 读不存在的键不插入）。
 	if s.Define && len(s.Lhs) == 2 && len(s.Rhs) == 1 {
 		if idx, ok := s.Rhs[0].(*IndexExpr); ok {
@@ -977,6 +995,28 @@ func (l *lowerer) selectWithNilChan(s *SelectStmt) (bool, error) {
 //
 // 接收绑定从 SelectResult 取值：`v` 用 Value<T>().value_or(T{})（关闭的通道等价零值），
 // `ok` 用 .ok（与 Go 的 comma-ok 一致）。
+// ioCopy 生成 (dst) += (src)；只支持 dst 为 *bytes.Buffer / bytes.Buffer，src 为
+// strings.NewReader / bytes.Buffer。
+func (l *lowerer) ioCopy(call *CallExpr) error {
+	if len(call.Args) != 2 {
+		return unsupported(call.Pos(), "io.Copy 需要 2 个参数")
+	}
+	dst := call.Args[0]
+	if ref, ok := dst.(*RefExpr); ok {
+		dst = ref.X
+	}
+	dstExpr, err := l.expr(dst)
+	if err != nil {
+		return err
+	}
+	srcExpr, err := l.expr(call.Args[1])
+	if err != nil {
+		return err
+	}
+	l.emit("(%s) += (%s);", dstExpr, srcExpr)
+	return nil
+}
+
 // sortSlice 生成 std::sort(begin, end, [](a,b){ less })；less 内的 items[i]/items[j]
 // 被替换为 lambda 参数 a/b。
 func (l *lowerer) sortSlice(call *CallExpr) error {
@@ -1140,6 +1180,12 @@ func (l *lowerer) expr(e Expr) (string, error) {
 			parts = append(parts, "{"+k+", "+v+"}")
 		}
 		return "std::unordered_map<" + keyT + ", " + valT + ">{" + strings.Join(parts, ", ") + "}", nil
+	case *RefExpr:
+		inner, err := l.expr(x.X)
+		if err != nil {
+			return "", err
+		}
+		return "(" + inner + ")", nil
 	case *StructLit:
 		parts := make([]string, 0, len(x.Elems))
 		for _, e := range x.Elems {
@@ -1322,6 +1368,23 @@ func (l *lowerer) call(c *CallExpr) (string, error) {
 			return recv, nil
 		}
 	}
+	if sel, ok := c.Fun.(*SelectorExpr); ok && sel.X == nil && sel.PkgPath == "io" && sel.Sel == "ReadAll" {
+		if len(c.Args) != 1 {
+			return "", unsupported(c.Pos(), "io.ReadAll 需要 1 个参数")
+		}
+		if inner, ok := c.Args[0].(*CallExpr); ok {
+			if s2, ok := inner.Fun.(*SelectorExpr); ok && s2.X == nil && s2.PkgPath == "strings" && s2.Sel == "NewReader" && len(inner.Args) == 1 {
+				return l.expr(inner.Args[0])
+			}
+		}
+		return l.expr(c.Args[0])
+	}
+	if sel, ok := c.Fun.(*SelectorExpr); ok && sel.X == nil && sel.PkgPath == "strings" && sel.Sel == "NewReader" {
+		if len(c.Args) != 1 {
+			return "", unsupported(c.Pos(), "strings.NewReader 需要 1 个参数")
+		}
+		return l.expr(c.Args[0])
+	}
 	if sel, ok := c.Fun.(*SelectorExpr); ok && sel.X == nil {
 		if expr, handled, err := l.stdlibCall(sel.PkgPath, sel.Sel, c); handled {
 			return expr, err
@@ -1399,6 +1462,14 @@ func (l *lowerer) call(c *CallExpr) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if isByteSliceType(c.Type()) ||
+			(isStringType(c.Type()) && isByteSliceType(c.Args[0].Type())) {
+			arg, err := l.expr(c.Args[0])
+			if err != nil {
+				return "", err
+			}
+			return "std::string(" + arg + ")", nil
+		}
 		if !isNumericBasic(c.Type()) || !isNumericBasic(c.Args[0].Type()) {
 			return "", unsupported(c.Pos(), "非数值类型转换（P1 只支持数值互转）")
 		}
@@ -1453,6 +1524,13 @@ func cppType(t types.Type, at Pos) (string, error) {
 			}
 		}
 		return "", unsupported(at, "命名类型 %s（Phase C 只支持 sync/context/time 的已登记类型）", typeName(t))
+	case *types.Pointer:
+		if named, ok := types.Unalias(tt.Elem()).(*types.Named); ok {
+			if obj := named.Obj(); obj.Pkg() != nil && obj.Pkg().Path() == "strings" && obj.Name() == "Reader" {
+				return "std::string", nil
+			}
+		}
+		return "", unsupported(at, "指针类型 %s（P4 只支持 *strings.Reader）", typeName(t))
 	case *types.Map:
 		key, err := cppType(tt.Key(), at)
 		if err != nil {
@@ -1464,6 +1542,9 @@ func cppType(t types.Type, at Pos) (string, error) {
 		}
 		return "std::unordered_map<" + key + ", " + val + ">", nil
 	case *types.Slice:
+		if b, ok := tt.Elem().(*types.Basic); ok && b.Kind() == types.Uint8 {
+			return "std::string", nil
+		}
 		elem, err := cppType(tt.Elem(), at)
 		if err != nil {
 			return "", err
@@ -1517,6 +1598,20 @@ func cppType(t types.Type, at Pos) (string, error) {
 	default:
 		return "", unsupported(at, "类型 %s（P1 只支持基本类型与 chan）", typeName(t))
 	}
+}
+
+func isByteSliceType(t types.Type) bool {
+	sl, ok := types.Unalias(t).(*types.Slice)
+	if !ok {
+		return false
+	}
+	b, ok := sl.Elem().(*types.Basic)
+	return ok && b.Kind() == types.Uint8
+}
+
+func isStringType(t types.Type) bool {
+	b, ok := types.Unalias(t).(*types.Basic)
+	return ok && b.Info()&types.IsString != 0
 }
 
 func isNumericBasic(t types.Type) bool {

@@ -136,6 +136,12 @@ type StructLit struct {
 	Elems    []Expr
 }
 
+// RefExpr 是 &x（io.Copy(&buf, ...) 等场景）。
+type RefExpr struct {
+	ExprBase
+	X Expr
+}
+
 // FieldExpr 是结构体字段访问 x.F。
 type FieldExpr struct {
 	ExprBase
@@ -1056,7 +1062,7 @@ func (b *irBuilder) expr(e ast.Expr) (Expr, error) {
 		case token.ADD, token.SUB, token.NOT, token.XOR:
 			return &UnaryExpr{ExprBase: ExprBase{At: at, Typ: typ}, X: inner, Op: x.Op}, nil
 		case token.AND:
-			return nil, unsupported(at, "取地址 &（P1 未实现）")
+			return &RefExpr{ExprBase: ExprBase{At: at, Typ: typ}, X: inner}, nil
 		default:
 			return nil, unsupported(at, "一元运算符 %s", x.Op)
 		}

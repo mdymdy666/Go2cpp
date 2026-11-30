@@ -126,6 +126,7 @@ positive slice_struct
 positive map_basic
 positive method_basic
 positive sort_slice
+positive io_copy
 positive select_nil
 positive stdlib
 negative neg_reflect "main.go:3"
@@ -133,7 +134,7 @@ negative neg_cgo "main.go:1"
 negative neg_select "main.go:4"
 negative neg_json 'import "encoding/json"'
 negative neg_asm "main.s:1"
-negative neg_ptr "main.go:5"
+negative neg_ptr "指针解引用"
 negative neg_generic "main.go:3"
 negative neg_crypto 'import "crypto/sha256"'
 negative neg_regexp 'import "regexp"'
@@ -600,6 +601,30 @@ if grep -q 'std::vector<Item> items' "$SO/main.cpp" 2>/dev/null; then pass "sort
 if grep -q 'std::sort' "$SO/main.cpp" 2>/dev/null && grep -q 'const auto& a' "$SO/main.cpp" 2>/dev/null; then pass "sort_slice lambda"; else fail "sort_slice lambda"; fi
 if grep -q 'struct Point {' "$ME/main.hpp" 2>/dev/null; then pass "method struct def"; else fail "method struct def"; fi
 if grep -q 'std::unordered_map' "$MB/main.cpp" 2>/dev/null; then pass "map include"; else fail "map include"; fi
+
+
+IO="$OUT/io_copy/gen"
+if grep -q 'std::string data' "$IO/main.cpp" 2>/dev/null; then pass "io_copy readall"; else fail "io_copy readall"; fi
+if grep -q ' += ' "$IO/main.cpp" 2>/dev/null; then pass "io_copy append"; else fail "io_copy append"; fi
+if "$CXX" -std=c++20 -I"$ROOT/include" "$IO/main.cpp" \
+    -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+    -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+    -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+    -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+    -lpthread -o "$IO/bin" 2>"$IO/link.log"; then
+  pass "io_copy link"
+  IOCPP=$("$IO/bin" 2>&1)
+  IOGO=$(cd "$HERE/testdata/io_copy" && /usr/local/go/bin/go run . 2>&1)
+  if [ "$IOCPP" = "$IOGO" ]; then pass "io_copy output"; else fail "io_copy output"; fi
+else
+  fail "io_copy link"
+fi
+
+
+if grep -q 'std::string buf' "$IO/main.cpp" 2>/dev/null; then pass "io_copy buffer"; else fail "io_copy buffer"; fi
+if grep -q 'std::string r = "hello io"' "$IO/main.cpp" 2>/dev/null; then pass "io_copy reader"; else fail "io_copy reader"; fi
+if grep -q 'std::string(data)' "$IO/main.cpp" 2>/dev/null; then pass "io_copy byte-string"; else fail "io_copy byte-string"; fi
+if grep -q '(buf) += (r2)' "$IO/main.cpp" 2>/dev/null; then pass "io_copy copy"; else fail "io_copy copy"; fi
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then
