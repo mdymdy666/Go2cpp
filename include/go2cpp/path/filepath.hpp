@@ -53,7 +53,8 @@
  *
  * 位于 `go2cpp::path` 的**平台适配层**：Linux 上直接转发 `go2cpp::path` 的纯词法
  * 实现，另外提供需要文件系统的 `Abs`/`Rel`/`EvalSymlinks`/`Walk`/`Glob`。
- * 直接调用方目前是 `tests/path/test_path_filepath.cpp` 与 examples；`config` 与
+ * 直接调用方目前是 `tests/path/test_path_filepath.cpp`、`test_path_cross.cpp`、
+ * `test_path_api_coverage.cpp`（仓库无 `examples/path/`）；`config` 与
  * `os` 模块**有意不依赖**本文件（它们各自用 `std::filesystem`/POSIX），因此本层
  * 不会把路径语义泄漏进运行时核心。
  *

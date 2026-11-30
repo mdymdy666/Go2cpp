@@ -614,9 +614,11 @@ bool GlobDir(const std::string& dir, std::string_view pattern,
 bool GlobWithLimit(std::string_view pattern, int depth,
                    std::vector<std::string>* matches, std::string* error) {
     // 与 Go 相同的 10000 层上限（CVE-2022-30632 防护）。
-    // step1: 递归层数上限，防止恶意模式造成栈溢出/指数展开
+    // step1: 递归层数上限，防止恶意模式造成栈溢出/指数展开。
+    // 用 >= 而不是 ==：公共入口 Glob 固定从 0 进入，但内部/未来调用方若从
+    // 更大 depth 进入，== 会绕过上限；>= 对任意起点都成立。
     constexpr int kSeparatorLimit = 10000;
-    if (depth == kSeparatorLimit) {
+    if (depth >= kSeparatorLimit) {
         if (error != nullptr) {
             *error = "Glob 失败: 模式递归层数超过上限（模式非法）";
         }
