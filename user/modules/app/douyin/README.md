@@ -89,7 +89,7 @@ cd /UserData/CodexWorkSpace/Go2cpp
 | GET | `/api/videos?limit&before_id` | 视频列表（id 游标） |
 | GET | `/api/feed?limit&before_id` | published 视频流（created_at 倒序） |
 | GET | `/api/videos/:id` | 视频详情（含标签） |
-| GET | `/api/videos/:id/comments?limit` | 评论（含二级回复） |
+| GET | `/api/videos/:id/comments?limit` | 评论（含二级回复；每条含 `parent_id` / `parent_user` / `parent_content_preview`，前端按 `parent_id` 分组嵌套） |
 | POST | `/api/videos/:id/like?user_id=` | 幂等点赞，计数上限 500 |
 | POST | `/api/users/:id/follow?followee_id=` | 幂等关注 |
 | GET | `/api/notifications?user_id&limit&before_id` | **UI 补充**：通知列表 + 未读数 |
