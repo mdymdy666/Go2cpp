@@ -1,0 +1,135 @@
+# go2cpp-transpile（大任务 100 · P1 第一刀）
+
+把**单个 Go 包**转译为 Go2Cpp 运行时上的 C++20 代码。前端是 `go list -json -deps` +
+`go/parser` + `go/types`，中间是 Typed IR，后端逐节点 lowering 成 C++；**不是文本替换**。
+
+> 基线：Go2Cpp `d73c50b`（分支 `feat/isolated`）、Go 1.27.1、g++ 13.3.0。
+> P0 依据：`docs/plans/task100-transpile-recommendations-2026-11-30.md` §3、
+> `docs/research/go-syntax-2026-11-30.md` #8/#9/#18。
+> 本轮只做 **goroutine** 与 **channel** 两条 lowering；其余范围外语法一律 `unsupported`。
+
+## 1. 用法
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp/tools/go2cpp-transpile
+go build -o /tmp/go2cpp-transpile .          # GOROOT 自带依赖，无需外网
+
+/tmp/go2cpp-transpile <src-dir> -o <out-dir>
+# 例：
+/tmp/go2cpp-transpile testdata/mvp -o /tmp/mvp-out
+```
+
+成功时输出 3 个文件：
+
+| 文件 | 内容 |
+|---|---|
+| `<pkg>.hpp` | 函数声明、`namespace g2c_<pkg>`、`namespace go = go2cpp::go` |
+| `<pkg>.cpp` | 函数定义、`detail::go_spawn`、`int main()` 包装（仅 `package main`） |
+| `CMakeLists.txt` | C++20 工程模板；`GO2CPP_ROOT` 必填，`GO2CPP_BUILD_DIR` 可选（设置后链接运行时） |
+
+范围外输入统一报：
+
+```
+go2cpp-transpile: main.go:5: unsupported: select 语句（P1 未实现）
+```
+
+退出码 1，**不创建输出目录、不落盘任何半成品**。
+
+## 2. 架构（5 个文件）
+
+```
+main.go    CLI 解析：<src-dir> -o <out-dir>
+loader.go  go list -json -deps ./... -> 单包判定 + 文件集 + parser + go/types
+ir.go      Typed IR：Package/Func/Stmt/Expr（每个表达式带 types.Type 与 file:line）
+lower.go   两条 lowering + 基础语句/表达式 lowering -> C++ 行
+emit.go    .hpp/.cpp/CMakeLists.txt 组装与落盘
+```
+
+关键位置：
+
+- `loader.go:49` `LoadProject`：多包/cgo/import/reflect/unsafe 在解析期拒绝；
+- `ir.go:253` `BuildIR`：包级 var/const/type、方法、泛型、命名返回值拒绝；
+- `ir.go:649` `goStmt`：只接受 `go func(){...}()`；
+- `ir.go:690` `collectCaptures`：按值捕获外层变量；写捕获直接拒绝；
+- `lower.go:573` `goStmt`：`detail::go_spawn([...]() mutable { ... });`
+- `lower.go:650` `call`：`make(chan T, N)` -> `go::Chan<T>::Make(N)`；
+- `lower.go:260` `assign`：`v, ok := <-ch` -> 一次 `Recv()` 后拆 `.first/.second`；
+- `lower.go:516` `rangeStmt`：`for v := range ch` -> `for(;;){ auto r=ch.Recv(); if(!r.second) break; ... }`；
+- `emit.go:13` `EmitPackage`：内容全部生成成功后才 `MkdirAll`/`WriteFile`。
+
+## 3. 已支持（本轮）
+
+| 类别 | 支持项 | 生成形式 |
+|---|---|---|
+| 包 | 单包、多文件同包、`package main` 或库包 | 一个 `.hpp/.cpp` |
+| 函数 | 无 receiver、无泛型、无命名返回值；0/1/N 个返回值 | `void` / `T` / `std::tuple<...>` |
+| 基础类型 | bool、int/int8/16/32/64、uint/uint8/16/32/64、float32/64、string | `bool`、`std::int64_t` …、`std::string` |
+| 语句 | `var`、`:=`、赋值/复合赋值、`if/else`、`for`、`range chan`、`return`、`break/continue` | 直译 |
+| 表达式 | 标识符、字面量、二元/一元、括号、函数调用、数值类型转换 | 直译 + 全括号 |
+| goroutine | `go func(){...}()` | `detail::go_spawn([捕获]() mutable { ... });` |
+| channel | `make(chan T, N)`、`ch <- v`、`<-ch`、`v, ok := <-ch`、`close(ch)`、`for v := range ch` | `go::Chan<T>::Make(N)`、`Send/Recv/Close` |
+| 内建 | `println`/`print`（stderr）、`len(ch)`/`cap(ch)` | `std::cerr`、`Len()/Cap()` |
+| main | 有 goroutine 时把 `go_main` 作为 Fiber 任务运行并等待 | `sched.spawn(...)` + `wait_for(2s)` + `shutdown_for(2s)` |
+
+## 4. 未支持（显式报错，不静默生成）
+
+- **语言**：`select`、`defer`、`switch`/`type switch`、标签/`goto`、`panic/recover`、`init`；
+- **类型**：struct/interface/指针/slice/map/array/func 值/泛型/命名类型；方法（receiver）；
+- **包**：多包、任何 `import`（含 `fmt`/`errors` 等标准库）、包级 `var/const/type`；
+- **并发**：`go f(args)`（只支持 func 字面量）、带参数/返回值的 func 字面量、nil channel 字面量；
+- **语义**：命名返回值、`:=` 重声明、闭包写外层变量、非 channel 的 `range`、
+  三 clause `for` 里的 `continue`（本轮 lowering 成 while，continue 会跳过 post，故拒绝）。
+
+## 5. 语义差异 / 限制（必须知道）
+
+1. **`int` 映射为 `std::int64_t`**：Go 在 amd64 上 `int` 是 64 位，C++ `int` 是 32 位；为保语义用 `int64_t`。
+2. **闭包按值捕获**：Go 是引用捕获；本轮只允许只读捕获，写捕获在 IR 阶段拒绝。`Chan` 句柄复制共享底层通道，因此 `Send/Close` 不受影响。
+3. **`println` 映射到 `std::cerr`**：Go 的 `println` 写 stderr；输出比对时比较 stderr。
+4. **`main` 包装**：有 goroutine 时 `go_main` 在 Scheduler 的 Fiber 中运行，主线程 `wait_for(2s)` 后 `shutdown_for(2s)`；超时（死锁）不会无限挂住，但会静默返回。
+5. **nil channel**：本轮没有 `nil` 字面量；`var ch chan T` 会生成 `go::Chan<T>{}`（Go2Cpp 的 nil 语义是 Send/Recv 立即返回 false，不阻塞）。
+6. **C++ 命名**：生成代码在 `namespace g2c_<pkg>`；`main` 改名 `go_main`；C++ 关键字/`__` 前缀/生成名（`detail`、`g_sched` 等）会加 `_` 后缀。
+7. **CMake 链接**：`GO2CPP_BUILD_DIR` 下 `libgo2cpp_*.so` 全量 GLOB 链接；本轮验证借用仓库既有 `.build-fix-a`（只读），正式工程应使用独立构建目录。
+8. **未做格式化**：暂未接 `clang-format`；生成代码是稳定的两空格缩进。
+
+## 6. 验证（可复跑）
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+GO2CPP_BUILD_DIR=/UserData/CodexWorkSpace/Go2cpp/.build-fix-a \
+  tools/go2cpp-transpile/run_golden.sh
+# 期望：checks=18 failures=0
+```
+
+覆盖：
+
+- `testdata/mvp`（22 行样例裁剪：goroutine + 缓冲 chan + range + send/recv/close）；
+- `testdata/chan2`（无缓冲 chan + comma-ok + 空白标识符 + bool 输出）；
+- `testdata/neg_reflect` / `neg_cgo` / `neg_select`：断言 exit=1、含 `unsupported` + `file:line`、无输出目录；
+- 设置 `GO2CPP_BUILD_DIR` 时额外做：链接、运行、与 `go run .` 的 stderr `diff`。
+
+单独语法门禁：
+
+```bash
+/tmp/go2cpp-transpile testdata/mvp -o /tmp/mvp-out
+g++ -std=c++20 -I/UserData/CodexWorkSpace/Go2cpp/include -fsyntax-only /tmp/mvp-out/main.cpp
+```
+
+CMake：
+
+```bash
+cmake -S /tmp/mvp-out -B /tmp/mvp-build \
+  -DGO2CPP_ROOT=/UserData/CodexWorkSpace/Go2cpp \
+  -DGO2CPP_BUILD_DIR=/UserData/CodexWorkSpace/Go2cpp/.build-fix-a
+cmake --build /tmp/mvp-build -j2
+/tmp/mvp-build/go2cpp_generated_main   # -> 6
+```
+
+## 7. 下一刀（P1 第二刀建议）
+
+1. **`select` + `default`**：`go::Select({ch.SendCase(v), go::DefaultCase()})`（P0 样例第 3 条决策）；
+2. **`defer close(ch)`**：`go2cpp::defer`（需 `mutable` lambda 捕获）；
+3. **`error`/`fmt` 最小映射**：`errors.New`/`fmt.Errorf("%w")`/`errors.Is`/`fmt.Sprintf`/`fmt.Println`，打通 P0 原始 22 行样例；
+4. **包级变量与 `init`**：按包拓扑显式 `Init()`；
+5. **struct/方法/接口**：先做无嵌入 struct + 值/指针 receiver；
+6. **多包**：`go list` 包图 + import 解析 + 循环依赖报错（loader 已保留 `Imports` 字段）；
+7. **API 冻结**：把 `Scheduler::spawn`、`Chan<T>`、`defer`、`ErrorPtr` 写进编译门禁清单，防 README 式 API 漂移（P0 §5 风险 1）。
