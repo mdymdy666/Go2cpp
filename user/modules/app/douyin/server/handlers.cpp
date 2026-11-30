@@ -473,7 +473,8 @@ std::string VideoItemsJson(const std::vector<Video>& items) {
 /// @brief Feed 分页 JSON：cursor 为候选列表绝对下标，exclude 命中的 id 跳过。
 std::string FeedPageJson(const std::vector<Video>& ordered, int limit,
                          std::int64_t cursor, const std::set<std::int64_t>& exclude,
-                         std::string_view tab, bool degraded) {
+                         std::string_view tab, bool degraded,
+                         std::string_view ab_variant) {
     std::size_t pos = cursor > 0 ? static_cast<std::size_t>(cursor) : 0;
     if (pos > ordered.size()) {
         pos = ordered.size();
@@ -500,17 +501,20 @@ std::string FeedPageJson(const std::vector<Video>& ordered, int limit,
            ",\"next_cursor\":" + std::to_string(pos) +
            ",\"has_more\":" + (pos < ordered.size() ? "true" : "false") +
            ",\"total\":" + std::to_string(total) +
-           ",\"degraded\":" + (degraded ? "true" : "false") + "}";
+           ",\"degraded\":" + (degraded ? "true" : "false") +
+           ",\"ab_variant\":\"" + JsonEscape(std::string(ab_variant)) + "\"}";
 }
 
 /// @brief 推荐计算异常时的降级响应：时间序 + degraded=true（需求 3.5）。
-std::string FallbackFeedJson(const std::vector<Video>& items, std::string_view tab) {
+std::string FallbackFeedJson(const std::vector<Video>& items, std::string_view tab,
+                             std::string_view ab_variant) {
     return "{\"count\":" + std::to_string(items.size()) +
            ",\"items\":" + VideoItemsJson(items) +
            ",\"tab\":\"" + JsonEscape(std::string(tab)) + "\"" +
            ",\"cursor\":0,\"next_cursor\":0,\"has_more\":false" +
            ",\"total\":" + std::to_string(items.size()) +
-           ",\"degraded\":true}";
+           ",\"degraded\":true" +
+           ",\"ab_variant\":\"" + JsonEscape(std::string(ab_variant)) + "\"}";
 }
 
 /// @brief 搜索联想项（5.3）：type=tag|user|video，text 给前端直接展示。
@@ -939,6 +943,22 @@ std::uint64_t StableHash(std::string_view text) {
     return hash;
 }
 
+/// @brief A/B 分配（feed_rank_v1）：bucket>=50 为 treatment。
+struct AbVariant {
+    std::string variant;
+    std::int64_t bucket = 0;
+    std::string user_key;
+};
+
+/// @brief 与 /api/ab/variant 共用同一分桶算法，保证两处结论一致。
+AbVariant AssignAbVariant(std::string_view user_key) {
+    const std::uint64_t bucket =
+        StableHash("douyin_feed_rank_v1:" + std::string(user_key)) % 100;
+    return AbVariant{bucket >= 50 ? "treatment" : "control",
+                     static_cast<std::int64_t>(bucket),
+                     std::string(user_key)};
+}
+
 /// @brief 读取并夹紧 limit（1..max_value）。
 int LimitOf(const http::Request& request, int fallback, int max_value) {
     const std::int64_t value = QueryInt(request, "limit", fallback);
@@ -1125,8 +1145,14 @@ void Api::Register(Router& router) {
         const std::set<std::int64_t> exclude = ParseIdSet(request.query_value("exclude"));
         const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
 
+        // A/B（3.3）：与 /api/ab/variant 同源；登录按 u<id>，匿名按客户端 key。
+        const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+        const std::int64_t viewer_id = auth ? auth->user_id : 0;
+        const std::string ab_key =
+            auth ? "u" + std::to_string(auth->user_id) : "anon-" + ClientKey(request);
+        const AbVariant ab = AssignAbVariant(ab_key);
+
         if (tab == "following") {
-            const auto auth = m_auth.Authenticate(Header(request, "authorization"));
             if (!auth) {
                 return Unauthorized();
             }
@@ -1141,14 +1167,10 @@ void Api::Register(Router& router) {
             // 关注 Tab 是用户主动进入的「关注作者时间线」，不做 24h 已看去重；
             // 去重只约束推荐 Tab（需求 3.3 的「除非关注作者新作」）。
             return Json(http::Status::Ok,
-                        FeedPageJson(following, limit, cursor, {}, "following", false));
+                        FeedPageJson(following, limit, cursor, {}, "following", false,
+                                     ab.variant));
         }
 
-        std::int64_t viewer_id = 0;
-        if (const auto auth =
-                m_auth.Authenticate(Header(request, "authorization"))) {
-            viewer_id = auth->user_id;
-        }
         try {
             std::vector<Video> candidates =
                 dao().ListFeed(5000, 0, viewer_id);
@@ -1157,15 +1179,25 @@ void Api::Register(Router& router) {
                 // 读不到已发布视频但库里仍有数据：按需求 3.5 回退时间序并标记降级。
                 const std::vector<Video> fallback =
                     dao().ListFeed(limit, before_id, viewer_id);
-                return Json(http::Status::Ok, FallbackFeedJson(fallback, "recommend"));
+                return Json(http::Status::Ok,
+                            FallbackFeedJson(fallback, "recommend", ab.variant));
             }
-            const std::vector<Video> ranked = RankRecommendVideos(candidates, now);
+            // A/B（3.3）：control=时间序（ListFeed 已 created_at DESC），
+            // treatment=热度推荐（RankRecommendVideos）。
+            std::vector<Video> ordered;
+            if (ab.variant == "treatment") {
+                ordered = RankRecommendVideos(candidates, now);
+            } else {
+                ordered = std::move(candidates);
+            }
             return Json(http::Status::Ok,
-                        FeedPageJson(ranked, limit, cursor, exclude, "recommend", false));
+                        FeedPageJson(ordered, limit, cursor, exclude, "recommend", false,
+                                     ab.variant));
         } catch (const std::exception&) {
             const std::vector<Video> fallback =
                 dao().ListFeed(limit, before_id, viewer_id);
-            return Json(http::Status::Ok, FallbackFeedJson(fallback, "recommend"));
+            return Json(http::Status::Ok,
+                        FallbackFeedJson(fallback, "recommend", ab.variant));
         }
     });
 
@@ -2989,14 +3021,12 @@ void Api::Register(Router& router) {
                                  ? "u" + std::to_string(explicit_id)
                                  : "anon-" + ClientKey(request);
                    }
-                   const std::uint64_t bucket =
-                       StableHash("douyin_feed_rank_v1:" + key) % 100;
-                   const bool treatment = bucket >= 50;
+                   const AbVariant ab = AssignAbVariant(key);
                    return Json(http::Status::Ok,
                                "{\"experiment\":\"feed_rank_v1\",\"bucket\":" +
-                                   std::to_string(bucket) + ",\"variant\":\"" +
-                                   (treatment ? "treatment" : "control") +
-                                   "\",\"user_key\":\"" + JsonEscape(key) + "\"}");
+                                   std::to_string(ab.bucket) + ",\"variant\":\"" +
+                                   ab.variant + "\",\"user_key\":\"" +
+                                   JsonEscape(ab.user_key) + "\"}");
                });
 
 
