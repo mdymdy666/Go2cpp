@@ -1152,7 +1152,7 @@ erase 全档 0.07–0.22（FOA 的 `recover_slot` 无指针链维护）。**find
 | **D3** | P2 | `Element` 默认可拷贝：复制私有 `m_list`/`m_it` 得到「伪节点」，`copy.Next()` 返回原链表节点；被 `Adopt` 则双删/悬垂 | `Element` 拷贝/移动构造与赋值全部 `= delete`；文件头补「只能由 List 持有」 | `test_list.cpp` `TestElementNonCopyable`：4 条 `static_assert`（不可拷贝/移动）+ 默认构造可用 + 链表正常遍历 | `3cb54e8` |
 | **D4** | P2 | `Add` 先 `m_nodes.insert` 再 `m_ring.push_back`；后者/哈希抛 `bad_alloc` 时节点已登记、环缺席，后续 `Add` 幂等跳过 → **永久缺席** | 每个 key 的铺环包在 `try` 中；异常时 `m_ring.resize(ring_before)` + `m_nodes.erase(inserted.first)` 后重抛，节点整体回滚 | `TestConsistentHashAddExceptionSafety`：`ThrowingHash` 在第 4 个虚拟节点抛 `bad_alloc`（此时已 push 3 个），断言 `Size()==10`、`Get` 不变、关闭注入后重试铺满到 20 | `23bb6f9` |
 | **D5** | P3 | `PushBackList`/`PushFrontList` 逐元素 `Push*`，中途 `bad_alloc` 部分插入，文档未声明异常保证 | 文件头与两个接口明确「弱异常保证：前缀元素保留、不回滚」 | 注释审查；`test_list.cpp` 以 `-Werror` + ASan/UBSan 编译运行通过 | `f8d814a` |
-| **D6** | P3 | `Move` 直接循环 `|n|` 次；`n==INT64_MIN` 时 2^63 次迭代挂死（无 UB） | 先 `n %= Len()` 再走，步数压到 `(-Len, Len)`；复杂度注释更新为 `O(Len + |n mod Len|)` | `test_ring.cpp` `TestMoveLargeN`：`INT64_MIN`/`INT64_MAX` 与 `n % 10` 短步等价（值 3/8），单元素环恒返回自身；修复前同一用例 `timeout 5s` 超时 | `db83345` |
+| **D6** | P3 | `Move` 直接循环 `|n|` 次；`n==INT64_MIN` 时 2^63 次迭代挂死（无 UB） | 先 `n %= Len()` 再走，步数压到 `(-Len, Len)`；复杂度注释更新为 `O(Len + |n mod Len|)` | `test_ring.cpp` `TestMoveLargeN`：`INT64_MIN`/`INT64_MAX` 与 `n % 10` 短步等价（值 3/8），单元素环恒返回自身；修复前该路径是无界 2^63 次循环（代码审查结论） | `db83345` |
 | **D7** | P3 | `Init(std::vector<T> values)` 按值传参：左值多一次 O(n) 拷贝，且无法复用调用方容量 | 新增 `Init(std::vector<T>&&)`（接管缓冲区，零拷贝）；`Init(const std::vector<T>&)` 复制一次后转调 | `test_heap.cpp` `TestInitOverloads`：左值 Init 后源 vector 不变、堆序正确；右值 Init 接管后 Pop 全序；临时 vector 走 && 重载 | `8486fba` |
 | **D8** | P3 | `2 * i + 1` 的 `size_t` 乘法理论回绕（需 >2^63 元素） | `HeapDown`/`SiftDown` 注释写明前提 `n <= SIZE_MAX/2`，不增加运行期检查 | 注释审查；`test_heap.cpp` 以 `-Werror` + ASan/UBSan 编译运行通过 | `89be9cb` |
 | **D9** | P3 | `Clear()` 后所有 `Element*` 悬垂，文件头只写 `Remove(e)` 销毁 e | `Clear()` Doxygen `@warning` + 文件头「边界与陷阱」：清空使**全部**句柄失效 | 注释审查；`test_list.cpp` 以 `-Werror` + ASan/UBSan 编译运行通过 | `3305995` |
@@ -1173,15 +1173,21 @@ erase 全档 0.07–0.22（FOA 的 `recover_slot` 无指针链维护）。**find
 - **ASan/UBSan（container 全部测试）**：`g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/container/container_test_main.cpp tests/container/test_{heap,list,ring,random,scenarios,stress}.cpp -pthread` → `[container] all checks passed`，**0 sanitizer 报告**；
 - **gc-primitives（Map 专项）**：`g++ ... -fsanitize=address,undefined src/hash/crc32.cpp tests/container/test_groupcache_primitives.cpp` → `[gc-primitives] all checks passed`；
 - **D1 编译期拒绝**：`TestConsistentHashCopyMoveSemantics` 内 `static_assert(!std::is_copy_constructible_v<Map>)` 等 6 条，拷贝写法直接编译失败；
-- **全量回归**：`ninja -C .build-p204 -j2` + `ctest -R "container|list|ring|heap|consistent"`（结果见本节末尾）；
-- **独立构建**：`.build-container-fix`（Ninja，Release + tests）构建 `go2cpp_container_test` / `go2cpp_kinline_test` 并通过。
+- **独立构建**：`.build-container-fix`（Ninja，Release + tests）构建 `go2cpp_container_test` / `go2cpp_kinline_test`，
+  `ctest -R "container|kinline"` → **2/2 passed**（2.41 s）；
+- **全量回归（未完成，诚实记录）**：`ninja -C .build-p204 -j2` 在 90 分钟窗口内只推进到
+  **107/776**（改 `list.hpp`/`heap.hpp`/`ring.hpp`/`consistent_hash.hpp` 触发大量依赖目标重编，
+  且宿主 loadavg 6–12 与其他构建竞争）；窗口结束前已重启并继续，未在窗口内跑完，
+  因此**不能声称全量回归通过**。container 相关的替代验证是上面的独立构建 + ASan/UBSan
+  全套 + `ctest 2/2`；
+- **变异**：D1/D2/D3/D4 四组 `red=True / green=True`，见下表。
 
 ### 变异（改回缺陷 → 红 → 还原 → 绿）
 
 | ID | 变异点 | 红（期望） | 还原后 |
 |---|---|---|---|
 | D1 | 注释掉 `Map(const Map&) = delete` / 拷贝赋值 delete（恢复隐式拷贝） | `test_groupcache_primitives.cpp` 编译失败：`static_assert(!std::is_copy_constructible_v<Map>)` | 编译通过、`all checks passed` |
-| D2 | `Unlink` 改回 `return Link(Move(n + 1));` | `TestUnlinkLargeN` 在 `timeout 10s` 下超时（UBSan 亦报 signed overflow），非 0 退出 | 测试通过 |
+| D2 | `Unlink` 改回 `return Link(Move(n + 1));` | `exit=1`：UBSan 报 `n + 1` signed integer overflow；因 D6 已把 `Move` 限界，变异版不再挂死，但 `TestUnlinkLargeN` 断言失败 | 测试通过 |
 | D3 | 注释掉 `Element` 的 4 个 delete（恢复隐式拷贝/移动） | `test_list.cpp` 编译失败：`static_assert(!std::is_copy_constructible_v<Element<int>>)` | 编译通过、`all checks passed` |
 | D4 | 删除 `Add` 的 `catch` 回滚（仅 `throw;`） | `TestConsistentHashAddExceptionSafety` 失败：`Size()==13` 而非 10；重试后 13 而非 20 | 测试通过 |
 
