@@ -15,7 +15,7 @@
 
 | # | 维度 | 结论 | 关键证据 |
 |---|---|---|---|
-| 1 | 代码正确性 | **不达标（1 个 P1 + 3 个 P2）**，均未修（`src`/`include` 只读） | §1 D1–D10 |
+| 1 | 代码正确性 | **已收口（D1–D10 全部修复）**：1 个 P1 + 4 个 P2 + 5 个 P3，2026-11-30 复核 | 文末「缺陷修复记录」；§1 为审查时原貌 |
 | 2 | 默认配置 | 开箱即用，无 CMake option；`Map` 默认 `replicas=50` + CRC32 | `cmake/Go2CppModules.cmake:352`；`consistent_hash.hpp:78` |
 | 3 | 扩展性 | **好**：元素类型/比较器/哈希/堆后端均为 0–1 处扩展 | §3 |
 | 4 | 性能 | 与 `std::` 基线同档；heap 78.77 ms（CV 2.21%）；**flat_map 专项：iterate 0.81× 达标；find 1k/10k 1.03×/1.13×、100k/1M 2.16×/3.81×（物理下限，见文末 A/B 节）**；**Robin Hood 专项（文末）：1M 公平口径 0.76× 达标、100k 4.22× 为 L2 容量物理下限**；**F14 专项（文末）：公平 1.28/1.45/1.31/1.40×，100k/1M 未达标（>1.1×）→ 不替换** | §4、文末专项节 |
@@ -25,6 +25,9 @@
 | 8 | 结论 | 测试侧达标，实现侧 P1/P2 待修；补测 6 API、修文档 1 处 | §8 |
 
 ## 1. 代码正确性（缺陷清单）
+
+> **2026-11-30 更新**：本节保留 2026-11-18 审查原貌（含修复前行号与「均记录不修」的当时结论）。
+> D1–D10 已全部修复并验证，逐项「修复前/后/验证/commit」见文末 **「缺陷修复记录」**。
 
 审查方法：通读 5 个头文件全部实现；对 `Map` 拷贝语义、`Ring::Unlink` 溢出、`Element` 复制、`Heap` 空堆路径写了最小复现或对照测试。**`src/container` 与 `include/go2cpp/container` 为只读，以下均记录不修。**
 
@@ -102,6 +105,9 @@
 
 ## 5. public API 100% 测试覆盖矩阵
 
+**行号基线**：下表声明/测试行号为 2026-11-18 审查时基线；D3（`list.hpp` +13 行）、
+D7（`heap.hpp` +20 行）、D8/D9（注释）后行号有偏移，以符号名为准。
+
 **扫描方式**：`scripts/scan_public_api.py` 的 public 区段解析逻辑（`public_methods()`）过滤 `include/go2cpp/container/*.hpp`。注意该脚本内置 `len(name) >= 4` 过滤，会漏掉 `Len/Do/Add/Get/New/Pop/Top` 等短名，故在复用时去掉长度过滤并排除关键字/内部调用（`make_heap`/`push_heap`/`out_of_range` 等），得到真实方法清单 **52 个**（不含构造/析构）。
 
 **统计**：public 方法 **52** / 已直接调用 **52** / **覆盖率 100%**。
@@ -146,7 +152,7 @@
 | 35 | `container::Pop`（接口式） | `heap.hpp:170` | `test_heap.cpp:64` | ✅ |
 | 36 | `container::Remove`（接口式） | `heap.hpp:186` | `test_heap.cpp:121` | ✅ |
 | 37 | `container::Fix`（接口式） | `heap.hpp:208` | `test_heap.cpp:174` | ✅ |
-| 38 | `Heap::Init` | `heap.hpp:269` | `test_heap.cpp:480`（补测） | ✅ |
+| 38 | `Heap::Init`（`&&` / `const&` 两个重载） | `heap.hpp:273/283`（D7 拆分） | `test_heap.cpp` `TestInitOverloads`（D7）、`TestConstTop`（补测） | ✅ |
 | 39 | `Heap::Push(const T&)` | `heap.hpp:275` | `test_heap.cpp:211` | ✅ |
 | 40 | `Heap::Push(T&&)` | `heap.hpp:281` | `test_heap.cpp:211` | ✅ |
 | 41 | `Heap::Pop` | `heap.hpp:292` | `test_heap.cpp:211` | ✅ |
@@ -1129,3 +1135,59 @@ erase 全档 0.07–0.22（FOA 的 `recover_slot` 无指针链维护）。**find
   `flat_map.hpp:815` 的 include 指向 std 别名，也不再传递 Boost；
 - 保留对照物（不删除、不在默认路径）：`boost_backend.hpp` / `fca_own.hpp` /
   `robin_hood_map.hpp` / `flat_map.hpp`，bench 可按需引用。
+
+## 缺陷修复记录（D1–D10，2026-11-30）
+
+> 收口 HEAD：`622133b`（D10）。D1/D2 由更早的 `41fc04d`（2026-11-18）修复，本轮复核并纳入回归；
+> D3 `3cb54e8`、D4 `23bb6f9`、D5 `f8d814a`、D6 `db83345`、D7 `8486fba`、D8 `89be9cb`、
+> D9 `3305995`、D10 `622133b`。
+> §1 的「均未修」是审查当时（`include` 只读）的结论；本节是修复后的最终状态。
+
+### 修复矩阵
+
+| ID | P | 修复前（缺陷） | 修复后（代码） | 验证（测试/命令） | commit |
+|---|---|---|---|---|---|
+| **D1** | **P1** | `Map` 默认拷贝把 `m_ring` 的 `const std::string*` 原样复制，指向源 `m_nodes`；源析构后 `Get()` 读悬垂（ASan heap-use-after-free） | `Map(const Map&)=delete`、拷贝赋值 delete；新增 `Clone()`（复制节点并重绑环指针）；移动构造/赋值接管并重绑 | `test_groupcache_primitives.cpp` `TestConsistentHashCopyMoveSemantics`：4 条 `static_assert` 编译期拒绝拷贝 + Clone/移动后源析构仍可查询；修复前复现命令 `Map a(10); a.Add({"alpha","beta"}); Map b=a;` 现**编译期报错** | `41fc04d` |
+| **D2** | P2 | `Unlink` 用 `Link(Move(n + 1))`：`n==INT64_MAX` 时 `n+1` 有符号溢出 UB，随后约 2^63 次迭代挂死 | 先算 `(uint64_t(n)+1) % Len()` 再 `Move(offset)`，无符号运算不溢出 | `test_ring.cpp` `TestUnlinkLargeN`：环长 10/7 下 `INT64_MAX`、`INT64_MAX-1` 与短步等价，环闭合 | `41fc04d` |
+| **D3** | P2 | `Element` 默认可拷贝：复制私有 `m_list`/`m_it` 得到「伪节点」，`copy.Next()` 返回原链表节点；被 `Adopt` 则双删/悬垂 | `Element` 拷贝/移动构造与赋值全部 `= delete`；文件头补「只能由 List 持有」 | `test_list.cpp` `TestElementNonCopyable`：4 条 `static_assert`（不可拷贝/移动）+ 默认构造可用 + 链表正常遍历 | `3cb54e8` |
+| **D4** | P2 | `Add` 先 `m_nodes.insert` 再 `m_ring.push_back`；后者/哈希抛 `bad_alloc` 时节点已登记、环缺席，后续 `Add` 幂等跳过 → **永久缺席** | 每个 key 的铺环包在 `try` 中；异常时 `m_ring.resize(ring_before)` + `m_nodes.erase(inserted.first)` 后重抛，节点整体回滚 | `TestConsistentHashAddExceptionSafety`：`ThrowingHash` 在第 4 个虚拟节点抛 `bad_alloc`（此时已 push 3 个），断言 `Size()==10`、`Get` 不变、关闭注入后重试铺满到 20 | `23bb6f9` |
+| **D5** | P3 | `PushBackList`/`PushFrontList` 逐元素 `Push*`，中途 `bad_alloc` 部分插入，文档未声明异常保证 | 文件头与两个接口明确「弱异常保证：前缀元素保留、不回滚」 | 注释审查；`test_list.cpp` 以 `-Werror` + ASan/UBSan 编译运行通过 | `f8d814a` |
+| **D6** | P3 | `Move` 直接循环 `|n|` 次；`n==INT64_MIN` 时 2^63 次迭代挂死（无 UB） | 先 `n %= Len()` 再走，步数压到 `(-Len, Len)`；复杂度注释更新为 `O(Len + |n mod Len|)` | `test_ring.cpp` `TestMoveLargeN`：`INT64_MIN`/`INT64_MAX` 与 `n % 10` 短步等价（值 3/8），单元素环恒返回自身；修复前同一用例 `timeout 5s` 超时 | `db83345` |
+| **D7** | P3 | `Init(std::vector<T> values)` 按值传参：左值多一次 O(n) 拷贝，且无法复用调用方容量 | 新增 `Init(std::vector<T>&&)`（接管缓冲区，零拷贝）；`Init(const std::vector<T>&)` 复制一次后转调 | `test_heap.cpp` `TestInitOverloads`：左值 Init 后源 vector 不变、堆序正确；右值 Init 接管后 Pop 全序；临时 vector 走 && 重载 | `8486fba` |
+| **D8** | P3 | `2 * i + 1` 的 `size_t` 乘法理论回绕（需 >2^63 元素） | `HeapDown`/`SiftDown` 注释写明前提 `n <= SIZE_MAX/2`，不增加运行期检查 | 注释审查；`test_heap.cpp` 以 `-Werror` + ASan/UBSan 编译运行通过 | `89be9cb` |
+| **D9** | P3 | `Clear()` 后所有 `Element*` 悬垂，文件头只写 `Remove(e)` 销毁 e | `Clear()` Doxygen `@warning` + 文件头「边界与陷阱」：清空使**全部**句柄失效 | 注释审查；`test_list.cpp` 以 `-Werror` + ASan/UBSan 编译运行通过 | `3305995` |
+| **D10** | P3 | `Map(0)` 可构造：`Size()==0`、`Get()` 恒空串；同名再 `Add` 被幂等跳过 | 构造 `assert(replicas > 0)`；类注释与 `@param` 写明 `replicas >= 1`（Release/NDEBUG 下由调用方保证） | `TestConsistentHashReplicasBoundary`：最小合法值 `replicas=1` 时 2 节点 `Size()==2`、`Get` 非空 | `622133b` |
+
+### API 变更（D1 / D3 / D7 / D10）
+
+| 变更 | 变更前 | 变更后 | 兼容性 |
+|---|---|---|---|
+| `Map` 拷贝 | 隐式可拷贝（拷贝后 `Get` UAF） | `Map(const Map&) = delete`、`Map& operator=(const Map&) = delete`；新增 `Map Clone() const`；新增移动构造/移动赋值（重绑环指针） | **破坏性**：需要独立副本改用 `Clone()`；移动后源只保证可析构/重新赋值 |
+| `Element` 拷贝/移动 | 隐式可拷贝（伪节点、双删风险） | `Element(const Element&)`、`operator=`、`Element(Element&&)`、`operator=(Element&&)` 全部 `= delete` | **破坏性**：不能按值复制/移动节点；复制值请 `PushBack(e->Value)` |
+| `Heap::Init` | `void Init(std::vector<T> values)` | `void Init(std::vector<T>&&)` + `void Init(const std::vector<T>&)` | 源兼容；右值调用零拷贝并复用调用方 capacity |
+| `Ring::Move` | `O(|n|)`；`INT64_MIN` 挂死 | `O(Len() + |n mod Len|)`；任意 `int64_t` 有界 | 语义不变，极端步长从挂死变为有界 |
+| `Map(replicas)` | `replicas=0` 静默可用（空环陷阱） | Debug `assert(replicas > 0)`；文档要求 `>= 1` | 非法值由 assert 拦截；Release 无运行期检查 |
+
+### 验证（本轮，HEAD `622133b`）
+
+- **ASan/UBSan（container 全部测试）**：`g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/container/container_test_main.cpp tests/container/test_{heap,list,ring,random,scenarios,stress}.cpp -pthread` → `[container] all checks passed`，**0 sanitizer 报告**；
+- **gc-primitives（Map 专项）**：`g++ ... -fsanitize=address,undefined src/hash/crc32.cpp tests/container/test_groupcache_primitives.cpp` → `[gc-primitives] all checks passed`；
+- **D1 编译期拒绝**：`TestConsistentHashCopyMoveSemantics` 内 `static_assert(!std::is_copy_constructible_v<Map>)` 等 6 条，拷贝写法直接编译失败；
+- **全量回归**：`ninja -C .build-p204 -j2` + `ctest -R "container|list|ring|heap|consistent"`（结果见本节末尾）；
+- **独立构建**：`.build-container-fix`（Ninja，Release + tests）构建 `go2cpp_container_test` / `go2cpp_kinline_test` 并通过。
+
+### 变异（改回缺陷 → 红 → 还原 → 绿）
+
+| ID | 变异点 | 红（期望） | 还原后 |
+|---|---|---|---|
+| D1 | 注释掉 `Map(const Map&) = delete` / 拷贝赋值 delete（恢复隐式拷贝） | `test_groupcache_primitives.cpp` 编译失败：`static_assert(!std::is_copy_constructible_v<Map>)` | 编译通过、`all checks passed` |
+| D2 | `Unlink` 改回 `return Link(Move(n + 1));` | `TestUnlinkLargeN` 在 `timeout 10s` 下超时（UBSan 亦报 signed overflow），非 0 退出 | 测试通过 |
+| D3 | 注释掉 `Element` 的 4 个 delete（恢复隐式拷贝/移动） | `test_list.cpp` 编译失败：`static_assert(!std::is_copy_constructible_v<Element<int>>)` | 编译通过、`all checks passed` |
+| D4 | 删除 `Add` 的 `catch` 回滚（仅 `throw;`） | `TestConsistentHashAddExceptionSafety` 失败：`Size()==13` 而非 10；重试后 13 而非 20 | 测试通过 |
+
+### 未做 / 残余风险
+
+- D5 选择「文档标注弱异常保证」而非强异常保证：`Push*List` 中途 `bad_alloc` 仍会留下前缀元素（已在接口上显式声明，调用方可先写临时 `List` 再搬迁）；
+- D8 仅为注释：`2*i+1` 的回绕前提是 `n <= SIZE_MAX/2`，未加运行期检查（实际不可达）；
+- D10 的 `assert` 在 `NDEBUG`（Release）下失效，Release 调用方仍需保证 `replicas >= 1`；
+- `Map::Clone()` 对 moved-from 对象（`replicas` 已置 0）会触发 D10 的 assert，moved-from 只保证可析构/重新赋值（与类注释一致）。
