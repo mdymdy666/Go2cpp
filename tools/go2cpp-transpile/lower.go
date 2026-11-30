@@ -32,6 +32,7 @@ type CppPackage struct {
 	SrcDir     string
 	Module     string
 	Deps       []string
+	StdImports []string
 	Funcs      []*CppFunc
 	HasMain    bool
 	HasGo      bool
@@ -271,6 +272,27 @@ func (l *lowerer) printCall(call *CallExpr) error {
 }
 
 func (l *lowerer) assign(s *AssignStmt) error {
+	// ctx, cancel := context.WithCancel(...)：多返回值 -> C++ 结构化绑定。
+	if s.Define && len(s.Lhs) >= 2 && len(s.Rhs) == 1 {
+		if _, isRecv := s.Rhs[0].(*RecvExpr); !isRecv {
+			if tuple, ok := s.Rhs[0].Type().(*types.Tuple); ok && tuple.Len() == len(s.Lhs) {
+				expr, err := l.expr(s.Rhs[0])
+				if err != nil {
+					return err
+				}
+				names := make([]string, 0, len(s.Lhs))
+				for _, lhs := range s.Lhs {
+					id, ok := lhs.(*Ident)
+					if !ok || id.Name == "_" {
+						return unsupported(lhs.Pos(), "多返回值赋值左侧必须是具名标识符")
+					}
+					names = append(names, cppIdent(id.Name))
+				}
+				l.emit("auto [%s] = %s;", strings.Join(names, ", "), expr)
+				return nil
+			}
+		}
+	}
 	// v, ok := <-ch / v := <-ch 走单独路径，保证只 Recv 一次。
 	if len(s.Rhs) == 1 {
 		if recv, ok := s.Rhs[0].(*RecvExpr); ok {
@@ -589,7 +611,11 @@ func (l *lowerer) goStmt(s *GoStmt) error {
 	for _, c := range lit.Captures {
 		caps = append(caps, cppIdent(c))
 	}
-	l.emit("detail::go_spawn([%s]() mutable {", strings.Join(caps, ", "))
+	refs := make([]string, 0, len(caps))
+	for _, c := range caps {
+		refs = append(refs, "&"+c)
+	}
+	l.emit("detail::go_spawn([%s]() mutable {", strings.Join(refs, ", "))
 	l.indent++
 	if err := l.blockBody(lit.Body); err != nil {
 		return err
@@ -702,11 +728,33 @@ func (l *lowerer) expr(e Expr) (string, error) {
 		}
 		return cppIdent(x.Name), nil
 	case *SelectorExpr:
-		ns, ok := l.namespaces[x.PkgPath]
-		if !ok {
-			return "", unsupported(x.Pos(), "跨包引用 %s.%s 缺少命名空间映射", x.PkgPath, x.Sel)
+		if x.X != nil {
+			recv, err := l.expr(x.X)
+			if err != nil {
+				return "", err
+			}
+			key, ok := stdMethodKey(x.X.Type(), x.Sel)
+			if !ok {
+				return "", unsupported(x.Pos(), "方法 %s（Phase C 只支持 sync/context 的已登记方法）", x.Sel)
+			}
+			switch key {
+			case "context.Context.Done":
+				return "go::Done(" + recv + ")", nil
+			case "context.Context.Err":
+				return "go::Err(" + recv + ")", nil
+			}
+			return recv + "." + stdMethodMap[key], nil
 		}
-		return ns + "::" + cppIdent(x.Sel), nil
+		if cpp, ok := stdFuncMap[stdKey(x.PkgPath, x.Sel)]; ok {
+			return cpp, nil
+		}
+		if cpp, ok := stdConstMap[stdKey(x.PkgPath, x.Sel)]; ok {
+			return cpp, nil
+		}
+		if ns, ok := l.namespaces[x.PkgPath]; ok {
+			return ns + "::" + cppIdent(x.Sel), nil
+		}
+		return "", unsupported(x.Pos(), "包级引用 %s.%s（Phase C 未登记）", x.PkgPath, x.Sel)
 	case *BasicLit:
 		switch x.Kind {
 		case token.INT, token.FLOAT:
@@ -762,6 +810,21 @@ func (l *lowerer) expr(e Expr) (string, error) {
 }
 
 func (l *lowerer) call(c *CallExpr) (string, error) {
+	// ctx.Done()/ctx.Err() 映射为 go::Done(ctx)/go::Err(ctx)，不能再拼一层调用括号。
+	if sel, ok := c.Fun.(*SelectorExpr); ok && sel.X != nil {
+		if key, ok := stdMethodKey(sel.X.Type(), sel.Sel); ok {
+			recv, err := l.expr(sel.X)
+			if err != nil {
+				return "", err
+			}
+			switch key {
+			case "context.Context.Done":
+				return "go::Done(" + recv + ")", nil
+			case "context.Context.Err":
+				return "go::Err(" + recv + ")", nil
+			}
+		}
+	}
 	switch c.Builtin {
 	case "make":
 		elem, err := cppType(c.ChanType.Elem(), c.Pos())
@@ -833,6 +896,14 @@ func cppType(t types.Type, at Pos) (string, error) {
 	}
 	t = types.Unalias(t)
 	switch tt := t.(type) {
+	case *types.Named:
+		obj := tt.Obj()
+		if obj.Pkg() != nil {
+			if cpp, ok := stdTypeName(obj.Pkg().Path(), obj.Name()); ok {
+				return cpp, nil
+			}
+		}
+		return "", unsupported(at, "命名类型 %s（Phase C 只支持 sync/context/time 的已登记类型）", typeName(t))
 	case *types.Chan:
 		elem, err := cppType(tt.Elem(), at)
 		if err != nil {

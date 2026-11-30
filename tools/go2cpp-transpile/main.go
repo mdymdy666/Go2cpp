@@ -86,6 +86,7 @@ func run(args []string) error {
 		}
 		cpp.Module = set.Module
 		cpp.Deps = set.Deps[path]
+		cpp.StdImports = set.StdImports[path]
 		funcCount += len(cpp.Funcs)
 		cpps = append(cpps, cpp)
 	}

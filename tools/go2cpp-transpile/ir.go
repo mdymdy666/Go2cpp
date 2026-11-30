@@ -102,8 +102,9 @@ type Ident struct {
 // SelectorExpr 是跨包函数引用（pkg.Func）；Phase B 只支持包级函数。
 type SelectorExpr struct {
 	ExprBase
-	PkgPath string // 目标包的 import path
-	Sel     string // 目标函数名
+	X       Expr   // 方法 receiver；包级函数/常量为 nil
+	PkgPath string // 包级引用的目标包
+	Sel     string
 }
 
 type BasicLit struct {
@@ -824,37 +825,6 @@ func (b *irBuilder) collectCaptures(lit *ast.FuncLit) ([]string, error) {
 	})
 	sort.Strings(caps)
 
-	var writePos token.Pos
-	checkWrite := func(e ast.Expr) {
-		if writePos.IsValid() {
-			return
-		}
-		id, ok := e.(*ast.Ident)
-		if !ok {
-			return
-		}
-		v, ok := b.info.Uses[id].(*types.Var)
-		if !ok {
-			return
-		}
-		if seen[v.Name()] {
-			writePos = id.Pos()
-		}
-	}
-	ast.Inspect(lit.Body, func(n ast.Node) bool {
-		switch s := n.(type) {
-		case *ast.AssignStmt:
-			for _, l := range s.Lhs {
-				checkWrite(l)
-			}
-		case *ast.IncDecStmt:
-			checkWrite(s.X)
-		}
-		return true
-	})
-	if writePos.IsValid() {
-		return nil, unsupported(b.pos(writePos), "闭包修改外层变量（P1 只支持只读捕获）")
-	}
 	return caps, nil
 }
 
@@ -929,18 +899,32 @@ func (b *irBuilder) expr(e ast.Expr) (Expr, error) {
 	}
 }
 
-// selectorExpr 只支持跨包函数（pkg.Func）；方法、字段与同包 selector 仍拒绝。
+// selectorExpr 支持三类：方法调用（receiver）、跨包函数、跨包常量。
 func (b *irBuilder) selectorExpr(x *ast.SelectorExpr) (Expr, error) {
 	at := b.pos(x.Pos())
 	typ := b.info.TypeOf(x)
-	fn, ok := b.info.Uses[x.Sel].(*types.Func)
-	if !ok {
-		return nil, unsupported(at, "selector %s（Phase B 只支持跨包包级函数）", x.Sel.Name)
+	switch obj := b.info.Uses[x.Sel].(type) {
+	case *types.Func:
+		sig, _ := obj.Type().(*types.Signature)
+		if sig != nil && sig.Recv() != nil {
+			recv, err := b.expr(x.X)
+			if err != nil {
+				return nil, err
+			}
+			return &SelectorExpr{ExprBase: ExprBase{At: at, Typ: typ}, X: recv, Sel: x.Sel.Name}, nil
+		}
+		if obj.Pkg() == nil || obj.Pkg().Path() == b.pkg.ImportPath {
+			return nil, unsupported(at, "同包函数引用 %s（Phase C 未实现）", x.Sel.Name)
+		}
+		return &SelectorExpr{ExprBase: ExprBase{At: at, Typ: typ}, PkgPath: obj.Pkg().Path(), Sel: x.Sel.Name}, nil
+	case *types.Const:
+		if obj.Pkg() == nil {
+			return nil, unsupported(at, "无包常量 %s", x.Sel.Name)
+		}
+		return &SelectorExpr{ExprBase: ExprBase{At: at, Typ: typ}, PkgPath: obj.Pkg().Path(), Sel: x.Sel.Name}, nil
+	default:
+		return nil, unsupported(at, "selector %s（Phase C 只支持方法、跨包函数与包级常量）", x.Sel.Name)
 	}
-	if fn.Pkg() == nil || fn.Pkg().Path() == b.pkg.ImportPath {
-		return nil, unsupported(at, "同包 selector/方法调用（Phase B 未实现）")
-	}
-	return &SelectorExpr{ExprBase: ExprBase{At: at, Typ: typ}, PkgPath: fn.Pkg().Path(), Sel: x.Sel.Name}, nil
 }
 
 func (b *irBuilder) callExpr(e *ast.CallExpr) (Expr, error) {

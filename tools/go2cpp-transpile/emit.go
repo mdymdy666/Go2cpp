@@ -51,7 +51,18 @@ func (p *CppPackage) buildHeader(depFiles map[string]string) string {
 	fmt.Fprintf(&b, "#pragma once\n\n")
 	fmt.Fprintf(&b, "#ifndef %s\n#define %s\n\n", guard, guard)
 	fmt.Fprintf(&b, "#include \"go2cpp/go/chan.go.hpp\"\n")
-	fmt.Fprintf(&b, "#include \"go2cpp/scheduler.hpp\"\n\n")
+	fmt.Fprintf(&b, "#include \"go2cpp/scheduler.hpp\"\n")
+	stdHeaders := map[string]string{
+		"sync":    "go2cpp/go/sync.go.hpp",
+		"context": "go2cpp/go/context.go.hpp",
+		"time":    "go2cpp/go/time.go.hpp",
+	}
+	for _, pkg := range p.StdImports {
+		if h, ok := stdHeaders[pkg]; ok {
+			fmt.Fprintf(&b, "#include %q\n", h)
+		}
+	}
+	fmt.Fprintf(&b, "\n")
 	seen := make(map[string]bool, len(p.Deps))
 	for _, dep := range p.Deps {
 		base, ok := depFiles[dep]

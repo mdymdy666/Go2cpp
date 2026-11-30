@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -22,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -64,6 +66,7 @@ type ProjectSet struct {
 	Pkgs   map[string]*Project // importPath -> 单包
 	Deps   map[string][]string // importPath -> 项目内依赖
 	Files  map[string]string   // importPath -> 输出文件基名（包名）
+	StdImports map[string][]string // importPath -> 引用的标准库包（sync/context/time）
 }
 
 // LoadProjectSet 加载 srcDir 下的全部项目包。任何范围外输入在落盘前拒绝。
@@ -167,7 +170,8 @@ func LoadProjectSet(srcDir string) (*ProjectSet, error) {
 		}
 	}
 
-	// import 检查：项目内包允许；C/reflect/unsafe 与标准库/第三方仍拒绝。
+	// import 检查：项目内包与 sync/context/time 允许；C/reflect/unsafe 与其他标准库仍拒绝。
+	stdImports := make(map[string][]string, len(order))
 	for _, path := range order {
 		for _, f := range filesByPath[path] {
 			for _, spec := range f.Imports {
@@ -188,21 +192,26 @@ func LoadProjectSet(srcDir string) (*ProjectSet, error) {
 				if mapped, ok := aliases[imp]; ok {
 					real = mapped
 				}
+				if allowedStdlib[real] {
+					stdImports[path] = append(stdImports[path], real)
+					continue
+				}
 				if byPath[real].ImportPath == "" {
-					return nil, unsupported(at, "import %q（Phase B 只支持项目内包，标准库/第三方待 Phase D）", imp)
+					return nil, unsupported(at, "import %q（Phase C 只放行 sync/context/time，其余待 Phase D）", imp)
 				}
 			}
 		}
 	}
 
 	// 类型检查：拓扑序（依赖在前），把每个 *types.Package 喂给后续包。
-	imp := &setImporter{pkgs: make(map[string]*types.Package), aliases: aliases}
+	imp := &setImporter{pkgs: make(map[string]*types.Package), aliases: aliases, std: importer.Default()}
 	set := &ProjectSet{
 		SrcDir: absSrc,
 		Module: mf.Module,
 		Pkgs:   make(map[string]*Project, len(order)),
 		Deps:   graph.Edges,
 		Files:  files,
+		StdImports: stdImports,
 	}
 	for _, path := range order {
 		info := &types.Info{
@@ -236,6 +245,19 @@ func LoadProjectSet(srcDir string) (*ProjectSet, error) {
 		}
 	}
 	set.Order = order
+	// 去重并排序，保证生成的头文件 include 顺序稳定。
+	for path, list := range set.StdImports {
+		seen := make(map[string]bool, len(list))
+		uniq := make([]string, 0, len(list))
+		for _, p := range list {
+			if !seen[p] {
+				seen[p] = true
+				uniq = append(uniq, p)
+			}
+		}
+		sort.Strings(uniq)
+		set.StdImports[path] = uniq
+	}
 	return set, nil
 }
 
@@ -243,6 +265,7 @@ func LoadProjectSet(srcDir string) (*ProjectSet, error) {
 type setImporter struct {
 	pkgs    map[string]*types.Package
 	aliases map[string]string
+	std     types.Importer // 标准库（sync/context/time）的 gc importer
 }
 
 func (i *setImporter) Import(path string) (*types.Package, error) {
@@ -251,6 +274,9 @@ func (i *setImporter) Import(path string) (*types.Package, error) {
 	}
 	if p, ok := i.pkgs[path]; ok {
 		return p, nil
+	}
+	if allowedStdlib[path] {
+		return i.std.Import(path)
 	}
 	return nil, fmt.Errorf("依赖包 %s 尚未类型检查（拓扑序或 import 检查有误）", path)
 }

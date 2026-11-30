@@ -110,11 +110,14 @@ positive mvp
 positive chan2
 positive select_doc
 positive multipkg
+positive concurrency
 negative neg_reflect "main.go:3"
 negative neg_cgo "main.go:1"
 negative neg_select "main.go:4"
-negative neg_time_after 'import "time"'
+negative neg_os 'import "os"'
 negative neg_asm "main.s:1"
+negative neg_ptr "main.go:5"
+negative neg_generic "main.go:3"
 
 # Phase B：多包产物检查（两个包文件、CMake 依赖、命名空间、跨包调用）。
 MP="$OUT/multipkg/gen"
@@ -138,6 +141,42 @@ if grep -q "example::com::multipkg::util::" "$MP/main.cpp" 2>/dev/null; then
 else
   fail "multipkg cross-package call"
 fi
+
+CG="$OUT/concurrency/gen"
+if grep -q "go::WaitGroup wg" "$CG/main.cpp" 2>/dev/null; then
+  pass "concurrency waitgroup type"
+else
+  fail "concurrency waitgroup type"
+fi
+if grep -q "go::Mutex mu" "$CG/main.cpp" 2>/dev/null; then
+  pass "concurrency mutex type"
+else
+  fail "concurrency mutex type"
+fi
+if grep -q "[&mu, &total, &wg]" "$CG/main.cpp" 2>/dev/null; then
+  pass "concurrency by-reference capture"
+else
+  fail "concurrency by-reference capture"
+fi
+if grep -q "go::Sleep" "$CG/main.cpp" 2>/dev/null && grep -q "go::Millisecond" "$CG/main.cpp" 2>/dev/null; then
+  pass "concurrency time.Sleep"
+else
+  fail "concurrency time.Sleep"
+fi
+
+# Phase C：既有用例的产物断言（防止 lowering 退化）。
+for case in mvp chan2 select_doc multipkg concurrency; do
+  if [ -f "$OUT/$case/gen/main.cpp" ]; then
+    pass "artifact $case"
+  else
+    fail "artifact $case"
+  fi
+done
+if grep -q "go::Chan" "$OUT/mvp/gen/main.cpp" 2>/dev/null; then pass "mvp chan type"; else fail "mvp chan type"; fi
+if grep -q "go::Chan" "$OUT/chan2/gen/main.cpp" 2>/dev/null; then pass "chan2 chan type"; else fail "chan2 chan type"; fi
+if grep -q "go::Select" "$OUT/select_doc/gen/main.cpp" 2>/dev/null; then pass "select lowering"; else fail "select lowering"; fi
+if grep -q "go2cpp_pkg_util" "$OUT/multipkg/gen/CMakeLists.txt" 2>/dev/null; then pass "multipkg target name"; else fail "multipkg target name"; fi
+if grep -q "go2cpp_pkg_root" "$OUT/concurrency/gen/CMakeLists.txt" 2>/dev/null; then pass "concurrency cmake target"; else fail "concurrency cmake target"; fi
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then
