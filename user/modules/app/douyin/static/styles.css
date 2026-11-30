@@ -808,6 +808,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .comment .link-btn { margin-top: 4px; }
 @media (max-width: 640px) {
   .auth-card { margin: 10px; padding: 18px; }
+  /* BUG-3：详情页底部再留一层安全区，并让评论滚入视口时避开 fixed 底栏。 */
+  .detail { padding-bottom: calc(var(--nav-h) + 16px); }
+  .comment, .comment-form { scroll-margin-bottom: calc(var(--nav-h) + 12px); }
   .comment-form { flex-wrap: wrap; }
   .comment.reply { margin-left: 16px; padding-left: 8px; }
   .comment .avatar { width: 30px; height: 30px; }
