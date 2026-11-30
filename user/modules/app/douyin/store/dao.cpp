@@ -335,6 +335,46 @@ bool Dao::AddLike(std::int64_t user_id, std::int64_t video_id) {
     return true;
 }
 
+bool Dao::RemoveLike(std::int64_t user_id, std::int64_t video_id) {
+    storage::Transaction transaction(*m_db.raw());
+    if (auto begin = transaction.Begin()) {
+        m_last_error = begin.ToString();
+        return false;
+    }
+    auto deleted = m_db.raw()->Exec(
+        "DELETE FROM likes WHERE user_id = ? AND video_id = ?", user_id, video_id);
+    if (!deleted) {
+        transaction.Rollback();
+        m_last_error = deleted.Err().ToString();
+        return false;
+    }
+    if (deleted.Value().changes > 0) {
+        auto updated = m_db.raw()->Exec(
+            "UPDATE videos SET like_count = MAX(like_count - 1, 0) WHERE id = ?", video_id);
+        if (!updated) {
+            transaction.Rollback();
+            m_last_error = updated.Err().ToString();
+            return false;
+        }
+    }
+    if (auto commit = transaction.Commit()) {
+        m_last_error = commit.ToString();
+        return false;
+    }
+    return true;
+}
+
+bool Dao::IsLiked(std::int64_t user_id, std::int64_t video_id) {
+    auto result = m_db.raw()->Query(
+        "SELECT 1 FROM likes WHERE user_id = ? AND video_id = ?", user_id, video_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    return rows.Next();
+}
+
 bool Dao::AddFollow(std::int64_t follower_id, std::int64_t followee_id) {
     auto inserted = m_db.raw()->Exec(
         "INSERT OR IGNORE INTO follows(follower_id, followee_id, created_at) "

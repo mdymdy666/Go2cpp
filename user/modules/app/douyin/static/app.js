@@ -604,7 +604,7 @@ async function videoPage(route) {
         <span><b data-fav-count data-raw="${video.favorite_count}">${fmtCount(video.favorite_count)}</b>收藏</span>
       </div>
       <div class="action-row">
-        <button class="action-btn" type="button" data-action="like" data-id="${video.id}">
+        <button class="action-btn${video.liked ? ' liked' : ''}" type="button" data-action="like" data-id="${video.id}">
           ♥ <span data-like-count data-raw="${video.like_count}">${fmtCount(video.like_count)}</span>
         </button>
         <button class="action-btn" type="button" data-action="focus-comment">评论 <span data-comment-total>${commentItems.length}</span></button>
@@ -632,21 +632,26 @@ async function videoPage(route) {
 
 async function likeVideo(button) {
   if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
-  if (button.classList.contains('liked')) {
-    toast('已经点过赞了（后端接口幂等）');
-    return;
-  }
+  const id = button.dataset.id;
+  const liked = button.classList.contains('liked');
+  const counters = $$('[data-like-count]');
+  const counter = button.querySelector('[data-like-count]');
+  const before = counters.length ? Number(counters[0].dataset.raw || 0) : 0;
+  const paint = (value) => counters.forEach((node) => {
+    node.dataset.raw = String(value);
+    node.textContent = fmtCount(value);
+  });
   button.disabled = true;
+  // 乐观更新：先动 UI，请求失败再回滚（BUG-1）。
+  button.classList.toggle('liked', !liked);
+  paint(Math.max(0, before + (liked ? -1 : 1)));
   try {
-    const data = await api(`/api/videos/${button.dataset.id}/like`, { method: 'POST' });
-    button.classList.add('liked');
-    const counter = button.querySelector('[data-like-count]');
-    if (counter && data && typeof data.like_count === 'number') {
-      counter.dataset.raw = String(data.like_count);
-      counter.textContent = fmtCount(data.like_count);
-    }
-    toast('点赞成功', 'ok');
+    const data = await api(`/api/videos/${id}/like`, { method: liked ? 'DELETE' : 'POST' });
+    if (data && typeof data.like_count === 'number') paint(data.like_count);
+    toast(liked ? '已取消点赞' : '点赞成功', 'ok');
   } catch (error) {
+    button.classList.toggle('liked', liked);
+    paint(before);
     toast('点赞失败：' + error.message, 'err');
   } finally {
     button.disabled = false;

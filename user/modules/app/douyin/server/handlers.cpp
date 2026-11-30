@@ -325,13 +325,14 @@ std::string SensitiveWord(std::string_view text) {
     return {};
 }
 
-std::string VideoJson(const Video& video, bool favorited) {
+std::string VideoJson(const Video& video, bool favorited, bool liked = false) {
     std::string json = ToJson(video);
     if (!json.empty() && json.back() == '}') {
         json.pop_back();
     }
     json += ",\"status\":\"" + JsonEscape(video.status) +
-            "\",\"favorited\":" + (favorited ? "true" : "false") + "}";
+            "\",\"favorited\":" + (favorited ? "true" : "false") +
+            ",\"liked\":" + (liked ? "true" : "false") + "}";
     return json;
 }
 
@@ -1431,13 +1432,15 @@ void Api::Register(Router& router) {
             return ErrorJson(http::Status::NotFound, "video_not_found");
         }
         bool favorited = false;
+        bool liked = false;
         if (auth) {
             if (dao().IsBlocked(auth->user_id, video->author_id)) {
                 return ErrorJson(http::Status::NotFound, "video_not_found");
             }
             favorited = dao().IsFavorited(auth->user_id, video->id);
+            liked = dao().IsLiked(auth->user_id, video->id);
         }
-        return Json(http::Status::Ok, VideoJson(*video, favorited));
+        return Json(http::Status::Ok, VideoJson(*video, favorited, liked));
     });
 
     router.Add(http::Method::Get, "/api/videos/:id/comments",
@@ -2475,6 +2478,26 @@ void Api::Register(Router& router) {
                    const auto video = dao().GetVideo(video_id);
                    return Json(http::Status::Ok,
                                std::string("{\"ok\":true,\"like_count\":") +
+                                   (video ? std::to_string(video->like_count) : "null") + "}");
+               });
+
+    router.Add(http::Method::Delete, "/api/videos/:id/like",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const auto video_id = ParamInt(params, "id");
+                   if (!dao().VideoExists(video_id)) {
+                       return ErrorJson(http::Status::NotFound, "video_not_found");
+                   }
+                   if (!dao().RemoveLike(auth->user_id, video_id)) {
+                       return ErrorJson(http::Status::InternalError, "unlike_failed",
+                                        dao().LastError());
+                   }
+                   const auto video = dao().GetVideo(video_id);
+                   return Json(http::Status::Ok,
+                               std::string("{\"ok\":true,\"liked\":false,\"like_count\":") +
                                    (video ? std::to_string(video->like_count) : "null") + "}");
                });
 
