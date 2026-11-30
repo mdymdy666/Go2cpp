@@ -3,7 +3,7 @@
 2026-11-30 交付：**骨架 + 种子数据 + HTTP 接线 + 暗色移动端 UI**。
 需求基线见 `docs/plans/douyin-requirements-2026-11-30.md`；后端为 C++20 +
 `go2cpp::storage::DB`（SQLite）+ `go2cpp::bento::HttpServer`，前端为纯
-HTML/CSS/JS（无框架），媒体由 ffmpeg lavfi 合成。
+HTML/CSS/JS（无框架），种子媒体为 Pexels 真实实拍素材（9 个源裁剪 60 段，manifest 见 `data/media/REAL-SOURCES.json`）。
 
 ## 目录结构
 
@@ -370,3 +370,15 @@ cmake --build .build-douyin-asan --target douyin -j 12
   `http_server.cpp` accept loop），**douyin 代码 0 帧**。框架属只读路径（`src/**`），
   已上报父 agent，本轮不修；douyin 自身未发现泄漏。
 
+## 种子媒体（Pexels 真实素材）
+
+`data/media/videos/v001.mp4 … v060.mp4` 全部由 **Pexels 实拍视频**裁剪而来
+（城市/美食/人物/实验室/海浪/瀑布/日落/代码 9 个源；5–40 s；1280×720；AAC 音轨），
+不再是早期版本的 ffmpeg `testsrc2` 彩条合成片。复现步骤：
+
+1. Windows 侧运行 `python user/modules/app/douyin/scripts/fetch_pexels_videos.py --out .dsh_tmp/pexels`；
+2. 把素材复制到 WSL `/tmp/pexels/`，运行 `python3 scripts/import_real_videos.py`；
+3. `python3 scripts/verify_seed.py` 应 PASS（30 用户 / 60 视频 / 24 标签、AAC 60/60、时长 60/60）。
+
+每个片段对应的源 id、起止时间、裁剪缩放与许可见
+`data/media/REAL-SOURCES.json`（Pexels License：免费商用、无需署名、可修改）。
