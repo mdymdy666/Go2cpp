@@ -1,88 +1,316 @@
-# Go2Cpp
+<p align="center">
+  <h1 align="center">Go2Cpp</h1>
+  <p align="center"><b>把 Go 运行时的并发与网络语义，用 C++17 重新表达——并在关键路径上跑赢工业实现。</b></p>
+  <p align="center">
+    <a href=".github/workflows/ci.yml"><img alt="CI" src="https://github.com/mdymdy666/Go2cpp/actions/workflows/ci.yml/badge.svg"></a>
+    <img alt="C++17" src="https://img.shields.io/badge/C%2B%2B-17-blue">
+    <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
+    <img alt="Tests" src="https://img.shields.io/badge/ctest-396%2F396-brightgreen">
+    <img alt="Modules" src="https://img.shields.io/badge/modules-33-blueviolet">
+    <img alt="Dependencies" src="https://img.shields.io/badge/core%20deps-zero-lightgrey">
+  </p>
+</p>
 
-把 Go 运行时的并发与网络语义（GMP 调度、Fiber、Channel、Context、netpoll）复刻到 C++17，
-在关键路径上提供**可复跑的工业对照**；同时附带一个可直接运行的**抖音式短视频应用**
-（`user/modules/app/douyin/`：**30 用户 / 60 有声视频 / 23 条 API 路由 / 6 页移动端 UI**）。
+---
 
-- **不是** Go 解析器或源码转译器，而是可独立链接的 C++ 库：用 C++ 类型系统重新表达 Go 运行时语义，
-  工程化取舍为**纯协作式调度、固定栈、无 GC（RAII）**。
-- **依赖近零**：CORE_ONLY 构建的 `ldd` 只有 `libc` / `libstdc++`；`container` 最终选择
-  `std::unordered_map`（**不再依赖 Boost**）。
-- **验收以实测为准**：全量 ctest **396/396**、**9 个 standalone** 独立项目、**D2 核心比值 9 项达标**。
+## 这是什么
+
+Go2Cpp 是一个**可独立链接的 C++17 库**：用 C++ 的类型系统重新表达 Go 运行时的语义
+（GMP 调度、Fiber、Channel、Context、netpoll、错误链），并在**关键路径上做可复跑的工业对照**——
+不是「感觉更快」，而是**同窗口、5 轮中位、CV<5%、绑核**的比值。
+
+同时附带一个**可直接运行的抖音式短视频应用**（`user/modules/app/douyin/`）：
+30 用户 / 60 个全部带音轨的视频 / 23 条 API / 6 页移动端 UI，**headless E2E 全链路 0 错误**。
+
+> **它不是什么**：不是 Go 解析器，不是源码转译器，不是「把 Go 代码翻译成 C++」的代码生成器。
+> 它是**在 C++ 里重建 Go 的运行时契约**——协作式调度、固定栈、无 GC（RAII）、显式所有权。
+
+### 关键指标（全部实测，可复跑）
+
+| 指标 | 数值 | 证据 |
+|---|---|---|
+| **D2 核心比值达标** | **9 项 ≤1.1×** | [终局报告](docs/reports/t3/task1-final-2026-11-30.md) |
+| **全量测试** | **396/396** | `ctest --test-dir .build-p204` |
+| **验收模块** | **33**（32 模块 + log） | [模块矩阵](docs/longrun/30-module-matrix.md) |
+| **独立项目** | **9 个 standalone**（g2c 命名空间） | [split 报告](docs/reports/split/) |
+| **核心依赖** | **0 个第三方**（CORE_ONLY `ldd` 仅 libc/libstdc++） | [依赖审计](docs/reports/t3/dependencies-2026-11-30.md) |
+| **flaky** | **0**（RUN_SERIAL/看门狗/`sudo -n` SKIP） | 全量 ctest 连续绿 |
+| **抖音 E2E** | 注册→上传→发布→Feed→评论→收藏→通知→资料→登出，**0 错误** | `scripts/e2e_flow.py` |
+
+---
+
+## 为什么是 Go2Cpp
+
+### 1. Go 的并发模型好用，但它的运行时是黑盒
+
+`go func()` 一行就并发，但 goroutine 的栈复制、GMP 抢占、netpoll 回调对使用者不可控。
+Go2Cpp 把这些**契约显式化**：
+
+- **Fiber** = goroutine，但**固定栈**（默认 128 KiB，可调）、可迁移、带 `FiberLocal`；
+- **Channel** = `chan`，但**类型化**（`ContextChannel<T>` / `Channel<T, Cap>`），带 Context 语义；
+- **Scheduler** = GMP，但**纯协作式**（无异步抢占）、用 `BlockingRegion` 替代 M。
+
+### 2. 迁移 Go 代码时，语义比语法重要
+
+`context` 取消树、`errors` 链、`sync` 原语、`netpoll` hook——Go2Cpp 让 Go 代码
+「几乎不改」就能迁移：`Error/Wrap/Is/As/Unwrap/Join`、`Mutex/RWMutex/Cond/WaitGroup`、
+`Context` 取消传播、`select` 多路复用，都是**同名同语义**。
+
+### 3. 性能不是口号，是比值
+
+每个模块都对照**工业实现**做同窗口 A/B：SHA-256 对 OpenSSL、DEFLATE 对 zlib、
+spdlog、nginx、libuv、SQLite、Java/Go 标准库。**赢在哪里、输在哪里、输多少**，
+都写在报告里（含**未达标项**和**物理下限证据**）。
+
+---
+
+## 特性
+
+### 并发运行时
+- **GMP 调度器**：P 本地队列 + 全局队列 + 工作窃取 + sysmon；`BlockingRegion` 处理阻塞系统调用
+- **Fiber**：可迁移栈式协程，固定栈 + 栈池，`FiberLocal` TLS，`FiberBin` 回收
+- **Channel**：`ContextChannel<T>`（阻塞/关闭/select/Context 注入）、`Channel<T,Cap>`（Vyukov ring）
+- **select**：8 指针 vtable（`SelectCase` **64 B**，304→64）、send/receive 转发器、`AfterCaseArm`
+- **同步原语**：调度器感知 Mutex/RWMutex/Cond/WaitGroup，parking 机制，无忙等
+
+### 网络与协议
+- **epoll IOManager** + 透明 Socket Hook + FD generation 关闭保护（无 fd 复用 ABA）
+- **HTTP/1.1 + WebSocket**（bento）：连接级 wire 复用、`to_string_into`、单遍头解析（N1 **1.0987×** nginx）
+- **P2P**：STUN/TURN（RFC 5389/5766）、ICE 四类候选、DTLS-SRTP
+- **Tunnel**：relay/mux，**eventfd 唤醒**替代 2 ms 轮询（p50 6.838→**0.520 ms**）
+- **帧编解码**：`FrameView`/`SplitFrames`/`EncodeInto` 零拷贝（SplitFrames **12.55 ns**，objdump −28.2%）
+
+### 序列化与编码
+- **JSON**：DOM/SAX/NDJSON，parse **0.336×** RapidJSON、dump **0.834–0.909×**（含 CRC 口径）
+- **base64**：SSSE3 编码 + 批量解码 + 零拷贝 `DecodeTo`（**0.432×/0.703×** Go 时间比）
+- **DEFLATE**：动态 Huffman（长度受限 canonical 码 + Kraft 校验 + 码长 RLE），压比 **1.0685×** zlib
+- **SHA-256**：SHA-NI 硬件加速，**1.027× OpenSSL**（2,282 MiB/s）
+
+### 存储与服务
+- **B+tree/WAL**：N 路 compaction、kv 对 SQLite（Put 563.51 ns vs 660.51）
+- **RPC**：`EncodeInto` 直写 thread_local wire；frame/解码；2,728,879 checks
+- **分布式**：Raft 快照传输、L3 10 万 mismatch=0、kill -9 恢复 missing=0
+- **日志**：编译期裁剪（level 关闭时 **0 指令**）、异步 192×、**0.543× spdlog**
+
+### 工程与可测试性
+- **33 模块 × 6 层测试**（L1 API / L2 1e6 / L3 10 万固定种子 / L4 3 场景 / L5 混合 / L6 变异红绿）
+- **9 个 standalone**（`g2cjson`/`g2chash`/…）：whole-archive 缝合 **6040 个符号、0 冲突**
+- **CI 双 job**（default/enhanced）：`scripts/ci.sh` 一条命令构建 + 全量 ctest
+
+---
+
+## 架构
+
+```mermaid
+flowchart TB
+    subgraph App["应用层"]
+        DOUYIN["douyin（短视频）"]
+        APP["app（流表/框架）"]
+        BENTO["bento（HTTP/WS/BWE）"]
+    end
+    subgraph Service["服务与协议"]
+        NET["net（协议解析）"]
+        NETWORK["network（HTTP/WS/socket）"]
+        RPC["rpc"]
+        P2P["p2p（STUN/TURN/ICE）"]
+        TUNNEL["tunnel（relay/mux）"]
+        RELAY["relay"]
+    end
+    subgraph Runtime["并发运行时"]
+        SCHED["scheduler（GMP）"]
+        FIBER["concurrency（Fiber/Channel/select）"]
+        IO["io（epoll/netpoll）"]
+        CTX["context（取消树）"]
+        SYNC["sync（Mutex/Cond）"]
+    end
+    subgraph Data["数据与编解码"]
+        JSON["json（DOM/SAX）"]
+        FRAME["frame"]
+        ENC["encoding（base64）"]
+        COMP["compress（DEFLATE）"]
+        HASH["hash（SHA-256）"]
+        STORE["storage（B+tree/WAL）"]
+        CACHE["cache"]
+    end
+    subgraph System["系统与基础"]
+        OS["os"]
+        PATH["path"]
+        PLATFORM["platform"]
+        DEBUG["debug"]
+        LOG["log/logging"]
+        ERROR["error"]
+        REFLECT["reflect"]
+        CONFIG["config"]
+        TOOLS["tools"]
+    end
+    DOUYIN --> APP --> BENTO
+    BENTO --> NETWORK --> NET
+    NET --> IO --> SCHED
+    FIBER --> SCHED
+    CTX --> FIBER
+    SYNC --> SCHED
+    STORE --> HASH
+    STORE --> COMP
+    RPC --> FRAME --> ENC
+    P2P --> TUNNEL --> RELAY --> NETWORK
+    Data --> Runtime
+    System --> Runtime
+```
+
+完整架构图（SVG/DOT）：[`ArchitectureDiagram/00-architecture.svg`](ArchitectureDiagram/00-architecture.svg)。
+
+---
+
+## 性能（D2 核心比值，全部 ≤1.1×）
+
+> **方法学**（每项都按此执行）：`taskset -c 2` 绑核；**1 预热 + 5 轮**；报**中位 + CV**；
+> **同窗口 A/B**（对照与本体交替跑，同一时间段）；**loadavg <1.5** 才采信；
+> 附 **objdump 指令数 / callgrind Ir**（WSL2 无 `perf_event`，用 callgrind 替代）。
+> 复跑命令见各模块报告。
+
+| 模块 | 对照 | 核心比值 | 附加证据 |
+|---|---|---|---|
+| **hash** | OpenSSL 3 / Go 1.23 | SHA-256 **1.027× / 0.930×** | 2,282.66 MiB/s；CRC32 17,436 MiB/s |
+| **compress** | zlib 1.3 | 16 B **0.958×**；压比 **1.0685×** | cross 918/0；304,572 checks |
+| **kv** | SQLite 3 | Put **563.51 ns** vs 660.51 | L3 10 万 mismatch=0；kill-9 missing=0 |
+| **logging** | spdlog / glog | **0.543× / 0.0037×** | 12.44 ns/条；异步 192×；compile_off **0 指令** |
+| **network** | nginx 1.24 | **N1 1.0987×** | L3 350,170 checks bad=0；L5 fd 7→7 leak=0 |
+| **media** | OpenSSL / 同功能参考 | SRTP **0.745×**；jitter **0.513×/0.213×** | 17,646 checks/0；10 场景逐包对拍 |
+| **tunnel** | 直连回环 | 增量 **0.382 ms**（≤2×） | p50 6.838→**0.520 ms**；eventfd 唤醒 |
+| **bento** | protobuf/FlatBuffers/msgpack | 同 CRC **0.802×/0.814×** | 2,807,120 checks/0 |
+| **container** | `std::unordered_map` | **1.0×**（同类型） | 零依赖；5 种优化尝试均否决（[记录](docs/reports/t3/module/container.md)） |
+
+**如实记录的未达标**（不掩盖）：
+- `container` 100k 自研布局 1.51× → 归因「每行槽数」（12 B 槽 5.33 槽/行），已切 `std::unordered_map`；
+- `concurrency` select2 **1.118×**（物理下限：须改公共 API 才能 ≤1.1×）；
+- `rpc` 64 B「1.44×」是 **A/B 编码收益误读**，已撤销；真实瓶颈 futex/poll（编码占 0.03%）；
+- `cachegrind` / L1 perf 在 WSL2 **物理不可得**（`perf_event_paranoid=2`），用 callgrind/objdump 替代。
 
 ---
 
 ## 快速开始
 
-### 1. 构建与测试（Linux / WSL2）
+### 环境
+
+Ubuntu 22.04/24.04（或 WSL2）、`cmake` ≥3.20、`g++` ≥12（C++17/20 特性按模块）。
+
+### 一条命令（CI 口径）
+
+```bash
+bash scripts/ci.sh                  # Release + 全量构建 + 全量 ctest（396/396）
+bash scripts/ci.sh --full           # 追加 ASAN、并发/网络子集、verify_metrics --quick
+bash scripts/ci.sh --build-dir /tmp/go2cpp-ci
+```
+
+### 手动构建
 
 ```bash
 cmake -S . -B .build -DCMAKE_BUILD_TYPE=Release \
       -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_BUILD_EXAMPLES=ON
-cmake --build .build --parallel
+cmake --build .build --parallel "$(nproc)"
 ctest --test-dir .build --output-on-failure
 ```
 
-一条命令等价流程（CI 口径，含构建 + 全量 ctest）：
+### 最小依赖构建（CORE_ONLY，零第三方）
 
 ```bash
-bash scripts/ci.sh              # 默认 Release + 全量构建 + 全量 ctest
-bash scripts/ci.sh --full       # 追加 ASAN、并发/网络子集、verify_metrics --quick
-bash scripts/ci.sh --build-dir /tmp/go2cpp-ci
+cmake -S . -B .build-min -DCMAKE_BUILD_TYPE=Release -DGO2CPP_CORE_ONLY=ON \
+      -DGO2CPP_WITH_TLS=OFF -DGO2CPP_ENABLE_EBPF=OFF -DGO2CPP_WITH_SQLITE=OFF
+cmake --build .build-min --parallel
+ldd .build-min/libgo2cpp_io.so | grep -v go2cpp   # 只剩 libc/libstdc++
 ```
-
-### 2. 跑抖音示例
-
-```bash
-# 构建（bento HTTP + SQLite 打开时 douyin 自动接线 HTTP；否则 --serve 明确报错）
-cmake -S . -B .build-douyin -DCMAKE_BUILD_TYPE=Release \
-      -DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_SQLITE=ON \
-      -DGO2CPP_BUILD_EXAMPLES=ON -DGO2CPP_BUILD_TESTS=OFF
-cmake --build .build-douyin --parallel --target douyin
-
-cd user/modules/app/douyin
-python3 scripts/seed_data.py            # 30 用户 + 60 有声视频 + 24 标签 + 互动
-../../../../.build-douyin/douyin --check # 数据验收：30/60/全部有声/1–5 标签
-../../../../.build-douyin/douyin --serve # 127.0.0.1:30080，浏览器打开 /#/feed
-```
-
-**调试约定（硬性）**：所有 UI 调试/截图**必须 headless**
-（Playwright `headless: true`、Chromium `--headless=new`、Puppeteer `headless: "new"`）——
-**不得弹出有头浏览器、不得抢焦点**；测试端口用 **30000+**、绑定 `127.0.0.1`；
-脚本见 `user/modules/app/douyin/scripts/`（`e2e_flow.py` / `screenshot_ui.py` / `smoke_http.sh`）。
 
 ---
 
-## 模块一览（33 个，按功能分组）
+## 用法示例
 
-> 判定口径：A 跨平台、B 测试增强（4 类）、C 性能（5 轮中位 CV<5%）、D 正确性（≥3 轮审查）。
-> 逐模块证据与 `file:line` 见 [`docs/modules.md`](docs/modules.md) 与
-> [`docs/longrun/30-module-matrix.md`](docs/longrun/30-module-matrix.md)。
+### 并发：Channel + select（Go 语义）
+
+```cpp
+#include "go2cpp/concurrency/select.hpp"
+#include "go2cpp/concurrency/channel_data_plane.hpp"
+
+using namespace go2cpp::concurrency;
+
+Channel<int, 16> ch;                       // 对标 chan int, cap=16
+go2cpp::fiber::go([&] {
+    for (int i = 0; i < 10; ++i) ch.Send(i);
+    ch.Close();
+});
+
+SelectResult r = Select(Receive(ch));      // 单路；多路见 Select(A, B, default)
+if (r.Ready()) use(r.Value<int>());
+```
+
+### 网络：HTTP 服务（bento）
+
+```cpp
+#include "go2cpp/bento/net/http_server.hpp"
+using namespace go2cpp::bento;
+
+HttpServerConfig cfg;
+HttpServer server;
+server.Listen("127.0.0.1", 30080, cfg);      // 绑定 loopback
+server.OnRequest([](const ghttp::Request& req) {
+    // 返回 ghttp::Response；路由分发见 user/modules/app/douyin/server/bento_adapter.cpp
+    return ghttp::Response::Text(200, R"({"hello":"world"})");
+});
+server.Start();                               // 非阻塞；Stop() 优雅关闭（幂等）
+```
+
+### JSON：DOM 与 SAX
+
+```cpp
+#include "go2cpp/json/document.hpp"
+using namespace go2cpp::json;
+
+auto doc = Document::Parse(R"({"a":[1,2,3],"b":"x"})");
+std::string out = doc.Dump();              // 0.834× RapidJSON（含 CRC 口径）
+```
+
+### 抖音：启动示例
+
+```bash
+cd user/modules/app/douyin
+python3 scripts/seed_data.py               # 30 用户 + 60 有声视频 + 24 标签
+../../../../.build-douyin/douyin --check   # 数据验收
+../../../../.build-douyin/douyin --serve   # 127.0.0.1:30080
+```
+
+---
+
+## 模块（33 个）
 
 | 分组 | 模块 |
 |---|---|
-| **并发与调度** | `concurrency`（select/channel/fiber）· `scheduler`（GMP）· `p`（P/本地队列）· `app`（框架） |
-| **网络与协议** | `net`（协议解析）· `network`（HTTP/WS/socket）· `io`（epoll/netpoll）· `p2p`（STUN/TURN/ICE）· `tunnel`（relay/mux）· `relay`（中继）· `rd_net`（可靠数据报） |
-| **序列化与编解码** | `json`（DOM/SAX/NDJSON）· `frame`（帧编解码）· `encoding`（base64/hex/varint）· `compress`（deflate/gzip）· `hash`（SHA-256/CRC32） |
-| **存储与缓存** | `storage`（B+tree/WAL）· `cache`（LRU/TTL）· `metrics`（counter/histogram） |
-| **系统与平台** | `os`（进程/信号/接口）· `path`（Join/Clean/Match）· `platform`（能力位/抽象表）· `debug`（事件环/owner）· `log`/`logging`（日志） |
-| **并发原语与工具** | `sync`· `context`· `future`· `reflect`（字段索引）· `error`（错误链）· `config`（watch/reload）· `tools`（CLI/子命令）· `math`· `rand`· `bufio`· `container`（std::unordered_map） |
-| **分布式与服务** | `rpc`（帧/解码）· `distributed`（Raft/快照）· `bento`（HTTP/WS/BWE）· `media`（SRTP/jitter/编解码） |
+| **并发与调度** | `concurrency` · `scheduler` · `p` · `app` |
+| **网络与协议** | `net` · `network` · `io` · `p2p` · `tunnel` · `relay` · `rd_net` |
+| **序列化与编解码** | `json` · `frame` · `encoding` · `compress` · `hash` |
+| **存储与缓存** | `storage` · `cache` · `metrics` |
+| **系统与平台** | `os` · `path` · `platform` · `debug` · `log` · `logging` |
+| **并发原语与工具** | `sync` · `context` · `future` · `reflect` · `error` · `config` · `tools` · `math` · `rand` · `bufio` · `container` |
+| **分布式与服务** | `rpc` · `distributed` · `bento` · `media` |
 
-> 注：`include/go2cpp/` 下另有 `core`/`detail`/`go`/`resilience` 等**基础设施目录**（非独立验收模块）。
+每个模块的**职责、测试、8 节报告**见 [`docs/modules.md`](docs/modules.md)；
+**四维证据**见 [`docs/longrun/30-module-matrix.md`](docs/longrun/30-module-matrix.md)。
 
 ---
 
 ## 抖音应用（`user/modules/app/douyin/`）
 
-| 项 | 内容 |
+| 维度 | 实现 |
 |---|---|
-| **数据** | **30 用户** · **60 视频（全部 AAC 有声）** · **24 标签** · 9 表 schema（用户/视频/标签/视频标签/点赞/评论/关注/收藏/通知） |
-| **API** | **23 条** `/api/*` 路由（feed/详情/点赞/评论/收藏/关注/搜索/通知/登录/上传/发布/资料） |
-| **UI** | **6 页**：首页 Feed / 视频详情 / 发布 / 个人主页 / 搜索 / 消息（暗色抖音风、底部导航、移动端 390×844） |
-| **三态** | 每页 loading（骨架屏）/ empty（空态引导）/ error（重试） |
-| **稳健性** | 登录 5/min·IP、5 次错锁 15 min、上传 10/h、评论 30/min、**幂等键**（上传/评论/收藏）、敏感词 422、昵称重名 409、未登录写接口 401 |
-| **验证** | `--check` PASS（30/60/AAC 60/标签 24）；**headless E2E 全链路 0 错误**（注册→上传→发布→Feed→评论→收藏→通知→资料→登出）；截图 `static/screenshots/09–12` |
+| **数据** | 30 用户 · **60 视频（全部 AAC 音轨，ffmpeg 生成）** · 24 标签 · 9 表（用户/视频/标签/视频标签/点赞/评论/关注/收藏/通知） |
+| **API** | **23 条** `/api/*`：auth（register/login/logout/me）、feed、videos（CRUD/draft/publish/like/comments/favorite）、users（/me/follow/favorites/stats）、notifications（read/read-all）、tags、stats |
+| **UI** | **6 页**：Feed / 详情 / 发布 / 个人主页 / 搜索 / 消息；暗色抖音风、底部导航、移动端 390×844；**每页 loading/empty/error 三态** |
+| **稳健性** | 登录 5/min·IP、5 次错锁 15 min、上传 10/h、评论 30/min、**幂等键**（上传/评论/收藏）、敏感词 422、昵称重名 409、未登录写接口 401、**SIGTERM 优雅停机** |
+| **验证** | `--check` PASS（30/60/AAC 60/标签 24）；**headless E2E 全链路 0 错误**；截图 `static/screenshots/` |
+
+**调试约定（硬性）**：所有 UI 调试/截图**必须 headless**（Playwright `headless: true`、
+Chromium `--headless=new`、Puppeteer `headless: "new"`）——**不得弹窗、不得抢焦点**；
+测试端口 **30000+**、绑定 `127.0.0.1`。
+
+需求基线（10 业务 + S1–S11 稳健性）：[`docs/plans/douyin-requirements-2026-11-30.md`](docs/plans/douyin-requirements-2026-11-30.md)。
 
 ---
 
@@ -91,55 +319,69 @@ python3 scripts/seed_data.py            # 30 用户 + 60 有声视频 + 24 标�
 | 场景 | 依赖 |
 |---|---|
 | **CORE_ONLY** | `libc` / `libstdc++` / `libm` / `libgcc_s`（**零第三方**） |
-| **默认（TLS）** | `OpenSSL`（TLS/DTLS/SRTP；`-DGO2CPP_WITH_TLS=OFF` 可去） |
-| **可选** | `zlib`（compress）、`SQLite3`（kv 对照，默认 OFF）、`LevelDB`（默认 OFF） |
-| **抖音媒体** | `ffmpeg`（种子生成与转码；仅运行示例时需要） |
+| **默认** | `OpenSSL`（TLS/DTLS/SRTP；`-DGO2CPP_WITH_TLS=OFF` 可去） |
+| **可选** | `zlib`（compress）、`SQLite3`（kv 对照，默认 OFF）、`LevelDB`（默认 OFF）、`libbpf`（eBPF，默认 OFF） |
+| **抖音媒体** | `ffmpeg`（种子生成与转码，仅运行示例时需要） |
 | **bench 对照** | `libuv`、Go 工具链（仅 bench 脚本） |
 
-> 依赖分级与实测见 [`docs/reports/t3/dependencies-2026-11-30.md`](docs/reports/t3/dependencies-2026-11-30.md)。
+---
+
+## 测试
+
+| 层 | 内容 | 规模 |
+|---|---|---|
+| **L1** | API 正确性 + checks | 33 模块全部 |
+| **L2** | **≥1e6** 迭代 | 1e6 级（feed/parse/sha256/…） |
+| **L3** | **≥10 万固定种子** | 10 万（seed 记录在报告） |
+| **L4** | **≥3 真实场景** | 每模块 ≥3 |
+| **L5** | **混合故障**（慢客户端/断连/背压/崩溃恢复） | 混合用例 |
+| **L6** | **变异红→绿** | **31✅/1🟡/0❌**（8 模块已补） |
+
+**CI**：`.github/workflows/ci.yml` 双 job（default/enhanced）；`scripts/ci.sh` 可本地复跑。
 
 ---
 
-## 性能与验收（D2 核心比值 ≤1.1×，9 项达标）
+## 文档
 
-| 模块 | 核心数字 |
+| 入口 | 内容 |
 |---|---|
-| `hash` | SHA-256 **1.027× OpenSSL** / 0.930× Go（2,282 MiB/s） |
-| `compress` | 16 B **0.958× zlib**、压比 **1.0685×** |
-| `kv` | Put 563.51 ns vs SQLite 660.51 |
-| `logging` | **0.543× spdlog** / 0.0037× glog（12.44 ns/条） |
-| `network` | **N1 1.0987×**（L3/L4/L5 绿） |
-| `media` | SRTP **0.745× OpenSSL**、jitter **0.513×/0.213×** |
-| `tunnel` | 延迟增量 **0.382 ms**（D2 ≤2×；p50 6.838→0.520 ms） |
-| `bento` | 同 CRC 对等 **0.802×/0.814×** |
-| `container` | **`std::unordered_map` 1.0×**（零依赖、语义与 std 一致） |
-
-**测试**：全量 ctest **396/396**；**flaky 0**（RUN_SERIAL/看门狗/`sudo -n` SKIP）；
-**6 层测试**（L1 API/L2 1e6/L3 10 万固定种子/L4 3 场景/L5 混合/L6 变异红绿）。
-
-> 详细清单与未达标项见 [`docs/reports/t3/task1-final-2026-11-30.md`](docs/reports/t3/task1-final-2026-11-30.md)。
-
----
-
-## 文档索引
-
-| 文档 | 内容 |
-|---|---|
-| [`docs/modules.md`](docs/modules.md) | 33 模块的职责/测试/报告索引 |
+| [`docs/modules.md`](docs/modules.md) | 33 模块职责/测试/报告索引 |
 | [`docs/longrun/30-module-matrix.md`](docs/longrun/30-module-matrix.md) | 模块 × 四维矩阵（33 行） |
-| [`docs/reports/t3/task1-final-2026-11-30.md`](docs/reports/t3/task1-final-2026-11-30.md) | **终局报告**（D2 9 项 + 未达标如实） |
-| [`docs/reports/t3/task1-gap-audit-2026-11-30.md`](docs/reports/t3/task1-gap-audit-2026-11-30.md) | 未达标审计（必须修/可接受/待复核） |
-| [`docs/plans/douyin-requirements-2026-11-30.md`](docs/plans/douyin-requirements-2026-11-30.md) | 抖音需求基线（10 业务 + S1–S11 稳健性） |
-| [`docs/longrun/99-checkpoint-2026-11-30.md`](docs/longrun/99-checkpoint-2026-11-30.md) | 暂停检查点（恢复入口） |
+| [`docs/reports/t3/task1-final-2026-11-30.md`](docs/reports/t3/task1-final-2026-11-30.md) | **终局报告**（9 项 D2 + 未达标如实） |
+| [`docs/reports/t3/task1-gap-audit-2026-11-30.md`](docs/reports/t3/task1-gap-audit-2026-11-30.md) | 缺口审计（必须修/可接受/待复核） |
 | [`docs/reports/t3/dependencies-2026-11-30.md`](docs/reports/t3/dependencies-2026-11-30.md) | 依赖分级 + 近零依赖验证 |
+| [`docs/plans/douyin-requirements-2026-11-30.md`](docs/plans/douyin-requirements-2026-11-30.md) | 抖音需求基线（10 业务 + S1–S11） |
+| [`docs/longrun/99-checkpoint-2026-11-30.md`](docs/longrun/99-checkpoint-2026-11-30.md) | 检查点（恢复入口） |
+| [`ArchitectureDiagram/`](ArchitectureDiagram/) | 架构图（SVG/DOT/Mermaid） |
 
 ---
 
-## 开发约定
+## 贡献
 
-1. **性能标准**：比值 **≤1.1×**（不是「有 CV 就算过」）；5 轮中位 + CV<5% + `taskset` 绑核 + 同窗对照。
-2. **测试标准**：L1–L6 六层；L6 = 改坏 → 红 → 还原 → 绿。
+1. **性能变更必须带比值**：`taskset` 绑核、5 轮中位 + CV、同窗对照；**不许「感觉更快」**。
+2. **测试必须带 L6**：改坏 → 红 → 还原 → 绿（记录命令与输出）。
 3. **改公共头必须全量重编**（增量构建 ABI 混合会 `stack smashing`）。
-4. **UI 调试全部 headless**（不弹窗、不抢焦点、端口 30000+、绑 `127.0.0.1`）。
-5. **提交**：指名文件（禁 `git add -A`）；一个逻辑单元一个 commit。
-6. **依赖**：除 SQLite/LevelDB（对照）外近零依赖；新增第三方需在 PR 说明理由。
+4. **提交指名文件**（禁 `git add -A`），一个逻辑单元一个 commit。
+5. **UI 调试 headless**（不弹窗、端口 30000+、绑 loopback）。
+6. **依赖**：除 SQLite/LevelDB（对照）外近零依赖；新增第三方需说明理由与可关闭方式。
+
+---
+
+## Roadmap
+
+- [ ] 500 MB 真流式上传（bento body stream）
+- [ ] 抖音：HLS 多档转码、定时发布、人审队列
+- [ ] ⑥ cachegrind / L1 perf（需裸机 `perf_event` 权限）
+- [ ] Windows 实机验证（tunnel/platform/net 分支）
+- [ ] 推荐/私信（抖音业务扩展）
+
+---
+
+## License
+
+**MIT** —— 见 [LICENSE](LICENSE)。Copyright (c) 2026 Go2Cpp contributors。
+
+## 致谢
+
+设计参考：Go runtime（`proc.go`/`chan.go`/`netpoll`）、folly（F14/FCA）、absl、nginx、
+libuv、SQLite、spdlog、RocksDB/LevelDB（对照与思路）。所有对照数字均为本仓库实测。
