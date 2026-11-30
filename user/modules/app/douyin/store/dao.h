@@ -44,6 +44,14 @@ struct NotificationPage {
     std::int64_t unread = 0;
 };
 
+/// @brief 观看历史项：视频 + 播放进度（断点续播/历史页进度条）。
+struct WatchHistoryItem {
+    Video video;
+    std::int64_t progress_ms = 0;
+    std::int64_t duration_ms = 0;
+    std::int64_t updated_at = 0;
+};
+
 
 /// @brief 私信（direct_messages）。
 struct DirectMessage {
@@ -179,7 +187,9 @@ public:
         std::string visibility = "public";
     };
     VideoVisibility GetVideoVisibility(std::int64_t video_id);
-    std::vector<Comment> ListComments(std::int64_t video_id, int limit);
+    /// @param viewer_id 非 0 时回填每条评论的 liked（评论点赞，2026-11-30）。
+    std::vector<Comment> ListComments(std::int64_t video_id, int limit,
+                                      std::int64_t viewer_id = 0);
 
     /// @brief 幂等点赞：已存在返回 true 且不重复计数。
     bool AddLike(std::int64_t user_id, std::int64_t video_id);
@@ -462,6 +472,28 @@ public:
     TeenModeSettings GetTeenMode(std::int64_t user_id);
     bool SaveTeenMode(std::int64_t user_id, bool enabled, int daily_limit_minutes,
                       std::string* error);
+
+    // ---- 10. 观看历史 / 稍后再看 / 评论点赞（2026-11-30 功能扩展） ----
+    // watch_history / watch_later / comment_likes 三张表由 EnsureEngageSchema()
+    // 懒建，不改 store/schema.sql（与并行 agent 解耦）。
+    bool EnsureEngageSchema();
+    bool UpsertWatchProgress(std::int64_t user_id, std::int64_t video_id,
+                             std::int64_t progress_ms, std::int64_t duration_ms);
+    std::vector<WatchHistoryItem> ListWatchHistory(std::int64_t user_id, int limit);
+    std::optional<WatchHistoryItem> GetWatchProgress(std::int64_t user_id,
+                                                     std::int64_t video_id);
+    int ClearWatchHistory(std::int64_t user_id);
+    bool DeleteWatchHistory(std::int64_t user_id, std::int64_t video_id);
+    bool AddWatchLater(std::int64_t user_id, std::int64_t video_id, bool* created,
+                       std::string* error);
+    bool RemoveWatchLater(std::int64_t user_id, std::int64_t video_id, bool* removed,
+                          std::string* error);
+    bool IsWatchLater(std::int64_t user_id, std::int64_t video_id);
+    std::vector<Video> ListWatchLater(std::int64_t user_id, int limit);
+    bool AddCommentLike(std::int64_t user_id, std::int64_t comment_id, bool* created,
+                        std::int64_t* like_count, std::string* error);
+    bool RemoveCommentLike(std::int64_t user_id, std::int64_t comment_id, bool* removed,
+                           std::int64_t* like_count, std::string* error);
 
     const std::string& LastError() const { return m_last_error; }
 

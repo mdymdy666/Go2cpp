@@ -707,6 +707,27 @@ const char* kSocialSchema[] = {
     " created_at INTEGER NOT NULL, handled_at INTEGER NOT NULL DEFAULT 0,"
     " due_at INTEGER NOT NULL)",
     "CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status, created_at)",
+    // ---- 10. 功能扩展（2026-11-30）：观看历史 / 稍后再看 / 评论点赞 ----
+    "CREATE TABLE IF NOT EXISTS watch_history("
+    " user_id INTEGER NOT NULL REFERENCES users(id),"
+    " video_id INTEGER NOT NULL REFERENCES videos(id),"
+    " progress_ms INTEGER NOT NULL DEFAULT 0,"
+    " duration_ms INTEGER NOT NULL DEFAULT 0,"
+    " updated_at INTEGER NOT NULL, PRIMARY KEY(user_id, video_id))",
+    "CREATE INDEX IF NOT EXISTS idx_watch_history_user"
+    " ON watch_history(user_id, updated_at DESC)",
+    "CREATE TABLE IF NOT EXISTS watch_later("
+    " user_id INTEGER NOT NULL REFERENCES users(id),"
+    " video_id INTEGER NOT NULL REFERENCES videos(id),"
+    " created_at INTEGER NOT NULL, PRIMARY KEY(user_id, video_id))",
+    "CREATE INDEX IF NOT EXISTS idx_watch_later_user"
+    " ON watch_later(user_id, created_at DESC)",
+    "CREATE TABLE IF NOT EXISTS comment_likes("
+    " user_id INTEGER NOT NULL REFERENCES users(id),"
+    " comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,"
+    " created_at INTEGER NOT NULL, PRIMARY KEY(user_id, comment_id))",
+    "CREATE INDEX IF NOT EXISTS idx_comment_likes_comment"
+    " ON comment_likes(comment_id)",
 };
 
 DirectMessage ReadDirectMessage(const storage::Rows& row) {
@@ -1841,6 +1862,363 @@ bool Dao::SaveTeenMode(std::int64_t user_id, bool enabled, int daily_limit_minut
             *error = m_last_error;
         }
         return false;
+    }
+    return true;
+}
+
+
+// ============================================================================
+// 10. 功能扩展（2026-11-30）：观看历史 / 稍后再看 / 评论点赞
+// 表由 EnsureEngageSchema() 懒建；写路径显式事务；SQL 全部参数化。
+// ============================================================================
+
+namespace {
+
+std::mutex g_engage_schema_mutex;
+bool g_engage_schema_ready = false;
+
+}  // namespace
+
+bool Dao::EnsureEngageSchema() {
+    std::lock_guard<std::mutex> lock(g_engage_schema_mutex);
+    if (g_engage_schema_ready) {
+        return true;
+    }
+    // 复用 kSocialSchema 中本段的追加项：按前缀筛选，避免重复维护两份 SQL。
+    for (const char* sql : kSocialSchema) {
+        const std::string_view text(sql);
+        if (text.find("watch_history") == std::string_view::npos &&
+            text.find("watch_later") == std::string_view::npos &&
+            text.find("comment_likes") == std::string_view::npos) {
+            continue;
+        }
+        auto result = m_db.raw()->Exec(sql);
+        if (!result) {
+            m_last_error = result.Err().ToString();
+            return false;
+        }
+    }
+    g_engage_schema_ready = true;
+    return true;
+}
+
+bool Dao::UpsertWatchProgress(std::int64_t user_id, std::int64_t video_id,
+                              std::int64_t progress_ms, std::int64_t duration_ms) {
+    if (!EnsureEngageSchema()) {
+        return false;
+    }
+    auto result = m_db.raw()->Exec(
+        "INSERT INTO watch_history(user_id, video_id, progress_ms, duration_ms, "
+        "updated_at) VALUES(?, ?, ?, ?, strftime('%s','now')) "
+        "ON CONFLICT(user_id, video_id) DO UPDATE SET "
+        "progress_ms = excluded.progress_ms, duration_ms = excluded.duration_ms, "
+        "updated_at = excluded.updated_at",
+        user_id, video_id, progress_ms, duration_ms);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    return true;
+}
+
+std::vector<WatchHistoryItem> Dao::ListWatchHistory(std::int64_t user_id, int limit) {
+    std::vector<WatchHistoryItem> items;
+    if (!EnsureEngageSchema()) {
+        return items;
+    }
+    const std::string sql = std::string("SELECT ") + kVideoColumns +
+                            ", h.progress_ms, h.duration_ms, h.updated_at"
+                            " FROM watch_history h JOIN videos v ON v.id = h.video_id"
+                            " JOIN users u ON u.id = v.author_id"
+                            " WHERE h.user_id = ? AND v.status = 'published'"
+                            " AND v.taken_down = 0"
+                            " ORDER BY h.updated_at DESC LIMIT ?";
+    auto result = m_db.raw()->Query(sql, user_id, static_cast<std::int64_t>(limit));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return items;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        WatchHistoryItem item;
+        item.video = ReadVideo(rows);
+        item.video.tags = LoadTags(item.video.id);
+        item.progress_ms = rows.Int64(19);
+        item.duration_ms = rows.Int64(20);
+        item.updated_at = rows.Int64(21);
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+std::optional<WatchHistoryItem> Dao::GetWatchProgress(std::int64_t user_id,
+                                                      std::int64_t video_id) {
+    if (!EnsureEngageSchema()) {
+        return std::nullopt;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT progress_ms, duration_ms, updated_at FROM watch_history"
+        " WHERE user_id = ? AND video_id = ?",
+        user_id, video_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return std::nullopt;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return std::nullopt;
+    }
+    WatchHistoryItem item;
+    item.video.id = video_id;
+    item.progress_ms = rows.Int64(0);
+    item.duration_ms = rows.Int64(1);
+    item.updated_at = rows.Int64(2);
+    return item;
+}
+
+int Dao::ClearWatchHistory(std::int64_t user_id) {
+    if (!EnsureEngageSchema()) {
+        return -1;
+    }
+    auto result = m_db.raw()->Exec("DELETE FROM watch_history WHERE user_id = ?", user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return -1;
+    }
+    return static_cast<int>(result.Value().changes);
+}
+
+bool Dao::DeleteWatchHistory(std::int64_t user_id, std::int64_t video_id) {
+    if (!EnsureEngageSchema()) {
+        return false;
+    }
+    auto result = m_db.raw()->Exec(
+        "DELETE FROM watch_history WHERE user_id = ? AND video_id = ?", user_id, video_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    return result.Value().changes > 0;
+}
+
+bool Dao::AddWatchLater(std::int64_t user_id, std::int64_t video_id, bool* created,
+                        std::string* error) {
+    auto fail = [this, error](const std::string& message) {
+        m_last_error = message;
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    if (!EnsureEngageSchema()) {
+        return fail(m_last_error);
+    }
+    auto video = m_db.raw()->Query(
+        "SELECT 1 FROM videos WHERE id = ? AND status = 'published' AND taken_down = 0",
+        video_id);
+    if (!video) {
+        return fail(video.Err().ToString());
+    }
+    {
+        auto rows = std::move(video).Value();
+        if (!rows.Next()) {
+            return fail("video_not_found");
+        }
+    }
+    auto inserted = m_db.raw()->Exec(
+        "INSERT OR IGNORE INTO watch_later(user_id, video_id, created_at)"
+        " VALUES(?, ?, strftime('%s','now'))",
+        user_id, video_id);
+    if (!inserted) {
+        return fail(inserted.Err().ToString());
+    }
+    if (created != nullptr) {
+        *created = inserted.Value().changes > 0;
+    }
+    return true;
+}
+
+bool Dao::RemoveWatchLater(std::int64_t user_id, std::int64_t video_id, bool* removed,
+                           std::string* error) {
+    if (!EnsureEngageSchema()) {
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    auto result = m_db.raw()->Exec(
+        "DELETE FROM watch_later WHERE user_id = ? AND video_id = ?", user_id, video_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    if (removed != nullptr) {
+        *removed = result.Value().changes > 0;
+    }
+    return true;
+}
+
+bool Dao::IsWatchLater(std::int64_t user_id, std::int64_t video_id) {
+    if (!EnsureEngageSchema()) {
+        return false;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT 1 FROM watch_later WHERE user_id = ? AND video_id = ?", user_id, video_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    return rows.Next();
+}
+
+std::vector<Video> Dao::ListWatchLater(std::int64_t user_id, int limit) {
+    std::vector<Video> videos;
+    if (!EnsureEngageSchema()) {
+        return videos;
+    }
+    const std::string sql = std::string("SELECT ") + kVideoColumns +
+                            " FROM watch_later w JOIN videos v ON v.id = w.video_id"
+                            " JOIN users u ON u.id = v.author_id"
+                            " WHERE w.user_id = ? AND v.status = 'published'"
+                            " AND v.taken_down = 0"
+                            " ORDER BY w.created_at DESC LIMIT ?";
+    auto result = m_db.raw()->Query(sql, user_id, static_cast<std::int64_t>(limit));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return videos;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        Video video = ReadVideo(rows);
+        video.tags = LoadTags(video.id);
+        videos.push_back(std::move(video));
+    }
+    return videos;
+}
+
+namespace {
+
+/// @brief 读评论当前点赞数；评论不存在返回 nullopt。
+std::optional<std::int64_t> ReadCommentLikes(storage::DB* db, std::int64_t comment_id) {
+    auto result = db->Query("SELECT like_count FROM comments WHERE id = ?", comment_id);
+    if (!result) {
+        return std::nullopt;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return std::nullopt;
+    }
+    return rows.Int64(0);
+}
+
+}  // namespace
+
+bool Dao::AddCommentLike(std::int64_t user_id, std::int64_t comment_id, bool* created,
+                         std::int64_t* like_count, std::string* error) {
+    auto fail = [this, error](const std::string& message) {
+        m_last_error = message;
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    if (!EnsureEngageSchema()) {
+        return fail(m_last_error);
+    }
+    if (!ReadCommentLikes(m_db.raw(), comment_id)) {
+        return fail("comment_not_found");
+    }
+    storage::Transaction transaction(*m_db.raw());
+    if (auto begin = transaction.Begin()) {
+        return fail(begin.ToString());
+    }
+    auto inserted = m_db.raw()->Exec(
+        "INSERT OR IGNORE INTO comment_likes(user_id, comment_id, created_at)"
+        " VALUES(?, ?, strftime('%s','now'))",
+        user_id, comment_id);
+    if (!inserted) {
+        transaction.Rollback();
+        return fail(inserted.Err().ToString());
+    }
+    const bool did = inserted.Value().changes > 0;
+    if (did) {
+        auto counter = m_db.raw()->Exec(
+            "UPDATE comments SET like_count = like_count + 1 WHERE id = ?", comment_id);
+        if (!counter) {
+            transaction.Rollback();
+            return fail(counter.Err().ToString());
+        }
+    }
+    auto latest = ReadCommentLikes(m_db.raw(), comment_id);
+    if (!latest) {
+        transaction.Rollback();
+        return fail("comment_not_found");
+    }
+    if (auto commit = transaction.Commit()) {
+        return fail(commit.ToString());
+    }
+    if (created != nullptr) {
+        *created = did;
+    }
+    if (like_count != nullptr) {
+        *like_count = *latest;
+    }
+    return true;
+}
+
+bool Dao::RemoveCommentLike(std::int64_t user_id, std::int64_t comment_id, bool* removed,
+                            std::int64_t* like_count, std::string* error) {
+    auto fail = [this, error](const std::string& message) {
+        m_last_error = message;
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    if (!EnsureEngageSchema()) {
+        return fail(m_last_error);
+    }
+    if (!ReadCommentLikes(m_db.raw(), comment_id)) {
+        return fail("comment_not_found");
+    }
+    storage::Transaction transaction(*m_db.raw());
+    if (auto begin = transaction.Begin()) {
+        return fail(begin.ToString());
+    }
+    auto deleted = m_db.raw()->Exec(
+        "DELETE FROM comment_likes WHERE user_id = ? AND comment_id = ?", user_id,
+        comment_id);
+    if (!deleted) {
+        transaction.Rollback();
+        return fail(deleted.Err().ToString());
+    }
+    const bool did = deleted.Value().changes > 0;
+    if (did) {
+        auto counter = m_db.raw()->Exec(
+            "UPDATE comments SET like_count = MAX(0, like_count - 1) WHERE id = ?",
+            comment_id);
+        if (!counter) {
+            transaction.Rollback();
+            return fail(counter.Err().ToString());
+        }
+    }
+    auto latest = ReadCommentLikes(m_db.raw(), comment_id);
+    if (!latest) {
+        transaction.Rollback();
+        return fail("comment_not_found");
+    }
+    if (auto commit = transaction.Commit()) {
+        return fail(commit.ToString());
+    }
+    if (removed != nullptr) {
+        *removed = did;
+    }
+    if (like_count != nullptr) {
+        *like_count = *latest;
     }
     return true;
 }

@@ -349,6 +349,21 @@ std::string VideoListJson(const std::vector<Video>& items) {
     return body;
 }
 
+/// @brief 观看历史项 JSON：视频字段 + 播放进度（2026-11-30 功能扩展）。
+std::string WatchHistoryJson(const WatchHistoryItem& item) {
+    std::string json = VideoJson(item.video, false);
+    if (!json.empty() && json.back() == '}') {
+        json.pop_back();
+    }
+    json += ",\"progress_ms\":" + std::to_string(item.progress_ms) +
+            ",\"duration_ms\":" + std::to_string(item.duration_ms) +
+            ",\"updated_at\":" + std::to_string(item.updated_at) + "}";
+    return json;
+}
+
+/// @brief 话题页视频项 JSON（与 VideoJson 一致，保留 liked/favorited 语义）。
+std::string TopicVideoJson(const Video& video) { return VideoJson(video, false); }
+
 /* ---------------- Feed / 搜索（需求 3.x / 5.x） ---------------- */
 
 /// @brief ASCII 大小写无关子串匹配；UTF-8 中文按字节原样比较。
@@ -1498,7 +1513,8 @@ void Api::Register(Router& router) {
                        teen_enabled = dao().GetTeenMode(auth->user_id).enabled;
                    }
                    std::vector<Comment> visible;
-                   for (const Comment& comment : dao().ListComments(video_id, limit)) {
+                   for (const Comment& comment : dao().ListComments(
+                            video_id, limit, auth ? auth->user_id : 0)) {
                        if (dao().IsCommentHidden(comment.id)) {
                            continue;
                        }
@@ -3731,6 +3747,248 @@ void Api::Register(Router& router) {
                                "{\"ok\":true,\"teen_mode\":" +
                                    TeenModeJson(dao().GetTeenMode(auth->user_id)) +
                                    "}");
+               });
+
+
+    // ============ 10. 功能扩展（2026-11-30）：历史/稍后再看/评论点赞/话题 ============
+
+    router.Add(http::Method::Get, "/api/history",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const int limit = std::max(
+                       1, static_cast<int>(std::min<std::int64_t>(
+                              QueryInt(request, "limit", 50), 100)));
+                   const auto items = dao().ListWatchHistory(auth->user_id, limit);
+                   std::string body = "{\"count\":" + std::to_string(items.size()) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < items.size(); ++i) {
+                       if (i != 0) {
+                           body += ',';
+                       }
+                       body += WatchHistoryJson(items[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, body);
+               });
+
+    router.Add(http::Method::Post, "/api/history",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t video_id = JsonInt(request.body, "video_id", 0);
+                   std::int64_t progress = JsonInt(request.body, "progress_ms", 0);
+                   const std::int64_t duration = JsonInt(request.body, "duration_ms", 0);
+                   if (video_id <= 0) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_video");
+                   }
+                   if (!dao().GetVideo(video_id)) {
+                       return ErrorJson(http::Status::NotFound, "video_not_found");
+                   }
+                   if (progress < 0) {
+                       progress = 0;
+                   }
+                   if (duration > 0 && progress > duration) {
+                       progress = duration;
+                   }
+                   if (!dao().UpsertWatchProgress(auth->user_id, video_id, progress,
+                                                  duration)) {
+                       return ErrorJson(http::Status::InternalError, "save_failed");
+                   }
+                   return Json(http::Status::Ok, "{\"ok\":true}");
+               });
+
+    router.Add(http::Method::Delete, "/api/history",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const int removed = dao().ClearWatchHistory(auth->user_id);
+                   if (removed < 0) {
+                       return ErrorJson(http::Status::InternalError, "clear_failed");
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"removed\":" + std::to_string(removed) +
+                                   "}");
+               });
+
+    router.Add(http::Method::Delete, "/api/history/:video_id",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t video_id = ParamInt(params, "video_id");
+                   const bool removed = dao().DeleteWatchHistory(auth->user_id, video_id);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"removed\":" +
+                                   std::string(removed ? "true" : "false") + "}");
+               });
+
+    router.Add(http::Method::Get, "/api/videos/:id/watch-state",
+               [this](const http::Request& request, const PathParams& params) {
+                   const std::int64_t video_id = ParamInt(params, "id");
+                   bool watch_later = false;
+                   std::int64_t progress_ms = 0;
+                   std::int64_t duration_ms = 0;
+                   if (const auto auth =
+                           m_auth.Authenticate(Header(request, "authorization"))) {
+                       watch_later = dao().IsWatchLater(auth->user_id, video_id);
+                       if (const auto item =
+                               dao().GetWatchProgress(auth->user_id, video_id)) {
+                           progress_ms = item->progress_ms;
+                           duration_ms = item->duration_ms;
+                       }
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"watch_later\":" +
+                                   std::string(watch_later ? "true" : "false") +
+                                   ",\"progress_ms\":" + std::to_string(progress_ms) +
+                                   ",\"duration_ms\":" + std::to_string(duration_ms) +
+                                   "}");
+               });
+
+    router.Add(http::Method::Post, "/api/videos/:id/watch-later",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t video_id = ParamInt(params, "id");
+                   bool created = false;
+                   std::string error;
+                   if (!dao().AddWatchLater(auth->user_id, video_id, &created, &error)) {
+                       if (error == "video_not_found") {
+                           return ErrorJson(http::Status::NotFound, "video_not_found");
+                       }
+                       return ErrorJson(http::Status::InternalError, "save_failed", error);
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"watch_later\":true,\"created\":" +
+                                   std::string(created ? "true" : "false") + "}");
+               });
+
+    router.Add(http::Method::Delete, "/api/videos/:id/watch-later",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t video_id = ParamInt(params, "id");
+                   bool removed = false;
+                   std::string error;
+                   if (!dao().RemoveWatchLater(auth->user_id, video_id, &removed,
+                                               &error)) {
+                       return ErrorJson(http::Status::InternalError, "save_failed", error);
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"watch_later\":false,\"removed\":" +
+                                   std::string(removed ? "true" : "false") + "}");
+               });
+
+    router.Add(http::Method::Get, "/api/watch-later",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const int limit = std::max(
+                       1, static_cast<int>(std::min<std::int64_t>(
+                              QueryInt(request, "limit", 50), 100)));
+                   return Json(http::Status::Ok,
+                               VideoListJson(dao().ListWatchLater(auth->user_id, limit)));
+               });
+
+    router.Add(http::Method::Post, "/api/comments/:id/like",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t comment_id = ParamInt(params, "id");
+                   bool created = false;
+                   std::int64_t like_count = 0;
+                   std::string error;
+                   if (!dao().AddCommentLike(auth->user_id, comment_id, &created,
+                                             &like_count, &error)) {
+                       if (error == "comment_not_found") {
+                           return ErrorJson(http::Status::NotFound, "comment_not_found");
+                       }
+                       return ErrorJson(http::Status::InternalError, "save_failed", error);
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"liked\":true,\"like_count\":" +
+                                   std::to_string(like_count) + "}");
+               });
+
+    router.Add(http::Method::Delete, "/api/comments/:id/like",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t comment_id = ParamInt(params, "id");
+                   bool removed = false;
+                   std::int64_t like_count = 0;
+                   std::string error;
+                   if (!dao().RemoveCommentLike(auth->user_id, comment_id, &removed,
+                                                &like_count, &error)) {
+                       if (error == "comment_not_found") {
+                           return ErrorJson(http::Status::NotFound, "comment_not_found");
+                       }
+                       return ErrorJson(http::Status::InternalError, "save_failed", error);
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"liked\":false,\"like_count\":" +
+                                   std::to_string(like_count) + "}");
+               });
+
+    // 话题页：按标签名聚合已发布作品 + 视频数/播放量（需求 5.2）。
+    router.Add(http::Method::Get, "/api/topics/:name",
+               [this](const http::Request& request, const PathParams& params) {
+                   const std::string name = http::UrlDecode(params.at("name"));
+                   if (name.empty()) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_topic");
+                   }
+                   std::int64_t viewer_id = 0;
+                   if (const auto auth =
+                           m_auth.Authenticate(Header(request, "authorization"))) {
+                       viewer_id = auth->user_id;
+                   }
+                   std::vector<Video> hits;
+                   std::int64_t plays = 0;
+                   for (const Video& video : dao().ListFeed(5000, 0, viewer_id)) {
+                       bool matched = false;
+                       for (const std::string& tag : video.tags) {
+                           if (tag == name) {
+                               matched = true;
+                               break;
+                           }
+                       }
+                       if (matched) {
+                           plays += video.play_count;
+                           hits.push_back(video);
+                       }
+                   }
+                   const std::size_t shown = std::min<std::size_t>(hits.size(), 30);
+                   std::string body = "{\"name\":\"" + JsonEscape(name) +
+                                      "\",\"video_count\":" +
+                                      std::to_string(hits.size()) +
+                                      ",\"play_count\":" + std::to_string(plays) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < shown; ++i) {
+                       if (i != 0) {
+                           body += ',';
+                       }
+                       body += TopicVideoJson(hits[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, body);
                });
 
     router.Add(http::Method::Get, "/api/routes", [&router](const http::Request&, const PathParams&) {

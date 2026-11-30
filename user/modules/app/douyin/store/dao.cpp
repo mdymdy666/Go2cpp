@@ -272,18 +272,32 @@ Dao::VideoVisibility Dao::GetVideoVisibility(std::int64_t video_id) {
     return info;
 }
 
-std::vector<Comment> Dao::ListComments(std::int64_t video_id, int limit) {
+std::vector<Comment> Dao::ListComments(std::int64_t video_id, int limit,
+                                       std::int64_t viewer_id) {
     std::vector<Comment> comments;
-    auto result = m_db.raw()->Query(
+    // 评论点赞表懒建；建表失败时降级为「不带 liked」的旧查询，评论列表仍可用。
+    if (!EnsureEngageSchema()) {
+        viewer_id = 0;
+    }
+    std::string sql =
         "SELECT c.id, c.video_id, c.user_id, u.nickname, COALESCE(c.parent_id, 0), "
         "c.content, c.like_count, c.created_at, COALESCE(pu.nickname, ''), "
         "COALESCE(CASE WHEN length(p.content) > 20 THEN "
-        "substr(p.content, 1, 20) || '…' ELSE p.content END, '') "
+        "substr(p.content, 1, 20) || '…' ELSE p.content END, ''), ";
+    sql += viewer_id > 0
+               ? "EXISTS(SELECT 1 FROM comment_likes cl WHERE cl.comment_id = c.id "
+                 "AND cl.user_id = ?) "
+               : "0 ";
+    sql +=
         "FROM comments c JOIN users u ON u.id = c.user_id "
         "LEFT JOIN comments p ON p.id = c.parent_id "
         "LEFT JOIN users pu ON pu.id = p.user_id WHERE c.video_id = ? "
-        "ORDER BY c.created_at ASC, c.id ASC LIMIT ?",
-        video_id, static_cast<std::int64_t>(limit));
+        "ORDER BY c.created_at ASC, c.id ASC LIMIT ?";
+    auto result = viewer_id > 0
+                      ? m_db.raw()->Query(sql, viewer_id, video_id,
+                                          static_cast<std::int64_t>(limit))
+                      : m_db.raw()->Query(sql, video_id,
+                                          static_cast<std::int64_t>(limit));
     if (!result) {
         m_last_error = result.Err().ToString();
         return comments;
@@ -301,6 +315,7 @@ std::vector<Comment> Dao::ListComments(std::int64_t video_id, int limit) {
         comment.created_at = rows.Int64(7);
         comment.parent_user = rows.Text(8);
         comment.parent_content_preview = rows.Text(9);
+        comment.liked = rows.Int64(10) != 0;
         comments.push_back(std::move(comment));
     }
     return comments;

@@ -60,6 +60,7 @@ struct Comment {
     std::string parent_content_preview;  ///< 父评论前 20 字（可为空）
     std::string content;
     std::int64_t like_count = 0;
+    bool liked = false;  ///< 当前查看者是否点过赞（评论点赞，2026-11-30）
     std::int64_t created_at = 0;
 };
 
@@ -152,6 +153,7 @@ inline std::string ToJson(const Comment& comment) {
            JsonEscape(comment.parent_content_preview) +
            "\",\"content\":\"" + JsonEscape(comment.content) +
            "\",\"like_count\":" + std::to_string(comment.like_count) +
+           ",\"liked\":" + (comment.liked ? "true" : "false") +
            ",\"created_at\":" + std::to_string(comment.created_at) + "}";
 }
 
