@@ -16,6 +16,61 @@ const AUTH = {
   user: null,
 };
 
+/* ---------------- 功能扩展（2026-11-30）：主题 / 倍速 / 进度 ---------------- */
+
+const SPEED_OPTIONS = [0.5, 1, 1.25, 1.5, 2];
+
+function currentTheme() {
+  return localStorage.getItem('douyin_theme') === 'light' ? 'light' : 'dark';
+}
+
+function applyTheme(theme) {
+  const next = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem('douyin_theme', next);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', next === 'light' ? '#f6f7fb' : '#0b0b10');
+}
+
+applyTheme(currentTheme());
+
+function savedSpeed() {
+  const value = Number(localStorage.getItem('douyin_speed') || '1');
+  return SPEED_OPTIONS.includes(value) ? value : 1;
+}
+
+function saveSpeed(value) {
+  const speed = SPEED_OPTIONS.includes(Number(value)) ? Number(value) : 1;
+  localStorage.setItem('douyin_speed', String(speed));
+  return speed;
+}
+
+function progressKey(id) {
+  return `douyin_progress_${id}`;
+}
+
+function loadLocalProgress(id) {
+  try {
+    const value = JSON.parse(localStorage.getItem(progressKey(id)) || 'null');
+    if (!value || !(Number(value.progress_ms) > 0)) return null;
+    return { progress_ms: Number(value.progress_ms), duration_ms: Number(value.duration_ms) || 0 };
+  } catch (error) {
+    return null;
+  }
+}
+
+function saveLocalProgress(id, progressMs, durationMs) {
+  try {
+    localStorage.setItem(progressKey(id), JSON.stringify({
+      progress_ms: Math.max(0, Math.round(progressMs)),
+      duration_ms: Math.max(0, Math.round(durationMs)),
+      at: Date.now(),
+    }));
+  } catch (error) {
+    /* 隐私模式/配额满时忽略，不影响播放 */
+  }
+}
+
 const state = {
   route: null,
   renderToken: 0,
@@ -362,7 +417,7 @@ function feedCard(video) {
   const cover = asset(video.cover);
   const authorAvatar = user ? avatar(user.nickname, asset(user.avatar)) : avatar(video.author, '');
   const tags = (video.tags || []).slice(0, 4)
-    .map((tag) => `<a class="tag" href="#/search?q=${encodeURIComponent(tag)}">#${esc(tag)}</a>`)
+    .map((tag) => `<a class="tag" href="#/topic/${encodeURIComponent(tag)}">#${esc(tag)}</a>`)
     .join('');
   return `<article class="video-card">
     <a class="cover" href="#/video/${video.id}" aria-label="播放 ${esc(video.title)}">
@@ -517,6 +572,10 @@ function commentHtml(comment, replies = [], orphan = false) {
       <div class="comment-body">
         <div class="comment-top"><b>${esc(comment.user)}</b><time>${timeAgo(comment.created_at)}</time></div>
         <p>${target}${esc(comment.content)}</p>
+        <button class="link-btn comment-like${comment.liked ? ' liked' : ''}" type="button"
+          data-action="like-comment" data-id="${comment.id}"
+          data-liked="${comment.liked ? 'true' : 'false'}"
+          aria-label="${comment.liked ? '取消点赞评论' : '点赞评论'}">♥ <span>${fmtCount(comment.like_count)}</span></button>
         <button class="link-btn" type="button" data-action="reply-comment"
           data-id="${comment.id}" data-user="${esc(comment.user)}">回复</button>
         <button class="link-btn" type="button" data-action="report" data-type="comment"
@@ -569,15 +628,18 @@ function commentListHtml(items) {
 async function videoPage(route) {
   const id = Number(route.id);
   if (!id) return errorView(new ApiError(400, '视频 id 非法'));
-  const [video, comments] = await Promise.all([
+  const [video, comments, , watchState] = await Promise.all([
     api(`/api/videos/${id}`),
     api(`/api/videos/${id}/comments?limit=50`),
     ensureUsers().catch(() => null),
+    api(`/api/videos/${id}/watch-state`).catch(() => ({})),
   ]);
+  const watched = watchState || {};
+  const watchLater = Boolean(watched.watch_later);
   const user = userOf(video);
   const authorAvatar = user ? avatar(user.nickname, asset(user.avatar)) : avatar(video.author, '');
   const tags = (video.tags || [])
-    .map((tag) => `<a class="tag" href="#/search?q=${encodeURIComponent(tag)}">#${esc(tag)}</a>`)
+    .map((tag) => `<a class="tag" href="#/topic/${encodeURIComponent(tag)}">#${esc(tag)}</a>`)
     .join('');
   const commentItems = comments.items || [];
   const commentHtmlAll = commentListHtml(commentItems);
@@ -589,10 +651,20 @@ async function videoPage(route) {
 
   return `<div class="detail">
     <div class="player-wrap" id="playerWrap">
-      <video class="player" id="player" controls playsinline preload="metadata" poster="${esc(asset(video.cover))}">
+      <video class="player" id="player" controls playsinline preload="metadata"
+        data-resume="${Number(watched.progress_ms) || 0}"
+        poster="${esc(asset(video.cover))}">
         <source src="${esc(asset(video.video))}" type="video/mp4">
       </video>
       <div class="player-fallback">视频加载失败<br><span class="hint">${esc(video.video)}</span></div>
+    </div>
+    <div class="player-tools" id="playerTools">
+      <div class="speed-group" role="group" aria-label="播放倍速">
+        <span class="speed-label">倍速</span>
+        ${SPEED_OPTIONS.map((value) => `<button class="speed-btn${value === savedSpeed() ? ' active' : ''}"
+          type="button" data-action="speed" data-speed="${value}">${value}x</button>`).join('')}
+      </div>
+      <span class="resume-hint" id="resumeHint" hidden></span>
     </div>
     <div class="detail-side">
       <div class="author-row">
@@ -633,6 +705,8 @@ async function videoPage(route) {
           ${favorited ? '★ 已收藏' : '☆ 收藏'}
         </button>
         <button class="action-btn" type="button" data-action="share" data-id="${video.id}">↗ 分享</button>
+        <button class="action-btn${watchLater ? ' liked' : ''}" type="button" data-action="watch-later"
+          data-id="${video.id}" data-saved="${watchLater ? 'true' : 'false'}">${watchLater ? '✓ 已加稍后再看' : '🕒 稍后再看'}</button>
         <button class="action-btn" type="button" data-action="report" data-type="video"
           data-id="${video.id}" data-label="${esc(video.title)}">⚑ 举报</button>
       </div>
@@ -736,16 +810,58 @@ async function toggleFavorite(button) {
   }
 }
 
+function copyText(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text);
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.style.cssText = 'position:fixed;opacity:0;left:-999px';
+  document.body.appendChild(area);
+  area.select();
+  try { document.execCommand('copy'); } catch (error) { /* 忽略 */ }
+  area.remove();
+  return Promise.resolve();
+}
+
 function shareVideo(id) {
   const url = `${location.origin}${location.pathname}#/video/${id}`;
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(url).then(
-      () => toast('链接已复制', 'ok'),
-      () => toast(url),
-    );
-  } else {
-    toast(url);
-  }
+  const title = document.title || '抖音视频';
+  closeModal();
+  const backdrop = document.createElement('div');
+  backdrop.id = 'reportModal';
+  backdrop.style.cssText = 'position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.65);display:flex;align-items:flex-end;justify-content:center;padding:18px';
+  backdrop.innerHTML = `<div class="share-sheet" role="dialog" aria-label="分享视频">
+    <h2>分享视频</h2>
+    <p class="share-url">${esc(url)}</p>
+    <div class="share-actions">
+      <button class="primary-btn" type="button" data-share="link">复制链接</button>
+      <button class="ghost-btn" type="button" data-share="text">复制文案</button>
+      ${navigator.share ? '<button class="ghost-btn" type="button" data-share="native">系统分享</button>' : ''}
+      <button class="ghost-btn" type="button" data-share="cancel">取消</button>
+    </div>
+    <p class="hint">分享链接可直接在浏览器打开；站内转发可在消息页粘贴。</p>
+  </div>`;
+  document.body.appendChild(backdrop);
+  backdrop.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-share]');
+    if (!button || button === backdrop) {
+      if (event.target === backdrop) closeModal();
+      return;
+    }
+    const mode = button.dataset.share;
+    if (mode === 'cancel') { closeModal(); return; }
+    if (mode === 'native') {
+      navigator.share({ title, text: `${title} ${url}`, url }).catch(() => {});
+      closeModal();
+      return;
+    }
+    const payload = mode === 'text' ? `${title} ${url}` : url;
+    copyText(payload).then(() => {
+      toast(mode === 'text' ? '文案已复制' : '链接已复制', 'ok');
+      closeModal();
+    }, () => toast(url));
+  });
 }
 
 /* 回复态与输入框联动：更新 placeholder / 取消按钮，并滚动聚焦到输入框。 */
@@ -926,7 +1042,8 @@ async function profilePage(route) {
     </div>
     <div class="profile-actions">
       ${isMe
-        ? `<a class="ghost-btn" href="#/settings">设置</a>
+        ? `<a class="ghost-btn" href="#/history">观看历史</a>
+           <a class="ghost-btn" href="#/settings">设置</a>
            <a class="ghost-btn" href="#/notify-settings">通知设置</a>
            <a class="ghost-btn" href="#/recycle">回收站</a>
            ${state.isAdmin ? '<a class="ghost-btn" href="#/admin/review">审核后台</a>' : ''}
@@ -974,7 +1091,23 @@ async function settingsPage() {
   }
   const visOptions = ['public', 'followers', 'private'].map((value) =>
     `<option value="${value}" ${privacy.default_visibility === value ? 'selected' : ''}>${VISIBILITY_LABEL[value]}</option>`).join('');
+  const theme = currentTheme();
   return `<div class="page-head"><h1>设置</h1><p class="page-sub">账号安全、隐私与运营入口</p></div>
+    <section style="${panelStyle()}">
+      <h2 style="font-size:15px;margin:0 0 10px">外观</h2>
+      <p style="color:var(--muted);font-size:12px;margin:0 0 8px">日间模式适合白天/户外；选择会记在本机。</p>
+      <div class="theme-switch">
+        <button class="theme-btn${theme === 'dark' ? ' active' : ''}" type="button" data-action="theme" data-theme="dark">🌙 夜间</button>
+        <button class="theme-btn${theme === 'light' ? ' active' : ''}" type="button" data-action="theme" data-theme="light">☀️ 日间</button>
+      </div>
+    </section>
+    <section style="${panelStyle()}">
+      <h2 style="font-size:15px;margin:0 0 10px">观看</h2>
+      <div class="form-actions">
+        <a class="ghost-btn" href="#/history" style="text-decoration:none">观看历史</a>
+        <a class="ghost-btn" href="#/history?tab=later" style="text-decoration:none">稍后再看</a>
+      </div>
+    </section>
     <section style="${panelStyle()}">
       <h2 style="font-size:15px;margin:0 0 10px">隐私</h2>
       <label style="display:flex;align-items:center;justify-content:space-between;padding:8px 0">
@@ -1282,6 +1415,174 @@ async function saveProfile(form) {
   }
 }
 
+/* ---------------- 功能扩展：播放器控制器 / 评论点赞 / 稍后再看 ---------------- */
+
+function setupVideoController(player, videoId) {
+  const hint = $('#resumeHint');
+  const local = loadLocalProgress(videoId);
+  const fromServer = Number(player.dataset.resume) || 0;
+  const target = Math.max(fromServer, local ? local.progress_ms : 0);
+  const speed = savedSpeed();
+  player.playbackRate = speed;
+
+  player.addEventListener('loadedmetadata', () => {
+    const durationMs = Math.round((player.duration || 0) * 1000);
+    if (target > 1500 && durationMs > 0 && target < durationMs * 0.95) {
+      player.currentTime = target / 1000;
+      if (hint) {
+        hint.hidden = false;
+        hint.textContent = `已从 ${fmtDuration(target)} 继续播放`;
+      }
+    }
+  });
+
+  let lastSync = 0;
+  const push = (force) => {
+    const progressMs = Math.round((player.currentTime || 0) * 1000);
+    const durationMs = Math.round((player.duration || 0) * 1000);
+    saveLocalProgress(videoId, progressMs, durationMs);
+    const now = Date.now();
+    if (!force && now - lastSync < 5000) return;
+    if (progressMs < 1000) return;
+    lastSync = now;
+    api('/api/history', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video_id: videoId, progress_ms: progressMs, duration_ms: durationMs }),
+    }).catch(() => { /* 历史同步失败不影响播放 */ });
+  };
+  player.addEventListener('timeupdate', () => push(false));
+  player.addEventListener('pause', () => push(true));
+  player.addEventListener('ended', () => push(true));
+}
+
+async function likeComment(button) {
+  if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
+  const id = Number(button.dataset.id) || 0;
+  if (!id) return;
+  const liked = button.dataset.liked === 'true';
+  button.disabled = true;
+  try {
+    const data = await api(`/api/comments/${id}/like`, { method: liked ? 'DELETE' : 'POST' });
+    const now = !liked;
+    button.dataset.liked = String(now);
+    button.classList.toggle('liked', now);
+    const counter = button.querySelector('span');
+    if (counter && typeof data.like_count === 'number') counter.textContent = fmtCount(data.like_count);
+    toast(now ? '已点赞评论' : '已取消点赞', 'ok');
+  } catch (error) {
+    toast('操作失败：' + error.message, 'err');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function toggleWatchLater(button) {
+  if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
+  const id = Number(button.dataset.id) || 0;
+  const saved = button.dataset.saved === 'true';
+  button.disabled = true;
+  try {
+    await api(`/api/videos/${id}/watch-later`, { method: saved ? 'DELETE' : 'POST' });
+    const now = !saved;
+    button.dataset.saved = String(now);
+    button.classList.toggle('liked', now);
+    button.textContent = now ? '✓ 已加稍后再看' : '🕒 稍后再看';
+    toast(now ? '已加入稍后再看' : '已移出稍后再看', 'ok');
+  } catch (error) {
+    toast('操作失败：' + error.message, 'err');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/* ---------------- 观看历史 / 稍后再看 ---------------- */
+
+function historyCard(item, tab) {
+  const duration = Number(item.duration_ms) || 0;
+  const progress = Number(item.progress_ms) || 0;
+  const percent = duration > 0 ? Math.min(100, Math.round(progress / duration * 100)) : 0;
+  return `<article class="history-item">
+    <a class="history-cover" href="#/video/${item.id}" aria-label="${esc(item.title)}">
+      <img src="${esc(asset(item.cover))}" alt="" loading="lazy" onerror="this.style.opacity=0">
+      <span class="duration">${fmtDuration(duration)}</span>
+      ${tab === 'recent' ? `<span class="progress"><i style="width:${percent}%"></i></span>` : ''}
+    </a>
+    <div class="history-body">
+      <h3><a href="#/video/${item.id}">${esc(item.title)}</a></h3>
+      <p class="meta">${esc(item.author)} · ${tab === 'recent' ? `看到 ${fmtDuration(progress)}` : '待看'}</p>
+      <div class="history-actions">
+        <a class="ghost-btn" href="#/video/${item.id}">${tab === 'recent' ? '继续观看' : '去观看'}</a>
+        <button class="link-btn" type="button" data-action="${tab === 'later' ? 'watch-later-remove' : 'history-remove'}"
+          data-id="${item.id}">移除</button>
+      </div>
+    </div>
+  </article>`;
+}
+
+async function historyPage(route) {
+  if (!AUTH.token) return loginPrompt('观看历史');
+  const tab = route.query.get('tab') === 'later' ? 'later' : 'recent';
+  const data = tab === 'later'
+    ? await api('/api/watch-later?limit=50')
+    : await api('/api/history?limit=50');
+  const items = data.items || [];
+  const head = pageHead('观看历史',
+    tab === 'later' ? '稍后再看 · 独立于收藏夹' : '最近看过 · 自动记录进度');
+  const tabs = `<div class="history-bar">
+    <div class="seg" role="tablist">
+      <button class="${tab === 'recent' ? 'active' : ''}" type="button" data-action="history-tab" data-tab="recent">观看历史</button>
+      <button class="${tab === 'later' ? 'active' : ''}" type="button" data-action="history-tab" data-tab="later">稍后再看</button>
+    </div>
+    ${tab === 'recent' && items.length
+      ? '<button class="ghost-btn" type="button" data-action="history-clear">清空历史</button>' : ''}
+  </div>`;
+  const body = items.length
+    ? `<div class="history-list">${items.map((item) => historyCard(item, tab)).join('')}</div>`
+    : emptyView(tab === 'later' ? '待' : '史',
+        tab === 'later' ? '还没有稍后再看的视频' : '还没有观看记录',
+        tab === 'later' ? '在视频详情页点「稍后再看」，通勤时存起来晚上看。' : '去首页刷几个视频，进度会自动记录。',
+        '<a class="primary-btn" href="#/feed">去首页</a>');
+  return `${head}${tabs}${body}`;
+}
+
+/* ---------------- 话题页 ---------------- */
+
+async function topicPage(route) {
+  const topic = String(route.topic || '').trim();
+  if (!topic) return errorView(new ApiError(400, '话题名不能为空'));
+  const data = await api(`/api/topics/${encodeURIComponent(topic)}`);
+  const items = data.items || [];
+  const head = pageHead(`#${topic}`,
+    `${fmtCount(data.video_count)} 个视频 · ${fmtCount(data.play_count)} 次播放`);
+  const body = items.length
+    ? `<div class="feed-list">${items.map(feedCard).join('')}</div>`
+    : emptyView('话', '这个话题还没有视频', '成为第一个发布者吧。', '');
+  return head + body;
+}
+
+async function removeHistoryItem(id, tab) {
+  try {
+    if (tab === 'later') await api(`/api/videos/${id}/watch-later`, { method: 'DELETE' });
+    else await api(`/api/history/${id}`, { method: 'DELETE' });
+    toast(tab === 'later' ? '已移出稍后再看' : '已从历史移除', 'ok');
+    await render();
+  } catch (error) {
+    toast('操作失败：' + error.message, 'err');
+  }
+}
+
+async function clearHistory() {
+  if (!window.confirm('清空全部观看历史？')) return;
+  try {
+    await api('/api/history', { method: 'DELETE' });
+    toast('观看历史已清空', 'ok');
+    await render();
+  } catch (error) {
+    toast('清空失败：' + error.message, 'err');
+  }
+}
+
 /* ---------------- 搜索 ---------------- */
 
 function resultCard(video) {
@@ -1309,8 +1610,8 @@ function userResultCard(user) {
 }
 
 function tagResultChips(items) {
-  const chips = items.map((tag) => `<button class="chip" type="button" data-action="search-tag" data-tag="${esc(tag.name)}">
-      #${esc(tag.name)}<b>${fmtCount(tag.video_count)}视频 · ${fmtCount(tag.play_count)}播放</b></button>`).join('');
+  const chips = items.map((tag) => `<a class="chip" href="#/topic/${encodeURIComponent(tag.name)}">
+      #${esc(tag.name)}<b>${fmtCount(tag.video_count)}视频 · ${fmtCount(tag.play_count)}播放</b></a>`).join('');
   return `<div class="tag-cloud" style="padding-top:8px">${chips}</div>`;
 }
 
@@ -2312,13 +2613,19 @@ function parseRoute() {
   if (name === 'admin') return { name: 'admin', query };
   if (name === 'relations' && segments[1]) return { name: 'relations', id: Number(segments[1]), query };
   if (name === 'recycle') return { name: 'recycle', query };
+  if (name === 'history') return { name: 'history', query };
+  if (name === 'topic' && segments[1]) {
+    let topic = segments[1];
+    try { topic = decodeURIComponent(topic); } catch (error) { /* 保留原串 */ }
+    return { name: 'topic', topic, query };
+  }
   if (name === 'notify-settings') return { name: 'notify-settings', query };
   if (['feed', 'search', 'publish', 'messages', 'login'].includes(name)) return { name, query };
   return { name: 'feed', query };
 }
 
 function setActiveTab(name) {
-  const map = { feed: 'feed', video: 'feed', search: 'search', publish: 'publish', messages: 'messages', profile: 'profile', recycle: 'profile', settings: 'profile', 'notify-settings': 'profile', 'admin-review': 'profile' };
+  const map = { feed: 'feed', video: 'feed', search: 'search', topic: 'feed', publish: 'publish', messages: 'messages', profile: 'profile', recycle: 'profile', history: 'profile', settings: 'profile', 'notify-settings': 'profile', 'admin-review': 'profile' };
   document.querySelectorAll('.tab').forEach((tab) => {
     tab.classList.toggle('active', tab.dataset.tab === map[name]);
   });
@@ -2360,6 +2667,8 @@ async function render() {
     else if (route.name === 'settings') html = await settingsPage();
     else if (route.name === 'notify-settings') html = await notifySettingsPage();
     else if (route.name === 'recycle') html = await recyclePage();
+    else if (route.name === 'history') html = await historyPage(route);
+    else if (route.name === 'topic') html = await topicPage(route);
     else if (route.name === 'admin-review') html = await adminReviewPage();
     else if (route.name === 'admin') html = await adminPage(route);
     else if (route.name === 'relations') html = await relationsPage(route);
@@ -2399,6 +2708,7 @@ function afterRender(route) {
       player.addEventListener('error', () => wrap.classList.add('failed'));
       const source = player.querySelector('source');
       if (source) source.addEventListener('error', () => wrap.classList.add('failed'));
+      setupVideoController(player, Number(route.id));
     }
     $('#commentForm')?.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -2516,6 +2826,38 @@ document.addEventListener('click', (event) => {
       break;
     case 'share':
       shareVideo(trigger.dataset.id);
+      break;
+    case 'speed': {
+      const speed = saveSpeed(trigger.dataset.speed);
+      const player = $('#player');
+      if (player) player.playbackRate = speed;
+      $$('.speed-btn').forEach((btn) => btn.classList.toggle(
+        'active', Number(btn.dataset.speed) === speed));
+      toast(`倍速 ${speed}x`, 'ok');
+      break;
+    }
+    case 'like-comment':
+      likeComment(trigger);
+      break;
+    case 'watch-later':
+      toggleWatchLater(trigger);
+      break;
+    case 'history-tab':
+      location.hash = trigger.dataset.tab === 'later' ? '#/history?tab=later' : '#/history';
+      break;
+    case 'history-remove':
+      removeHistoryItem(Number(trigger.dataset.id), 'recent');
+      break;
+    case 'watch-later-remove':
+      removeHistoryItem(Number(trigger.dataset.id), 'later');
+      break;
+    case 'history-clear':
+      clearHistory();
+      break;
+    case 'theme':
+      applyTheme(trigger.dataset.theme);
+      toast(currentTheme() === 'light' ? '已切换到日间模式' : '已切换到夜间模式', 'ok');
+      render();
       break;
     case 'focus-comment': {
       const input = $('#commentInput');
