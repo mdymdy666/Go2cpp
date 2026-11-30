@@ -98,6 +98,9 @@ namespace detail {
  * @return 是否真的移动过元素（`Fix`/`Remove` 依赖这个返回值决定要不要再 up）。
  * @details 与 Go `container/heap.down` 一致：先选较小的孩子，若孩子不小于自己就停。
  *          返回 `i > i0` 而不是额外的 bool，语义与 Go 完全相同。
+ * @note `2 * i + 1` 无回绕的前提是 `n <= SIZE_MAX / 2`。堆元素数受内存限制，
+ *       实际远小于该界（需 > 2^63 个元素才可能触发），此处不为理论不可达
+ *       分支增加运行期检查（D8）。
  */
 template <typename H>
 inline bool HeapDown(H& h, std::size_t i0, std::size_t n) {
@@ -410,6 +413,8 @@ class Heap {
      * @details 只在 `std::vector` 上操作，是 `std::*_heap` 没有公开的
      *          「按下标修堆」能力的必要补充；与接口式 `detail::HeapDown` 同构，
      *          但直接作用于 vector，不经过鸭子类型。
+     * @note 与 `detail::HeapDown` 相同：`2 * i + 1` 要求 `n <= SIZE_MAX / 2`；
+     *       实际堆大小受内存限制，远低于该界（D8）。
      */
     bool SiftDown(size_type i0, size_type n) {
         size_type i = i0;
