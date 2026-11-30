@@ -430,6 +430,7 @@ function feedCard(video) {
       <div class="card-meta">
         <a class="author" href="#/profile/${video.author_id}">${authorAvatar}<span>${esc(video.author)}</span></a>
         <span class="likes">♥ <b>${fmtCount(video.like_count)}</b></span>
+        ${AUTH.user && video.author_id !== Number(AUTH.user.id) ? `<button class="ghost-btn card-follow" type="button" data-action="follow" data-id="${video.author_id}" data-following="${video.author_following ? 'true' : 'false'}">${video.author_following ? '已关注' : '关注'}</button>` : ''}
       </div>
       <div class="tags">${tags}</div>
     </div>
