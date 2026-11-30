@@ -87,11 +87,11 @@ cd /UserData/CodexWorkSpace/Go2cpp
 | GET | `/api/users/:id/stats` | **UI 补充**：作品/获赞/粉丝/关注 |
 | GET | `/api/tags?limit` | 标签库（按视频数倒序） |
 | GET | `/api/videos?limit&before_id` | 视频列表（id 游标） |
-| GET | `/api/feed?tab=recommend\|following&limit&cursor&exclude` | 推荐（热度×时效衰减×新作者加权）/ 关注（需登录，时间倒序）；`exclude` 去重，`next_cursor` 游标 |
+| GET | `/api/feed?tab=recommend\|following&limit&cursor&exclude` | 推荐（按 A/B 变体：`control` 时间序 / `treatment` 热度×时效衰减×新作者加权）/ 关注（需登录，时间倒序）；`exclude` 去重，`next_cursor` 游标；登录态以 token 用户为 `viewer_id` 双向过滤拉黑作者，响应含 `ab_variant` |
 | GET | `/api/search?q&type=video\|user\|tag&sort=time\|hot\|duration&limit&offset` | 服务端搜索；空结果带 `suggestions`；`browse=1` 返回热门视频 |
 | GET | `/api/search/hot?limit&date` | 热搜榜（published 播放量/视频数聚合，默认前 10；`date=YYYY-MM-DD` 当日） |
 | GET | `/api/search/suggest?q&limit` | 联想（标签/用户/标题前缀，≤10 条，q≥2 字节） |
-| GET | `/api/videos/:id` | 视频详情（含标签） |
+| GET | `/api/videos/:id` | 视频详情（含标签）；`visibility=followers` 仅作者本人/已关注者可见，其余 404 |
 | GET | `/api/videos/:id/comments?limit` | 评论（含二级回复；每条含 `parent_id` / `parent_user` / `parent_content_preview`，前端按 `parent_id` 分组嵌套） |
 | POST | `/api/videos/:id/like?user_id=` | 幂等点赞，计数上限 500 |
 | POST | `/api/users/:id/follow?followee_id=` | 幂等关注 |
@@ -471,6 +471,22 @@ cmake --build .build-douyin-asan --target douyin -j 12
 | GET/PUT | `/api/users/me/teen-mode` | 青少年模式（`enabled` + `daily_limit_minutes` 0–180） |
 
 - **9.4 拉黑生效范围**：视频详情、评论列表、发评论、私信，以及 **feed/search 列表**。`Dao::ListFeed(limit, before_id, viewer_id)` 在 DAO 层用 `user_blocks` 双向过滤（我拉黑的作者 + 拉黑我的作者）；viewer_id=0（匿名）不过滤。登录态下 feed 的推荐/关注、搜索的视频/用户/标签/热搜/联想均传入当前用户。
+
+- **30 天到期物理删除**：`scripts/purge_deleted.py --days 30 [--dry-run]` 删除
+  `status='deleted' AND deleted_at < now-30d` 的视频，并按外键顺序清理
+  评论/点赞/收藏/标签映射/通知/转码/回收站/审核/举报；可挂 cron/systemd timer。
+- **管理员**：`DOUYIN_ADMIN_USERS`（逗号分隔，默认 `user01`），`security::IsAdminUsername()`
+  为唯一判定入口；`EnsureAccountSchema()` 启动时同步 `users.is_admin`。
+
+### 本轮收口（A/B/C 遗留，2026-11-30）
+
+| 需求 | 状态 | 落点 |
+|---|---|---|
+| 3.3 推荐 / 3.5 降级 | 本轮实现（A/B 按变体排序，降级响应带 `ab_variant`） | `server/handlers.cpp` Feed 路由 |
+| 9.4 拉黑 | 本轮实现（feed/search 双向过滤） | `Dao::ListFeed(viewer_id)` |
+| 7.5 可见性 | 本轮实现（followers 档详情拦截未关注者） | `Dao::GetVideoVisibility` + `GET /api/videos/:id` |
+| 10.4 运营 | 本轮实现（管理员白名单可配置） | `server/security.cpp` `IsAdminUsername` |
+
 - **9.5 青少年模式**：只存储 + 内容过滤占位（开启后评论列表过滤敏感词评论）；未做真实时长计时/内容分级。
 - **9.2 管理员**：环境变量 `DOUYIN_ADMIN_USERS`（逗号分隔），默认 `user01`；非管理员 403。
 - **9.3 举报**：同一举报人对同一目标仅保留一条 pending（重复举报返回已有回执）；24h 由 `due_at` 记录，未做后台超时告警。
@@ -522,7 +538,7 @@ cmake --build .build-douyin-asan --target douyin -j 12
 | GET | `/api/admin/stats` | DAU/播放/互动率/次日留存 + 近 7 天序列（SQL 聚合） | 管理员 |
 | GET | `/api/admin/audit` | 审计日志（who/when/what） | 管理员 |
 | POST | `/api/events` | 埋点 `{event,target,ts}` → `analytics_events` | 匿名/登录；event 白名单 |
-| GET | `/api/ab/variant` | `feed_rank_v1` 按 user_id FNV-1a 分桶 → `control`/`treatment` | 匿名/登录 |
+| GET | `/api/ab/variant` | `feed_rank_v1` 按 user_id FNV-1a 分桶 → `control`/`treatment`；`/api/feed` 用同一分桶决定排序 | 匿名/登录 |
 
 > 管理员白名单：`DOUYIN_ADMIN_USERS`（逗号分隔，默认 `user01`），由
 > `Dao::EnsureAccountSchema()` 启动时同步 `users.is_admin`；接口层 `AdminCheck` 与
@@ -540,7 +556,7 @@ cmake --build .build-douyin-asan --target douyin -j 12
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/feed?tab=recommend\|following&limit&cursor&exclude` | 推荐 / 关注双 Tab；`following` 需 `Authorization: Bearer`（匿名 401）；`cursor` 为排名绝对下标；`exclude=id1,id2` 跳过已看；响应含 `next_cursor` / `has_more` / `total` / `degraded` |
+| GET | `/api/feed?tab=recommend\|following&limit&cursor&exclude` | 推荐 / 关注双 Tab；`following` 需 `Authorization: Bearer`（匿名 401）；`cursor` 为排名绝对下标；`exclude=id1,id2` 跳过已看；响应含 `next_cursor` / `has_more` / `total` / `degraded` / `ab_variant`；登录态双向过滤拉黑作者（DAO `ListFeed(viewer_id)`） |
 
 - 推荐分数：`(like_count*2 + comment_count*3 + play_count/100) × exp(-hours/48) × (author_published<3 ? 1.5 : 1.0)`；
 - 新作 30 分钟内保底曝光 `5000 × decay`（冷启动 3.4，保证刚发布作品首屏可见）；
@@ -551,7 +567,7 @@ cmake --build .build-douyin-asan --target douyin -j 12
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/search?q&type=video\|user\|tag&sort=time\|hot\|duration&limit&offset` | 视频（标题/简介/标签/作者昵称）、用户（昵称/用户名）、标签（名称 + 播放量聚合）；无结果 `items:[]` + `suggestions:[...]`；`browse=1`（无可选 q）返回热门视频供「随便看看」 |
+| GET | `/api/search?q&type=video\|user\|tag&sort=time\|hot\|duration&limit&offset` | 视频（标题/简介/标签/作者昵称）、用户（昵称/用户名）、标签（名称 + 播放量聚合）；无结果 `items:[]` + `suggestions:[...]`；`browse=1`（无可选 q）返回热门视频供「随便看看」；登录态过滤双向拉黑作者/用户（热搜/联想同样过滤） |
 | GET | `/api/search/hot?limit&date` | 热搜榜：published 视频按标签聚合播放量/视频数，默认前 10；`date=YYYY-MM-DD` 取当日，非法日期 400 |
 | GET | `/api/search/suggest?q&limit` | 联想：标签/用户包含匹配 + 标题前缀，≤10 条，q≥2 字节 |
 
