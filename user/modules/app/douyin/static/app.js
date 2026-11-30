@@ -1,12 +1,17 @@
 'use strict';
 
 /* Go2Cpp 抖音演示前端：无框架、hash 路由、移动端优先。
-   数据全部来自 127.0.0.1:30080 的真实种子数据（30 用户 / 60 视频 / 101 通知）。
-   每个页面都有 loading（骨架屏）/ empty（空态）/ error（重试）三态。 */
+   本轮接入真实登录（Bearer token 存 localStorage）、上传发布、评论、收藏、
+   通知已读、资料编辑；读接口（feed/详情/搜索）保持匿名可访问。 */
 
 const $ = (selector, root = document) => root.querySelector(selector);
-const USER_ID = 1;
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 const PAGE_SIZE = 8;
+
+const AUTH = {
+  token: localStorage.getItem('douyin_token') || '',
+  user: null,
+};
 
 const state = {
   route: null,
@@ -19,6 +24,13 @@ const state = {
   notifications: [],
   publishFile: null,
   publishTags: [],
+  publishKey: '',
+  publishVideoId: 0,
+  authMode: 'login',
+  replyTo: 0,
+  replyUser: '',
+  profileTab: 'works',
+  editingProfile: false,
 };
 
 class ApiError extends Error {
@@ -28,6 +40,50 @@ class ApiError extends Error {
     this.status = status;
     this.payload = payload;
   }
+}
+
+/* ---------------- 登录态 ---------------- */
+
+function meId() {
+  return AUTH.user ? Number(AUTH.user.id) : 1;
+}
+
+function setAuth(token, user) {
+  AUTH.token = token || '';
+  AUTH.user = user || null;
+  if (token) localStorage.setItem('douyin_token', token);
+  else localStorage.removeItem('douyin_token');
+  updateAuthEntry();
+}
+
+function clearAuth() {
+  setAuth('', null);
+}
+
+function updateAuthEntry() {
+  const entry = $('#authEntry');
+  if (!entry) return;
+  if (AUTH.user) {
+    entry.textContent = '@' + (AUTH.user.nickname || AUTH.user.username);
+    entry.href = `#/profile/${AUTH.user.id}`;
+    entry.dataset.state = 'ok';
+  } else {
+    entry.textContent = '登录';
+    entry.href = '#/login';
+    entry.dataset.state = '';
+  }
+  const profileTab = document.querySelector('.tab[data-tab="profile"]');
+  if (profileTab) profileTab.href = `#/profile/${meId()}`;
+}
+
+async function restoreAuth() {
+  if (!AUTH.token) return;
+  try {
+    AUTH.user = await api('/api/auth/me', { allow401: true });
+  } catch {
+    clearAuth();
+  }
+  updateAuthEntry();
 }
 
 /* ---------------- 基础工具 ---------------- */
@@ -87,25 +143,31 @@ function toast(message, kind = 'info') {
 }
 
 async function api(path, options = {}) {
+  const { allow401 = false, ...init } = options;
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 9000);
+  const timer = window.setTimeout(() => controller.abort(), 20000);
+  const headers = { Accept: 'application/json', ...(init.headers || {}) };
+  if (AUTH.token) headers.Authorization = `Bearer ${AUTH.token}`;
   try {
     const response = await fetch(path, {
       cache: 'no-store',
-      headers: { Accept: 'application/json' },
-      ...options,
+      ...init,
+      headers,
       signal: controller.signal,
     });
     const text = await response.text();
     let payload = null;
     try { payload = text ? JSON.parse(text) : null; } catch { payload = null; }
     if (!response.ok) {
-      const detail = payload && (payload.error || payload.detail);
+      if (response.status === 401 && AUTH.token && !allow401) {
+        clearAuth();
+      }
+      const detail = payload && (payload.detail || payload.error);
       throw new ApiError(response.status, detail || `HTTP ${response.status}`, payload);
     }
     return payload;
   } catch (error) {
-    if (error.name === 'AbortError') throw new ApiError(0, '请求超时（9s）');
+    if (error.name === 'AbortError') throw new ApiError(0, '请求超时（20s）');
     if (error instanceof ApiError) throw error;
     throw new ApiError(0, error.message || '网络不可达');
   } finally {
@@ -189,6 +251,11 @@ function loadingView(route) {
 function emptyView(icon, title, text, cta = '') {
   return `<section class="state"><span class="state-icon">${icon}</span>
     <h2>${esc(title)}</h2><p>${text}</p>${cta}</section>`;
+}
+
+function loginPrompt(title = '需要登录') {
+  return emptyView('登', title, '登录后可上传、评论、收藏和管理通知。',
+    '<a class="primary-btn" href="#/login">去登录 / 注册</a>');
 }
 
 function errorView(error) {
@@ -314,6 +381,8 @@ function commentHtml(comment) {
     <div class="comment-body">
       <div class="comment-top"><b>${esc(comment.user)}</b><time>${timeAgo(comment.created_at)}</time></div>
       <p>${esc(comment.content)}</p>
+      <button class="link-btn" type="button" data-action="reply-comment"
+        data-id="${comment.id}" data-user="${esc(comment.user)}">回复</button>
     </div>
   </article>`;
 }
@@ -335,6 +404,8 @@ async function videoPage(route) {
   const commentHtmlAll = commentItems.length
     ? commentItems.map(commentHtml).join('')
     : '<p class="hint" style="padding:14px 0">还没有评论，来抢沙发。</p>';
+  const isMine = AUTH.user && video.author_id === Number(AUTH.user.id);
+  const favorited = Boolean(video.favorited);
 
   return `<div class="detail">
     <div class="player-wrap" id="playerWrap">
@@ -347,31 +418,36 @@ async function videoPage(route) {
       <div class="author-row">
         <a href="#/profile/${video.author_id}">${authorAvatar}</a>
         <div class="who"><b>${esc(video.author)}</b><span>@${esc(user ? user.username : 'user' + video.author_id)}</span></div>
-        ${video.author_id === USER_ID ? '' : `<button class="ghost-btn" type="button" data-action="follow" data-id="${video.author_id}">关注</button>`}
+        ${isMine ? '' : `<button class="ghost-btn" type="button" data-action="follow" data-id="${video.author_id}">关注</button>`}
       </div>
       <h1 class="detail-title">${esc(video.title)}</h1>
       <p class="detail-desc">${esc(video.description)}</p>
       <div class="tags">${tags}</div>
       <div class="stat-row">
         <span><b>${fmtCount(video.play_count)}</b>播放</span>
-        <span><b>${fmtCount(video.like_count)}</b>点赞</span>
+        <span><b data-like-count data-raw="${video.like_count}">${fmtCount(video.like_count)}</b>点赞</span>
         <span><b>${fmtCount(video.comment_count)}</b>评论</span>
-        <span><b>${fmtCount(video.favorite_count)}</b>收藏</span>
+        <span><b data-fav-count data-raw="${video.favorite_count}">${fmtCount(video.favorite_count)}</b>收藏</span>
       </div>
       <div class="action-row">
         <button class="action-btn" type="button" data-action="like" data-id="${video.id}">
           ♥ <span data-like-count data-raw="${video.like_count}">${fmtCount(video.like_count)}</span>
         </button>
         <button class="action-btn" type="button" data-action="focus-comment">评论 ${commentItems.length}</button>
-        <button class="action-btn" type="button" data-action="favorite" data-id="${video.id}">☆ 收藏</button>
+        <button class="action-btn${favorited ? ' liked' : ''}" type="button" data-action="favorite"
+          data-id="${video.id}" data-favorited="${favorited ? 'true' : 'false'}">
+          ${favorited ? '★ 已收藏' : '☆ 收藏'}
+        </button>
         <button class="action-btn" type="button" data-action="share" data-id="${video.id}">↗ 分享</button>
       </div>
       <section>
         <h2 class="section-title" style="margin:16px 0 10px">评论 ${commentItems.length}</h2>
-        <form class="comment-form" id="commentForm">
-          <input id="commentInput" type="text" maxlength="120" placeholder="说点什么…（演示模式）" autocomplete="off">
+        ${AUTH.user ? `<form class="comment-form" id="commentForm">
+          <input id="commentInput" type="text" maxlength="200"
+            placeholder="${state.replyTo ? '回复 @' + esc(state.replyUser) : '说点什么…'}" autocomplete="off">
+          ${state.replyTo ? `<button class="ghost-btn" type="button" data-action="cancel-reply">取消回复</button>` : ''}
           <button class="primary-btn" type="submit">发送</button>
-        </form>
+        </form>` : `<p class="hint" style="padding:10px 0">登录后才能发表评论。<a class="link-btn" href="#/login">去登录</a></p>`}
         <div class="comments" style="margin-top:6px">${commentHtmlAll}</div>
       </section>
     </div>
@@ -379,13 +455,14 @@ async function videoPage(route) {
 }
 
 async function likeVideo(button) {
+  if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
   if (button.classList.contains('liked')) {
     toast('已经点过赞了（后端接口幂等）');
     return;
   }
   button.disabled = true;
   try {
-    const data = await api(`/api/videos/${button.dataset.id}/like?user_id=${USER_ID}`, { method: 'POST' });
+    const data = await api(`/api/videos/${button.dataset.id}/like`, { method: 'POST' });
     button.classList.add('liked');
     const counter = button.querySelector('[data-like-count]');
     if (counter && data && typeof data.like_count === 'number') {
@@ -401,20 +478,47 @@ async function likeVideo(button) {
 }
 
 async function followUser(button) {
+  if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
   const followee = Number(button.dataset.id);
   if (!followee) return;
-  if (followee === USER_ID) {
+  if (followee === meId()) {
     toast('不能关注自己');
     return;
   }
   button.disabled = true;
   try {
-    await api(`/api/users/${USER_ID}/follow?followee_id=${followee}`, { method: 'POST' });
+    await api(`/api/users/${meId()}/follow?followee_id=${followee}`, { method: 'POST' });
     button.textContent = '已关注';
     button.classList.add('done');
     toast('关注成功', 'ok');
   } catch (error) {
     toast('关注失败：' + error.message, 'err');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function toggleFavorite(button) {
+  if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
+  const id = button.dataset.id;
+  const wasFavorited = button.dataset.favorited === 'true';
+  button.disabled = true;
+  try {
+    const data = await api(`/api/videos/${id}/favorite`, {
+      method: wasFavorited ? 'DELETE' : 'POST',
+    });
+    const now = !wasFavorited;
+    button.dataset.favorited = String(now);
+    button.classList.toggle('liked', now);
+    button.textContent = now ? '★ 已收藏' : '☆ 收藏';
+    const counter = document.querySelector('[data-fav-count]');
+    if (counter && typeof data.favorite_count === 'number') {
+      counter.dataset.raw = String(data.favorite_count);
+      counter.textContent = fmtCount(data.favorite_count);
+    }
+    toast(now ? '收藏成功' : '已取消收藏', 'ok');
+  } catch (error) {
+    toast('收藏失败：' + error.message, 'err');
   } finally {
     button.disabled = false;
   }
@@ -432,21 +536,70 @@ function shareVideo(id) {
   }
 }
 
+async function submitComment(form) {
+  const input = $('#commentInput');
+  if (!input) return;
+  const content = input.value.trim();
+  if (!content) { toast('评论不能为空', 'err'); return; }
+  if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
+  const videoId = Number(state.route && state.route.id);
+  const button = form.querySelector('button[type="submit"]');
+  if (button) { button.disabled = true; button.textContent = '发送中…'; }
+  try {
+    const body = { content };
+    if (state.replyTo) body.reply_to = state.replyTo;
+    const data = await api(`/api/videos/${videoId}/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    input.value = '';
+    state.replyTo = 0;
+    state.replyUser = '';
+    toast(data.deduplicated ? '60 秒内重复评论已去重' : '评论成功', 'ok');
+    await render();
+  } catch (error) {
+    toast('评论失败：' + error.message, 'err');
+  } finally {
+    if (button) { button.disabled = false; button.textContent = '发送'; }
+  }
+}
+
 /* ---------------- 个人主页 ---------------- */
 
 async function profilePage(route) {
-  const id = Number(route.id) || USER_ID;
-  const [user, stats, videos] = await Promise.all([
+  const id = Number(route.id) || meId();
+  const isMe = Boolean(AUTH.user) && id === meId();
+  const [user, stats] = await Promise.all([
     api(`/api/users/${id}`),
     api(`/api/users/${id}/stats`),
-    ensureAllVideos(),
+    ensureUsers().catch(() => null),
   ]);
-  const works = videos.filter((video) => video.author_id === id);
-  const isMe = id === USER_ID;
+  let works = [];
+  if (state.profileTab === 'favorites' && isMe && AUTH.token) {
+    const data = await api('/api/users/me/favorites?limit=60');
+    works = data.items || [];
+  } else {
+    const videos = await ensureAllVideos();
+    works = videos.filter((video) => video.author_id === id);
+  }
   const grid = works.map((video) => `<a class="work" href="#/video/${video.id}" aria-label="${esc(video.title)}">
       <img src="${esc(asset(video.cover))}" alt="${esc(video.title)}" loading="lazy" onerror="this.style.opacity=0">
       <span class="work-like">♥ ${fmtCount(video.like_count)}</span>
     </a>`).join('');
+
+  const editForm = isMe && state.editingProfile ? `<form class="edit-form" id="editProfileForm">
+      <label>昵称 <input id="editNickname" maxlength="20" value="${esc(user.nickname)}"></label>
+      <label>头像地址 <input id="editAvatar" maxlength="300" value="${esc(user.avatar)}" placeholder="media/avatars/u01.png"></label>
+      <label>简介 <textarea id="editBio" maxlength="200" rows="3">${esc(user.bio)}</textarea></label>
+      <div class="form-actions"><button class="primary-btn" type="submit">保存</button>
+        <button class="ghost-btn" type="button" data-action="edit-cancel">取消</button></div>
+    </form>` : '';
+
+  const tabs = `<div class="seg profile-seg">
+      <button class="${state.profileTab === 'works' ? 'active' : ''}" type="button" data-action="profile-tab" data-tab="works">作品 ${state.profileTab === 'works' ? works.length : ''}</button>
+      ${isMe ? `<button class="${state.profileTab === 'favorites' ? 'active' : ''}" type="button" data-action="profile-tab" data-tab="favorites">收藏 ${state.profileTab === 'favorites' ? works.length : ''}</button>` : ''}
+    </div>`;
 
   return `<div class="profile-head">
       ${avatar(user.nickname, asset(user.avatar))}
@@ -456,22 +609,45 @@ async function profilePage(route) {
         <p class="bio">${esc(user.bio || '这个人很懒，什么都没写。')}</p>
       </div>
     </div>
+    ${editForm}
     <div class="profile-stats">
-      <div class="profile-stat"><b>${works.length}</b><span>作品</span></div>
+      <div class="profile-stat"><b>${works.length}</b><span>${state.profileTab === 'favorites' ? '收藏' : '作品'}</span></div>
       <div class="profile-stat"><b>${fmtCount(stats.likes)}</b><span>获赞</span></div>
       <div class="profile-stat"><b>${fmtCount(stats.followers)}</b><span>粉丝</span></div>
       <div class="profile-stat"><b>${fmtCount(stats.following)}</b><span>关注</span></div>
     </div>
     <div class="profile-actions">
       ${isMe
-        ? '<button class="ghost-btn" type="button" data-action="edit-profile">编辑资料</button>'
+        ? `<button class="ghost-btn" type="button" data-action="edit-profile">编辑资料</button>
+           <button class="ghost-btn" type="button" data-action="logout">退出登录</button>`
         : `<button class="primary-btn" type="button" data-action="follow" data-id="${id}">关注</button>`}
       <button class="ghost-btn" type="button" data-action="profile-share" data-id="${id}">分享主页</button>
     </div>
-    <h2 class="section-title">作品 ${works.length}</h2>
+    ${tabs}
     ${works.length
       ? `<div class="works-grid">${grid}</div>`
-      : emptyView('作', '还没有作品', '这个账号还没有发布视频。', '')}`;
+      : emptyView('作', state.profileTab === 'favorites' ? '还没有收藏' : '还没有作品',
+          state.profileTab === 'favorites' ? '在视频详情页点「收藏」，就会出现在这里。' : '这个账号还没有发布视频。', '')}`;
+}
+
+async function saveProfile(form) {
+  const nickname = $('#editNickname')?.value.trim();
+  const avatar = $('#editAvatar')?.value.trim();
+  const bio = $('#editBio')?.value.trim();
+  try {
+    const data = await api('/api/users/me', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nickname, avatar, bio }),
+    });
+    AUTH.user = data.user;
+    state.editingProfile = false;
+    updateAuthEntry();
+    toast('资料已更新', 'ok');
+    await render();
+  } catch (error) {
+    toast('保存失败：' + error.message, 'err');
+  }
 }
 
 /* ---------------- 搜索 ---------------- */
@@ -564,7 +740,7 @@ function notificationItemsHtml(items) {
   }
   return `<div class="notif-list">${items.map((item) => {
     const meta = NOTIFY_META[item.type] || { icon: '•', label: item.type };
-    return `<article class="notif${item.is_read ? '' : ' unread'}">
+    return `<article class="notif${item.is_read ? '' : ' unread'}" data-action="read-notification" data-id="${item.id}">
       <span class="notif-icon ${esc(item.type)}">${meta.icon}</span>
       <div class="notif-body"><p>${esc(item.content || meta.label)}</p><time>${timeAgo(item.created_at)}</time></div>
       ${item.is_read ? '' : '<span class="unread-dot"></span>'}
@@ -589,10 +765,11 @@ function updateUnreadBadge(count) {
 }
 
 async function messagesPage() {
-  const data = await api(`/api/notifications?user_id=${USER_ID}&limit=50`);
+  if (!AUTH.token) return loginPrompt('登录后查看通知');
+  const data = await api(`/api/notifications?limit=50`);
   state.notifications = data.items || [];
   updateUnreadBadge(data.unread);
-  return `<div class="page-head"><div><h1>消息</h1><p>@${esc((state.users && state.users.get(USER_ID)?.username) || 'user01')} 的通知</p></div>
+  return `<div class="page-head"><div><h1>消息</h1><p>@${esc(AUTH.user ? AUTH.user.username : 'user')} 的通知</p></div>
       <span class="count">未读 ${data.unread}</span></div>
     <div class="seg" id="msgSeg">
       <button class="active" type="button" data-action="msg-filter" data-filter="all">全部</button>
@@ -603,12 +780,118 @@ async function messagesPage() {
 }
 
 async function refreshUnread() {
+  if (!AUTH.token) { updateUnreadBadge(0); return; }
   try {
-    const data = await api(`/api/notifications?user_id=${USER_ID}&limit=1`);
+    const data = await api('/api/notifications?limit=1');
     updateUnreadBadge(data.unread);
   } catch {
     updateUnreadBadge(0);
   }
+}
+
+async function markNotificationRead(id) {
+  if (!AUTH.token) return;
+  try {
+    const data = await api(`/api/notifications/${id}/read`, { method: 'POST' });
+    const item = state.notifications.find((entry) => Number(entry.id) === Number(id));
+    if (item) item.is_read = true;
+    updateUnreadBadge(data.unread);
+    const count = $('.page-head .count');
+    if (count) count.textContent = `未读 ${data.unread}`;
+    const segUnread = document.querySelector('[data-filter="unread"]');
+    if (segUnread) segUnread.textContent = `未读 ${data.unread}`;
+    const node = document.querySelector(`[data-action="read-notification"][data-id="${id}"]`);
+    if (node) {
+      node.classList.remove('unread');
+      node.querySelector('.unread-dot')?.remove();
+    }
+  } catch (error) {
+    toast('标记已读失败：' + error.message, 'err');
+  }
+}
+
+async function markAllRead() {
+  if (!AUTH.token) return;
+  try {
+    const data = await api('/api/notifications/read-all', { method: 'POST' });
+    state.notifications.forEach((item) => { item.is_read = true; });
+    updateUnreadBadge(0);
+    await render();
+    toast(`已全部标记已读（${data.updated} 条）`, 'ok');
+  } catch (error) {
+    toast('操作失败：' + error.message, 'err');
+  }
+}
+
+/* ---------------- 登录 / 注册 ---------------- */
+
+function authPage() {
+  const register = state.authMode === 'register';
+  return `<div class="auth-card">
+    <h1>${register ? '注册抖音账号' : '登录抖音'}</h1>
+    <p class="hint">${register ? '手机号（6-20 位数字）或邮箱 + 密码' : '演示账号：user01 / Passw0rd!'}</p>
+    <form id="authForm">
+      <label>手机号 / 邮箱<input id="authAccount" autocomplete="username" required
+        placeholder="${register ? 'you@example.com 或 13800000000' : 'user01 或 you@example.com'}"></label>
+      ${register ? '<label>昵称<input id="authNickname" maxlength="20" required placeholder="2-20 个字符"></label>' : ''}
+      <label>密码<input id="authPassword" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" required minlength="6" placeholder="至少 6 位"></label>
+      <button class="primary-btn" type="submit" id="authSubmit">${register ? '注册并登录' : '登录'}</button>
+    </form>
+    <p class="auth-switch">${register ? '已有账号？' : '还没有账号？'}
+      <button class="link-btn" type="button" data-action="auth-mode" data-mode="${register ? 'login' : 'register'}">
+        ${register ? '去登录' : '去注册'}</button></p>
+    <div class="notice err" id="authError" hidden></div>
+  </div>`;
+}
+
+async function submitAuth(form) {
+  const account = $('#authAccount')?.value.trim();
+  const password = $('#authPassword')?.value || '';
+  const nickname = $('#authNickname')?.value.trim() || '';
+  const errorBox = $('#authError');
+  const button = $('#authSubmit');
+  const register = state.authMode === 'register';
+  if (!account || !password) {
+    if (errorBox) { errorBox.hidden = false; errorBox.textContent = '账号和密码不能为空。'; }
+    return;
+  }
+  if (register && (nickname.length < 2 || nickname.length > 20)) {
+    if (errorBox) { errorBox.hidden = false; errorBox.textContent = '昵称需要 2-20 个字符。'; }
+    return;
+  }
+  if (button) { button.disabled = true; button.textContent = '提交中…'; }
+  try {
+    const body = register ? { account, password, nickname } : { account, password };
+    const data = await api(
+      register ? '/api/auth/register' : '/api/auth/login',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+    );
+    setAuth(data.token, data.user);
+    toast(register ? '注册成功，已自动登录' : '登录成功', 'ok');
+    location.hash = '#/feed';
+    await render();
+    refreshUnread();
+  } catch (error) {
+    if (errorBox) {
+      errorBox.hidden = false;
+      errorBox.textContent = error.message || '登录失败';
+    }
+    toast('登录失败：' + error.message, 'err');
+  } finally {
+    if (button) { button.disabled = false; button.textContent = register ? '注册并登录' : '登录'; }
+  }
+}
+
+async function logout() {
+  try {
+    if (AUTH.token) await api('/api/auth/logout', { method: 'POST', allow401: true });
+  } catch { /* 已过期也按登出处理 */ }
+  clearAuth();
+  state.notifications = [];
+  updateUnreadBadge(0);
+  toast('已退出登录', 'ok');
+  location.hash = '#/feed';
+  await render();
 }
 
 /* ---------------- 发布 ---------------- */
@@ -616,33 +899,43 @@ async function refreshUnread() {
 async function publishPage() {
   const tags = await ensureTags();
   state.publishTags = tags;
-  const picker = tags.slice(0, 18).map((tag) => `<label>
-      <input type="checkbox" value="${esc(tag.name)}" data-tag> #${esc(tag.name)}
-    </label>`).join('');
-  return `${pageHead('发布视频', '表单校验可用 · 上传/转码接口下一轮接入')}
+  if (!state.publishKey) {
+    state.publishKey = 'web-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  }
+  return `${pageHead('发布视频', '上传真实视频 → 自动转码/抽帧 → 存草稿 → 发布到 Feed')}
+    ${AUTH.token ? '' : loginPrompt('登录后才能上传视频')}
     <form class="publish-form" id="publishForm" novalidate>
       <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="选择视频文件">
         <input id="fileInput" type="file" accept="video/mp4,video/quicktime,video/*">
         <span class="dz-icon">↑</span>
         <b>点击或拖入视频</b>
-        <span>MP4 / MOV · ≤ 200 MB · 演示模式不上传</span>
+        <span>MP4 / MOV · ≤ 30 MB · 上传后由 ffmpeg 转码与抽帧</span>
         <video class="preview-video" id="previewVideo" controls hidden playsinline></video>
       </div>
       <div class="field">
-        <label for="titleInput">标题 <small>2–30 字</small></label>
-        <input id="titleInput" type="text" maxlength="30" placeholder="给视频起个标题" autocomplete="off">
-        <span class="counter" id="titleCounter">0/30</span>
+        <label for="titleInput">标题 <small>2–100 字</small></label>
+        <input id="titleInput" type="text" maxlength="100" placeholder="给视频起个标题" autocomplete="off">
+        <span class="counter" id="titleCounter">0/100</span>
       </div>
       <div class="field">
         <label for="descInput">简介 <small>选填 · ≤120 字</small></label>
         <textarea id="descInput" rows="3" maxlength="120" placeholder="补充说明、拍摄地点…"></textarea>
       </div>
       <div class="field">
-        <label>标签 <small>最多 5 个</small></label>
-        <div class="tag-picker" id="tagPicker">${picker}</div>
+        <label>标签 <small>1–5 个</small></label>
+        <div class="tag-picker" id="tagPicker">
+          ${tags.slice(0, 18).map((tag) => `<label>
+            <input type="checkbox" value="${esc(tag.name)}" data-tag> #${esc(tag.name)}
+          </label>`).join('')}
+        </div>
       </div>
-      <div class="notice" id="publishNotice">演示模式：本轮只做 UI 与校验；POST /api/videos 上传接口尚未接线。</div>
-      <button class="primary-btn" type="submit" id="publishSubmit">发布（演示）</button>
+      <div class="notice" id="publishNotice">上传会写入草稿；成功后可点「发布到 Feed」。</div>
+      <div class="form-actions">
+        <button class="primary-btn" type="submit" id="publishSubmit" ${AUTH.token ? '' : 'disabled'}>上传并保存草稿</button>
+        <button class="ghost-btn" type="button" data-action="publish-video" id="publishToFeed"
+          ${state.publishVideoId ? '' : 'hidden'} data-id="${state.publishVideoId}">发布到 Feed</button>
+        <button class="ghost-btn" type="button" data-action="reset-publish">重新选择</button>
+      </div>
     </form>`;
 }
 
@@ -654,8 +947,8 @@ function handlePublishFile(file) {
     if (notice) { notice.className = 'notice err'; notice.textContent = '请选择视频文件（video/*）。'; }
     return;
   }
-  if (file.size > 200 * 1024 * 1024) {
-    if (notice) { notice.className = 'notice err'; notice.textContent = '文件超过 200 MB，请压缩后再试。'; }
+  if (file.size > 30 * 1024 * 1024) {
+    if (notice) { notice.className = 'notice err'; notice.textContent = '文件超过 30 MB，请压缩后再试。'; }
     return;
   }
   const preview = $('#previewVideo');
@@ -668,14 +961,18 @@ function handlePublishFile(file) {
   }
   if (notice) {
     notice.className = 'notice ok';
-    notice.textContent = `已选择：${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB（本地预览，未上传）`;
+    notice.textContent = `已选择：${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB（点击“上传并保存草稿”开始上传）`;
   }
+}
+
+function selectedTags() {
+  return $$('#tagPicker input:checked').map((input) => input.value);
 }
 
 function validatePublish() {
   const notice = $('#publishNotice');
   const title = ($('#titleInput')?.value || '').trim();
-  const tags = $$('#tagPicker input:checked');
+  const tags = selectedTags();
   const file = state.publishFile;
   const fail = (message, field) => {
     if (field) field.classList.add('invalid');
@@ -684,10 +981,62 @@ function validatePublish() {
     return false;
   };
   if (!file) return fail('请先选择视频文件。', $('#dropzone'));
-  if (title.length < 2 || title.length > 30) return fail('标题需要 2–30 个字符。', $('#titleInput'));
+  if (title.length < 2 || title.length > 100) return fail('标题需要 2–100 个字符。', $('#titleInput'));
   if (tags.length === 0) return fail('至少选择 1 个标签。', $('#tagPicker'));
   if (tags.length > 5) return fail('最多选择 5 个标签。', $('#tagPicker'));
   return true;
+}
+
+async function uploadVideo(form) {
+  if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
+  if (!validatePublish()) return;
+  const button = $('#publishSubmit');
+  const notice = $('#publishNotice');
+  const data = new FormData();
+  data.append('title', ($('#titleInput')?.value || '').trim());
+  data.append('description', ($('#descInput')?.value || '').trim());
+  const tags = selectedTags();
+  data.append('tags', tags.join(','));
+  data.append('video', state.publishFile);
+  if (button) { button.disabled = true; button.textContent = '上传中（转码可能需要几秒）…'; }
+  if (notice) { notice.className = 'notice'; notice.textContent = '正在上传并调用 ffmpeg 转码/抽帧…'; }
+  try {
+    const result = await api('/api/videos', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': state.publishKey },
+      body: data,
+    });
+    state.publishVideoId = result.video.id;
+    state.allVideos = null;
+    if (notice) {
+      notice.className = 'notice ok';
+      notice.textContent = result.idempotent
+        ? `已存在同一上传（幂等键命中），视频 #${result.video.id}`
+        : `上传成功：视频 #${result.video.id} 已存为草稿${result.transcoded ? '，已转码并抽帧' : '（转码待处理）'}。点击“发布到 Feed”上线。`;
+    }
+    const publishBtn = $('#publishToFeed');
+    if (publishBtn) { publishBtn.hidden = false; publishBtn.dataset.id = String(state.publishVideoId); }
+    toast('上传成功，已保存草稿', 'ok');
+  } catch (error) {
+    if (notice) { notice.className = 'notice err'; notice.textContent = '上传失败：' + error.message; }
+    toast('上传失败：' + error.message, 'err');
+  } finally {
+    if (button) { button.disabled = false; button.textContent = '上传并保存草稿'; }
+  }
+}
+
+async function publishVideo(id) {
+  if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
+  if (!id) return;
+  try {
+    const data = await api(`/api/videos/${id}/publish`, { method: 'POST' });
+    state.allVideos = null;
+    toast('已发布到 Feed', 'ok');
+    location.hash = `#/video/${data.video.id}`;
+    await render();
+  } catch (error) {
+    toast('发布失败：' + error.message, 'err');
+  }
 }
 
 function bindPublish() {
@@ -717,12 +1066,11 @@ function bindPublish() {
     const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
     handlePublishFile(file);
   });
-
   const titleInput = $('#titleInput');
   const titleCounter = $('#titleCounter');
   titleInput?.addEventListener('input', () => {
     titleInput.classList.remove('invalid');
-    if (titleCounter) titleCounter.textContent = `${titleInput.value.length}/30`;
+    if (titleCounter) titleCounter.textContent = `${titleInput.value.length}/100`;
   });
   $$('#tagPicker input').forEach((input) => input.addEventListener('change', () => {
     const checked = $$('#tagPicker input:checked');
@@ -735,16 +1083,9 @@ function bindPublish() {
       label.classList.toggle('checked', Boolean(box && box.checked));
     });
   }));
-
   $('#publishForm')?.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (!validatePublish()) return;
-    const notice = $('#publishNotice');
-    if (notice) {
-      notice.className = 'notice ok';
-      notice.textContent = '校验通过（演示模式）：标题/文件/标签均合法；上传与转码接口尚未接线，未产生任何服务端写入。';
-    }
-    toast('校验通过 · 演示模式不会上传', 'ok');
+    uploadVideo(event.target);
   });
 }
 
@@ -757,8 +1098,8 @@ function parseRoute() {
   const query = new URLSearchParams(queryPart);
   const name = segments[0] || 'feed';
   if (name === 'video' && segments[1]) return { name: 'video', id: Number(segments[1]), query };
-  if (name === 'profile') return { name: 'profile', id: Number(segments[1] || USER_ID), query };
-  if (['feed', 'search', 'publish', 'messages'].includes(name)) return { name, query };
+  if (name === 'profile') return { name: 'profile', id: Number(segments[1] || meId()), query };
+  if (['feed', 'search', 'publish', 'messages', 'login'].includes(name)) return { name, query };
   return { name: 'feed', query };
 }
 
@@ -785,6 +1126,7 @@ async function render() {
     else if (route.name === 'search') html = await searchPage(route);
     else if (route.name === 'messages') html = await messagesPage();
     else if (route.name === 'publish') html = await publishPage();
+    else if (route.name === 'login') html = authPage();
     else html = await feedPage();
     if (token !== state.renderToken) return;
     view.innerHTML = html;
@@ -807,7 +1149,19 @@ function afterRender(route) {
     }
     $('#commentForm')?.addEventListener('submit', (event) => {
       event.preventDefault();
-      toast('演示模式：评论发布接口尚未接线（GET 评论列表是真实数据）');
+      submitComment(event.target);
+    });
+  }
+  if (route.name === 'login') {
+    $('#authForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      submitAuth(event.target);
+    });
+  }
+  if (route.name === 'profile') {
+    $('#editProfileForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      saveProfile(event.target);
     });
   }
   if (route.name === 'search') {
@@ -859,7 +1213,7 @@ document.addEventListener('click', (event) => {
       followUser(trigger);
       break;
     case 'favorite':
-      toast('演示模式：收藏接口将在下一轮接入');
+      toggleFavorite(trigger);
       break;
     case 'share':
       shareVideo(trigger.dataset.id);
@@ -869,6 +1223,17 @@ document.addEventListener('click', (event) => {
       if (input) input.focus();
       break;
     }
+    case 'reply-comment': {
+      state.replyTo = Number(trigger.dataset.id) || 0;
+      state.replyUser = trigger.dataset.user || '';
+      render();
+      break;
+    }
+    case 'cancel-reply':
+      state.replyTo = 0;
+      state.replyUser = '';
+      render();
+      break;
     case 'more-feed':
       loadMoreFeed().then(() => setupFeedObserver());
       break;
@@ -898,26 +1263,65 @@ document.addEventListener('click', (event) => {
       renderNotificationFilter(filter);
       break;
     }
+    case 'read-notification':
+      markNotificationRead(trigger.dataset.id);
+      break;
     case 'mark-read':
-      toast('演示模式：通知已读接口尚未接线');
+      markAllRead();
       break;
     case 'edit-profile':
-      toast('演示模式：资料编辑接口将在下一轮接入');
+      state.editingProfile = true;
+      render();
+      break;
+    case 'edit-cancel':
+      state.editingProfile = false;
+      render();
+      break;
+    case 'profile-tab':
+      state.profileTab = trigger.dataset.tab || 'works';
+      render();
       break;
     case 'profile-share':
       toast(location.origin + location.pathname + '#/profile/' + trigger.dataset.id);
       break;
+    case 'auth-mode':
+      state.authMode = trigger.dataset.mode === 'register' ? 'register' : 'login';
+      render();
+      break;
+    case 'logout':
+      logout();
+      break;
+    case 'reset-publish':
+      state.publishFile = null;
+      state.publishVideoId = 0;
+      state.publishKey = '';
+      render();
+      break;
+    case 'publish-video':
+      publishVideo(Number(trigger.dataset.id));
+      break;
+    case 'submit-comment': {
+      const form = trigger.closest('form');
+      if (form) {
+        event.preventDefault();
+        submitComment(form);
+      }
+      break;
+    }
     default:
       break;
   }
 });
 
-const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
-
 window.addEventListener('hashchange', render);
 $('#refreshBtn')?.addEventListener('click', () => { render(); refreshHealth(); });
 $('#apiStatus')?.addEventListener('click', refreshHealth);
 
-render();
-refreshHealth();
-refreshUnread();
+async function bootstrap() {
+  await restoreAuth();
+  await render();
+  refreshHealth();
+  refreshUnread();
+}
+
+bootstrap();

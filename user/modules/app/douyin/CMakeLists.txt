@@ -15,6 +15,10 @@ set(DOUYIN_SOURCES
     store/dao.cpp
     server/http_types.cpp
     server/handlers.cpp
+    server/security.cpp
+    server/auth.cpp
+    server/multipart.cpp
+    store/dao_social.cpp
     media/media_pipeline.cpp
 )
 set(DOUYIN_LIBS Threads::Threads PkgConfig::DOUYIN_SQLITE3)

@@ -2,7 +2,9 @@
 
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <sstream>
+#include <string>
 #include <utility>
 
 namespace douyin {
@@ -60,6 +62,12 @@ bool MediaPipeline::Run(const std::vector<std::string>& argv, std::string* error
     return true;
 }
 
+bool MediaPipeline::CommandExists(const std::string& program) {
+    const std::string command =
+        "command -v " + ShellQuote(program) + " >/dev/null 2>&1";
+    return std::system(command.c_str()) == 0;
+}
+
 bool MediaPipeline::GenerateSynthetic(const SyntheticClip& clip,
                                       const std::string& video_path,
                                       const std::string& cover_path,
@@ -100,6 +108,31 @@ bool MediaPipeline::ExtractCover(const std::string& video_path,
     return Run(argv, error);
 }
 
+bool MediaPipeline::Transcode(const std::string& input_path,
+                              const std::string& output_path,
+                              const std::string& cover_path, std::string* error) const {
+    if (!CommandExists(m_ffmpeg)) {
+        if (error != nullptr) {
+            *error = "ffmpeg 不可用";
+        }
+        return false;
+    }
+    const std::vector<std::string> argv = {
+        m_ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+        "-i", input_path,
+        "-vf",
+        "scale=640:360:force_original_aspect_ratio=decrease,"
+        "pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "96k", "-ac", "2",
+        "-movflags", "+faststart", output_path,
+    };
+    if (!Run(argv, error)) {
+        return false;
+    }
+    return ExtractCover(output_path, cover_path, 0.5, error);
+}
+
 bool MediaPipeline::Probe(const std::string& video_path, MediaProbe* probe,
                           std::string* error) const {
     if (probe == nullptr) {
@@ -109,8 +142,8 @@ bool MediaPipeline::Probe(const std::string& video_path, MediaProbe* probe,
         return false;
     }
     const std::string command =
-        ShellQuote(m_ffprobe) + " -v error -select_streams a:0 "
-        "-show_entries stream=codec_name -show_entries format=duration "
+        ShellQuote(m_ffprobe) + " -v error -show_entries "
+        "stream=codec_type,codec_name,width,height -show_entries format=duration "
         "-of default=noprint_wrappers=1 " + ShellQuote(video_path) + " 2>&1";
     FILE* pipe = popen(command.c_str(), "r");
     if (pipe == nullptr) {
@@ -133,6 +166,7 @@ bool MediaPipeline::Probe(const std::string& video_path, MediaProbe* probe,
     }
     std::istringstream lines(output);
     std::string line;
+    std::string stream_type;
     while (std::getline(lines, line)) {
         const auto eq = line.find('=');
         if (eq == std::string::npos) {
@@ -140,11 +174,17 @@ bool MediaPipeline::Probe(const std::string& video_path, MediaProbe* probe,
         }
         const std::string key = line.substr(0, eq);
         const std::string value = line.substr(eq + 1);
-        if (key == "codec_name") {
+        if (key == "codec_type") {
+            stream_type = value;
+        } else if (key == "codec_name" && stream_type == "audio") {
             probe->audio_codec = value;
             probe->has_audio = true;
         } else if (key == "duration") {
             probe->duration_seconds = std::strtod(value.c_str(), nullptr);
+        } else if (key == "width" && stream_type == "video") {
+            probe->width = std::atoi(value.c_str());
+        } else if (key == "height" && stream_type == "video") {
+            probe->height = std::atoi(value.c_str());
         }
     }
     return true;

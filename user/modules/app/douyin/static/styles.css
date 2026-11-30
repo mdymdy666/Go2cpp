@@ -680,3 +680,68 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-thumb { background: #2a2a38; border-radius: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ---- 本轮新增：登录 / 上传 / 评论 / 收藏 / 资料编辑 ---- */
+.auth-card {
+  max-width: 440px;
+  margin: 18px auto;
+  padding: 22px;
+  border-radius: 18px;
+  background: #15151d;
+  border: 1px solid #262631;
+  display: grid;
+  gap: 14px;
+}
+.auth-card h1 { margin: 0; font-size: 22px; }
+.auth-card form { display: grid; gap: 12px; }
+.auth-card label { display: grid; gap: 6px; font-size: 13px; color: #a8a8b3; }
+.auth-card input {
+  background: #0f0f16;
+  border: 1px solid #2c2c38;
+  color: #f1f1f4;
+  border-radius: 10px;
+  padding: 11px 12px;
+  font-size: 15px;
+}
+.auth-card input:focus { outline: 2px solid #fe2c55; outline-offset: 1px; }
+.auth-switch { margin: 0; font-size: 13px; color: #9a9aa5; }
+.auth-card .notice[hidden] { display: none; }
+.link-btn {
+  background: none;
+  border: 0;
+  color: #fe2c55;
+  cursor: pointer;
+  padding: 0;
+  font-size: 13px;
+  font-family: inherit;
+}
+.link-btn:hover { text-decoration: underline; }
+.notice.ok { color: #7ee2a8; }
+.notice.err { color: #ff7b8f; }
+.edit-form {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid #2a2a35;
+  border-radius: 14px;
+  margin: 12px 0;
+  background: #13131b;
+}
+.edit-form label { display: grid; gap: 6px; font-size: 13px; color: #a8a8b3; }
+.edit-form input, .edit-form textarea {
+  background: #0f0f16;
+  border: 1px solid #2c2c38;
+  color: #f1f1f4;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font: inherit;
+}
+.form-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.profile-seg { margin: 12px 0; }
+[data-action="read-notification"] { cursor: pointer; }
+.notif:hover { background: rgba(255, 255, 255, 0.035); }
+.action-btn.liked { color: #fe2c55; border-color: #fe2c55; }
+.comment .link-btn { margin-top: 4px; }
+@media (max-width: 640px) {
+  .auth-card { margin: 10px; padding: 18px; }
+}

@@ -51,6 +51,11 @@ enum class Status : int {
     Forbidden = 403,
     NotFound = 404,
     InternalError = 500,
+    Conflict = 409,
+    PayloadTooLarge = 413,
+    UnprocessableEntity = 422,
+    Locked = 423,
+    TooManyRequests = 429,
     ServiceUnavailable = 503,
 };
 

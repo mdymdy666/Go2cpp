@@ -126,4 +126,29 @@ CREATE TABLE IF NOT EXISTS notifications (
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, created_at);
 
 -- schema 版本（S7.4 迁移用）
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
+
+-- ---- 本轮新增（v2：上传幂等键 + 转码状态） ----
+-- 幂等键：同一用户 + 同一 scope + 同一 Idempotency-Key 只对应一个视频（S4.2）。
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    scope      TEXT    NOT NULL,
+    key        TEXT    NOT NULL,
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    video_id   INTEGER NOT NULL REFERENCES videos(id),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (scope, key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_idempotency_user ON idempotency_keys(user_id, created_at);
+
+-- 上传/转码状态：done = 已转码或原文件可用；pending = ffmpeg 不可用/失败（S6.3 队列边界见 README）。
+CREATE TABLE IF NOT EXISTS video_uploads (
+    video_id         INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+    original_path    TEXT    NOT NULL DEFAULT '',
+    transcode_status TEXT    NOT NULL DEFAULT 'pending'
+                     CHECK (transcode_status IN ('pending', 'done', 'failed')),
+    transcode_error  TEXT    NOT NULL DEFAULT '',
+    created_at       INTEGER NOT NULL
+);
+
+PRAGMA user_version = 2;

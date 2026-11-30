@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "media/media_pipeline.h"
+#include "server/auth.h"
 #include "server/bento_adapter.h"
 #include "server/handlers.h"
 #include "server/router.h"
@@ -198,7 +199,14 @@ int main(int argc, char** argv) {
               << " comments=" << counts.comments << '\n';
 
     douyin::Router router;
-    douyin::Api api(dao, config.data_dir);
+    std::string auth_secret = "douyin-dev-secret-change-me";
+    if (const char* env = std::getenv("DOUYIN_AUTH_SECRET")) {
+        auth_secret = env;
+    }
+    douyin::AuthService::Options auth_options;
+    auth_options.secret = auth_secret;
+    douyin::AuthService auth(auth_options);
+    douyin::Api api(dao, auth, config.data_dir);
     api.Register(router);
     std::cout << "已注册路由 " << router.size() << " 条:\n" << router.Describe();
 

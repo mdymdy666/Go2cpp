@@ -172,7 +172,7 @@ int Serve(const ServerConfig& config, Router& router, std::string* error) {
     go2cpp::bento::HttpServerConfig server_config;
     server_config.worker_threads = config.worker_threads == 0 ? 4 : config.worker_threads;
     // 当前 API 的 body 很小；预留给下一轮上传（16 MiB），避免默认 8 MiB 卡住演示。
-    server_config.max_body_bytes = 16ull * 1024 * 1024;
+    server_config.max_body_bytes = 32ull * 1024 * 1024;
 
     go2cpp::bento::HttpServer server;
     const auto listen_result = server.Listen(config.host, config.port, server_config);
