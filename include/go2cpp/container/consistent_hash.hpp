@@ -35,6 +35,10 @@
  * 未 `Add` 任何节点时 `Get` 返回空串（调用方可据此判断「没有可用 peer」），
  * 与 Go 的 `IsEmpty` 语义一致。
  *
+ * `replicas` 必须 >= 1（D10）：`Map(0)` 的环永远为空，`Get` 恒空串，且同名
+ * 节点再次 `Add` 会被幂等跳过。Debug 构建由构造函数 `assert` 拦截；Release
+ * 构建（`NDEBUG`）没有运行期检查，调用方必须自行保证。
+ *
  * @author DeepSeek Harness
  * @date 2026-11-03
  * @copyright BSD-3-Clause（语义对照 Go `groupcache/consistenthash`，实现独立完成）
@@ -42,6 +46,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -82,11 +87,15 @@ class Map {
     /**
      * @brief 构造空环。
      * @param replicas 每个真实节点的虚拟节点数，默认 50（与 Go 一致）。
+     *                 **必须 >= 1**（D10）：0 会让 `Add` 后 `Size()==0`、
+     *                 `Get()` 恒空串，且同名节点再 `Add` 被幂等跳过。Debug
+     *                 构建用 `assert` 拦截；Release 构建由调用方保证。
      * @param hash 哈希函数；为空时使用 CRC32（`hash/crc32.hpp` 的
      *             `Crc32::ChecksumIEEE`），对应 Go 默认的 `crc32.ChecksumIEEE`。
      */
     explicit Map(std::size_t replicas = 50, Hash hash = nullptr)
         : m_replicas(replicas), m_hash(std::move(hash)) {
+        assert(replicas > 0 && "Map::replicas must be >= 1 (D10)");
         if (!m_hash) {
             m_hash = [](std::string_view data) {
                 return hash::Crc32::ChecksumIEEE(hash::AsBytes(data));

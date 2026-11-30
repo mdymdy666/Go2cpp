@@ -425,6 +425,17 @@ void TestConsistentHashAddExceptionSafety() {
     GC_CHECK(!map.Get("user:42").empty());
 }
 
+/**
+ * @brief D10 边界：replicas 的最小合法值 1（0 由构造函数 assert 拦截）。
+ */
+void TestConsistentHashReplicasBoundary() {
+    Map map(1);
+    map.Add({"alpha", "beta"});
+    GC_CHECK(map.Size() == 2);
+    const std::string owner = map.Get("user:42");
+    GC_CHECK(owner == "alpha" || owner == "beta");
+}
+
 void TestConsistentHashBasics() {
     Map empty;
     GC_CHECK(empty.Size() == 0);
@@ -610,6 +621,7 @@ int main() {
     TestConsistentHashBasics();
     TestConsistentHashCopyMoveSemantics();
     TestConsistentHashAddExceptionSafety();
+    TestConsistentHashReplicasBoundary();
     TestConsistentHashDistribution();
     TestConsistentHashMigration();
     BenchmarkSingleflight();
