@@ -92,7 +92,7 @@ func (p *CppPackage) buildSource() string {
 	fmt.Fprintf(&b, "// 源包: %s\n", p.ImportPath)
 	fmt.Fprintf(&b, "#include %q\n\n", p.FileBase+".hpp")
 	fmt.Fprintf(&b, "#include <chrono>\n#include <functional>\n#include <iostream>\n#include <stdexcept>\n")
-	fmt.Fprintf(&b, "#include <tuple>\n#include <utility>\n")
+	fmt.Fprintf(&b, "#include <tuple>\n#include <utility>\n#include <vector>\n")
 	if p.NeedsStdlib {
 		fmt.Fprintf(&b, "#include <algorithm>\n#include <cctype>\n#include <cmath>\n#include <cstdlib>\n#include <filesystem>\n#include <sstream>\n#include <string>\n#include <vector>\n")
 	}

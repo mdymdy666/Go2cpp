@@ -121,6 +121,7 @@ positive stdlib_math
 positive stdlib_url
 positive stdlib_path
 positive stdlib_os
+positive slice_basic
 positive select_nil
 positive stdlib
 negative neg_reflect "main.go:3"
@@ -483,6 +484,23 @@ PATH_LINES=$("$OUT/stdlib_path/gen/bin" 2>/dev/null | wc -l)
 if [ "$PATH_LINES" -eq 3 ]; then pass "stdlib_path line count"; else fail "stdlib_path line count"; fi
 URL_LINES=$("$OUT/stdlib_url/gen/bin" 2>/dev/null | wc -l)
 if [ "$URL_LINES" -eq 1 ]; then pass "stdlib_url line count"; else fail "stdlib_url line count"; fi
+
+
+# P3：切片用例的输出对比。
+SL="$OUT/slice_basic/gen"
+if "$CXX" -std=c++20 -I"$ROOT/include" "$SL/main.cpp" \
+    -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+    -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+    -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+    -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+    -lpthread -o "$SL/bin" 2>"$SL/link.log"; then
+  pass "slice_basic link"
+  SLCPP=$("$SL/bin" 2>&1)
+  SLGO=$(cd "$HERE/testdata/slice_basic" && /usr/local/go/bin/go run . 2>&1)
+  if [ "$SLCPP" = "$SLGO" ]; then pass "slice_basic output"; else fail "slice_basic output"; fi
+else
+  fail "slice_basic link"
+fi
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then

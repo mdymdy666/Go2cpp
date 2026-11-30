@@ -101,6 +101,27 @@ type Ident struct {
 }
 
 // SelectorExpr 是跨包函数引用（pkg.Func）；Phase B 只支持包级函数。
+// SliceLit 是 []T{...} 字面量。
+type SliceLit struct {
+	ExprBase
+	Elems []Expr
+}
+
+// IndexExpr 是 s[i]。
+type IndexExpr struct {
+	ExprBase
+	X     Expr
+	Index Expr
+}
+
+// SliceExpr 是 s[low:high]（low/high 可为 nil）。
+type SliceExpr struct {
+	ExprBase
+	X    Expr
+	Low  Expr
+	High Expr
+}
+
 type SelectorExpr struct {
 	ExprBase
 	X       Expr   // 方法 receiver；包级函数/常量为 nil
@@ -138,6 +159,7 @@ type CallExpr struct {
 	Builtin      string
 	IsConversion bool
 	ChanType     *types.Chan
+	SliceType    *types.Slice
 }
 
 type RecvExpr struct {
@@ -212,12 +234,13 @@ type ForStmt struct {
 
 type RangeStmt struct {
 	StmtBase
-	Key   *Ident
-	Value *Ident
-	X     Expr
-	Tok   token.Token
-	Body  *BlockStmt
-	Elem  types.Type
+	Key     *Ident
+	Value   *Ident
+	X       Expr
+	Tok     token.Token
+	Body    *BlockStmt
+	Elem    types.Type
+	IsSlice bool
 }
 
 type ReturnStmt struct {
@@ -724,15 +747,39 @@ func (b *irBuilder) forStmt(st *ast.ForStmt) (Stmt, error) {
 func (b *irBuilder) rangeStmt(st *ast.RangeStmt) (Stmt, error) {
 	at := b.pos(st.Pos())
 	xt := b.info.TypeOf(st.X)
+	if sl, ok := types.Unalias(xt).(*types.Slice); ok {
+		out := &RangeStmt{StmtBase: StmtBase{At: at}, Tok: st.Tok, Elem: sl.Elem(), IsSlice: true}
+		x, err := b.expr(st.X)
+		if err != nil {
+			return nil, err
+		}
+		out.X = x
+		if st.Key != nil {
+			id, err := b.rangeIdent(st.Key)
+			if err != nil {
+				return nil, err
+			}
+			out.Key = id
+		}
+		if st.Value != nil {
+			id, err := b.rangeIdent(st.Value)
+			if err != nil {
+				return nil, err
+			}
+			out.Value = id
+		}
+		body, err := b.block(st.Body)
+		if err != nil {
+			return nil, err
+		}
+		out.Body = body
+		return out, nil
+	}
 	ch, ok := types.Unalias(xt).(*types.Chan)
 	if !ok {
-		return nil, unsupported(at, "range 仅支持 channel（P1），实际是 %s", typeName(xt))
+		return nil, unsupported(at, "range 只支持 channel 与 slice，实际是 %s", typeName(xt))
 	}
-	out := &RangeStmt{
-		StmtBase: StmtBase{At: at},
-		Tok:      st.Tok,
-		Elem:     ch.Elem(),
-	}
+	out := &RangeStmt{StmtBase: StmtBase{At: at}, Tok: st.Tok, Elem: ch.Elem()}
 	x, err := b.expr(st.X)
 	if err != nil {
 		return nil, err
@@ -891,16 +938,48 @@ func (b *irBuilder) expr(e ast.Expr) (Expr, error) {
 		return b.funcLit(x)
 	case *ast.SelectorExpr:
 		return b.selectorExpr(x)
-	case *ast.IndexExpr, *ast.IndexListExpr:
-		return nil, unsupported(at, "索引/泛型实例化（P1 未实现）")
+	case *ast.IndexExpr:
+		x0, err := b.expr(x.X)
+		if err != nil {
+			return nil, err
+		}
+		idx, err := b.expr(x.Index)
+		if err != nil {
+			return nil, err
+		}
+		return &IndexExpr{ExprBase: ExprBase{At: at, Typ: typ}, X: x0, Index: idx}, nil
+	case *ast.IndexListExpr:
+		return nil, unsupported(at, "泛型实例化（P3 未实现）")
 	case *ast.CompositeLit:
-		return nil, unsupported(at, "复合字面量（P1 未实现）")
+		return b.compositeLit(x)
 	case *ast.StarExpr:
 		return nil, unsupported(at, "指针解引用（P1 未实现）")
 	case *ast.TypeAssertExpr:
 		return nil, unsupported(at, "类型断言（P1 未实现）")
 	case *ast.SliceExpr:
-		return nil, unsupported(at, "切片（P1 未实现）")
+		x0, err := b.expr(x.X)
+		if err != nil {
+			return nil, err
+		}
+		se := &SliceExpr{ExprBase: ExprBase{At: at, Typ: typ}, X: x0}
+		if x.Low != nil {
+			low, err := b.expr(x.Low)
+			if err != nil {
+				return nil, err
+			}
+			se.Low = low
+		}
+		if x.High != nil {
+			high, err := b.expr(x.High)
+			if err != nil {
+				return nil, err
+			}
+			se.High = high
+		}
+		if x.Max != nil || x.Slice3 {
+			return nil, unsupported(at, "三下标切片（P3 未实现）")
+		}
+		return se, nil
 	default:
 		return nil, unsupported(at, "表达式 %T", e)
 	}
@@ -934,6 +1013,27 @@ func (b *irBuilder) selectorExpr(x *ast.SelectorExpr) (Expr, error) {
 	}
 }
 
+func (b *irBuilder) compositeLit(x *ast.CompositeLit) (Expr, error) {
+	at := b.pos(x.Pos())
+	t := b.info.TypeOf(x)
+	if t == nil {
+		return nil, unsupported(at, "无法确定复合字面量类型")
+	}
+	sl, ok := types.Unalias(t).(*types.Slice)
+	if !ok {
+		return nil, unsupported(at, "复合字面量类型 %s（P3 只支持 []T 字面量）", typeName(t))
+	}
+	var elems []Expr
+	for _, e := range x.Elts {
+		v, err := b.expr(e)
+		if err != nil {
+			return nil, err
+		}
+		elems = append(elems, v)
+	}
+	return &SliceLit{ExprBase: ExprBase{At: at, Typ: sl}, Elems: elems}, nil
+}
+
 func (b *irBuilder) callExpr(e *ast.CallExpr) (Expr, error) {
 	at := b.pos(e.Pos())
 	out := &CallExpr{ExprBase: ExprBase{At: at, Typ: b.info.TypeOf(e)}}
@@ -946,19 +1046,42 @@ func (b *irBuilder) callExpr(e *ast.CallExpr) (Expr, error) {
 			out.Builtin = obj.Name()
 			switch out.Builtin {
 			case "make":
-				ch, ok := types.Unalias(b.info.TypeOf(e)).(*types.Chan)
-				if !ok {
-					return nil, unsupported(at, "make 非 channel 类型（P1 只支持 make(chan T, N)）")
+				if ch, ok := types.Unalias(b.info.TypeOf(e)).(*types.Chan); ok {
+					out.ChanType = ch
+					if len(e.Args) == 2 {
+						capExpr, err := b.expr(e.Args[1])
+						if err != nil {
+							return nil, err
+						}
+						out.Args = []Expr{capExpr}
+					} else if len(e.Args) != 1 {
+						return nil, unsupported(at, "make 参数个数 %d", len(e.Args))
+					}
+					return out, nil
 				}
-				out.ChanType = ch
-				if len(e.Args) == 2 {
-					capExpr, err := b.expr(e.Args[1])
+				if sl, ok := types.Unalias(b.info.TypeOf(e)).(*types.Slice); ok {
+					out.SliceType = sl
+					if len(e.Args) != 1 {
+						return nil, unsupported(at, "make([]T, n) 只支持 1 个长度参数")
+					}
+					n, err := b.expr(e.Args[0])
 					if err != nil {
 						return nil, err
 					}
-					out.Args = []Expr{capExpr}
-				} else if len(e.Args) != 1 {
-					return nil, unsupported(at, "make 参数个数 %d", len(e.Args))
+					out.Args = []Expr{n}
+					return out, nil
+				}
+				return nil, unsupported(at, "make 只支持 chan/slice")
+			case "append":
+				for _, a := range e.Args {
+					x, err := b.expr(a)
+					if err != nil {
+						return nil, err
+					}
+					out.Args = append(out.Args, x)
+				}
+				if len(out.Args) != 2 {
+					return nil, unsupported(at, "append 只支持 append(s, x) 两个参数")
 				}
 				return out, nil
 			case "close", "len", "cap", "println", "print":

@@ -316,6 +316,28 @@ func (l *lowerer) printCall(call *CallExpr) error {
 }
 
 func (l *lowerer) assign(s *AssignStmt) error {
+	// s = append(s, x) -> s.push_back(x)（P3 只支持同一切片变量）。
+	if len(s.Lhs) == 1 && len(s.Rhs) == 1 {
+		if call, ok := s.Rhs[0].(*CallExpr); ok && call.Builtin == "append" && len(call.Args) == 2 {
+			lhs, ok := s.Lhs[0].(*Ident)
+			if !ok {
+				return unsupported(s.Pos(), "append 赋值左侧必须是标识符")
+			}
+			recv, err := l.expr(call.Args[0])
+			if err != nil {
+				return err
+			}
+			if recv != cppIdent(lhs.Name) {
+				return unsupported(s.Pos(), "append 只支持 s = append(s, x)")
+			}
+			v, err := l.expr(call.Args[1])
+			if err != nil {
+				return err
+			}
+			l.emit("%s.push_back(%s);", recv, v)
+			return nil
+		}
+	}
 	// make 直接产生的 chan 静态非 nil，后续 send/recv 跳过 nil 守卫。
 	if len(s.Lhs) == 1 && len(s.Rhs) == 1 {
 		if call, ok := s.Rhs[0].(*CallExpr); ok && call.Builtin == "make" {
@@ -609,6 +631,35 @@ func (l *lowerer) forStmt(s *ForStmt) error {
 }
 
 func (l *lowerer) rangeStmt(s *RangeStmt) error {
+	if s.IsSlice {
+		x, err := l.expr(s.X)
+		if err != nil {
+			return err
+		}
+		valName := ""
+		if s.Value != nil && s.Value.Name != "_" {
+			valName = cppIdent(s.Value.Name)
+		}
+		keyName := ""
+		if s.Key != nil && s.Key.Name != "_" {
+			keyName = cppIdent(s.Key.Name)
+		}
+		switch {
+		case valName != "" && keyName == "":
+			l.emit("for (const auto& %s : %s) {", valName, x)
+		case keyName != "" && valName == "":
+			l.emit("for (std::size_t %s = 0; %s < (%s).size(); ++%s) {", keyName, keyName, x, keyName)
+		default:
+			return unsupported(s.Pos(), "slice range 只支持 for _, v := range s 或 for i := range s")
+		}
+		l.indent++
+		if err := l.blockBody(s.Body); err != nil {
+			return err
+		}
+		l.indent--
+		l.emit("}")
+		return nil
+	}
 	ch, err := l.expr(s.X)
 	if err != nil {
 		return err
@@ -880,6 +931,62 @@ func (l *lowerer) expr(e Expr) (string, error) {
 			return "", unsupported(x.Pos(), "空白标识符 _ 不能作为值")
 		}
 		return cppIdent(x.Name), nil
+	case *SliceLit:
+		sl, ok := types.Unalias(x.Type()).(*types.Slice)
+		if !ok {
+			return "", unsupported(x.Pos(), "切片字面量类型异常")
+		}
+		elem, err := cppType(sl.Elem(), x.Pos())
+		if err != nil {
+			return "", err
+		}
+		parts := make([]string, 0, len(x.Elems))
+		for _, e := range x.Elems {
+			s, err := l.expr(e)
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, s)
+		}
+		return "std::vector<" + elem + ">{" + strings.Join(parts, ", ") + "}", nil
+	case *IndexExpr:
+		base, err := l.expr(x.X)
+		if err != nil {
+			return "", err
+		}
+		idx, err := l.expr(x.Index)
+		if err != nil {
+			return "", err
+		}
+		return "(" + base + ")[" + idx + "]", nil
+	case *SliceExpr:
+		base, err := l.expr(x.X)
+		if err != nil {
+			return "", err
+		}
+		sl, ok := types.Unalias(x.X.Type()).(*types.Slice)
+		if !ok {
+			return "", unsupported(x.Pos(), "切片表达式只支持 []T")
+		}
+		elem, err := cppType(sl.Elem(), x.Pos())
+		if err != nil {
+			return "", err
+		}
+		low := "0"
+		high := "((" + base + ").size())"
+		if x.Low != nil {
+			low, err = l.expr(x.Low)
+			if err != nil {
+				return "", err
+			}
+		}
+		if x.High != nil {
+			high, err = l.expr(x.High)
+			if err != nil {
+				return "", err
+			}
+		}
+		return "std::vector<" + elem + ">((" + base + ").begin() + " + low + ", (" + base + ").begin() + " + high + ")", nil
 	case *SelectorExpr:
 		if x.X != nil {
 			recv, err := l.expr(x.X)
@@ -986,6 +1093,17 @@ func (l *lowerer) call(c *CallExpr) (string, error) {
 	}
 	switch c.Builtin {
 	case "make":
+		if c.SliceType != nil {
+			elem, err := cppType(c.SliceType.Elem(), c.Pos())
+			if err != nil {
+				return "", err
+			}
+			n, err := l.expr(c.Args[0])
+			if err != nil {
+				return "", err
+			}
+			return "std::vector<" + elem + ">(static_cast<std::size_t>(" + n + "))", nil
+		}
 		elem, err := cppType(c.ChanType.Elem(), c.Pos())
 		if err != nil {
 			return "", err
@@ -1003,6 +1121,9 @@ func (l *lowerer) call(c *CallExpr) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if _, ok := types.Unalias(c.Args[0].Type()).(*types.Slice); ok {
+			return fmt.Sprintf("(%s).size()", arg), nil
+		}
 		if b, ok := types.Unalias(c.Args[0].Type()).(*types.Basic); ok && b.Info()&types.IsString != 0 {
 			return fmt.Sprintf("(%s).size()", arg), nil
 		}
@@ -1011,6 +1132,9 @@ func (l *lowerer) call(c *CallExpr) (string, error) {
 		arg, err := l.expr(c.Args[0])
 		if err != nil {
 			return "", err
+		}
+		if _, ok := types.Unalias(c.Args[0].Type()).(*types.Slice); ok {
+			return fmt.Sprintf("(%s).size()", arg), nil
 		}
 		return fmt.Sprintf("(%s).Cap()", arg), nil
 	case "close", "println", "print":
@@ -1067,6 +1191,12 @@ func cppType(t types.Type, at Pos) (string, error) {
 			}
 		}
 		return "", unsupported(at, "命名类型 %s（Phase C 只支持 sync/context/time 的已登记类型）", typeName(t))
+	case *types.Slice:
+		elem, err := cppType(tt.Elem(), at)
+		if err != nil {
+			return "", err
+		}
+		return "std::vector<" + elem + ">", nil
 	case *types.Chan:
 		elem, err := cppType(tt.Elem(), at)
 		if err != nil {
