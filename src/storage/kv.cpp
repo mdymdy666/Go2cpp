@@ -1072,8 +1072,26 @@ bool KV::Impl::Recover() {
   std::vector<std::pair<std::uint64_t, std::unique_ptr<SSTable>>> loaded;
   loaded.reserve(sst_files.size());
   for (const auto& f : sst_files) {
-    auto table = SSTable::Open(JoinPath(dir_, f.second), opt_);
+    const std::string sst_path = JoinPath(dir_, f.second);
+    auto table = SSTable::Open(sst_path, opt_);
     if (table == nullptr) {
+      if (opt_.repair_corrupt_sstables) {
+        // R3（opt-in）：隔离损坏段，保留其余数据可用性。重命名失败仍按
+        // fail-fast 处理——不能假装恢复成功却留下一个打不开的同名段。
+        const std::string quarantine = sst_path + ".corrupt";
+        std::error_code rename_error;
+        std::filesystem::rename(sst_path, quarantine, rename_error);
+        if (rename_error) {
+          SetError("corrupt sstable (quarantine failed): " + f.second);
+          return false;
+        }
+        GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("storage"))
+            << "SSTable " << f.second
+            << " is corrupt; quarantined as " << quarantine
+            << " (repair_corrupt_sstables=true), continuing with remaining "
+               "segments";
+        continue;
+      }
       SetError("corrupt sstable: " + f.second);
       return false;
     }

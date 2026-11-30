@@ -922,6 +922,54 @@ void TestCorruptWalBatchTolerance() {
   }
 }
 
+void TestCorruptSSTableRepair() {
+  const std::string dir = go2cpp_test::MakeTempDir("sst_repair");
+  {
+    Options opt;
+    opt.memtable_size = 16 * 1024;
+    opt.max_sstables = 8;
+    auto db = KV::Open(dir, opt);
+    CHECK(db != nullptr);
+    if (!db) return;
+    for (int i = 0; i < 5000; ++i) CHECK(db->Put(Key(i), Value(i)));
+    db->Close();
+  }
+  // 找到第一个 .sst 并截断成 8 字节，制造不可解析段。
+  std::string victim;
+  for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+    if (entry.path().extension() == ".sst") {
+      victim = entry.path().string();
+      break;
+    }
+  }
+  CHECK(!victim.empty());
+  if (victim.empty()) {
+    std::filesystem::remove_all(dir);
+    return;
+  }
+  std::error_code size_error;
+  std::filesystem::resize_file(victim, 8, size_error);
+  CHECK(!size_error);
+
+  {
+    // 默认严格：单段损坏 = Open 失败（不静默丢数据）。
+    auto strict_db = KV::Open(dir);
+    CHECK(strict_db == nullptr);
+  }
+  {
+    // opt-in：损坏段被隔离，其余段继续打开。
+    Options repair;
+    repair.repair_corrupt_sstables = true;
+    auto db = KV::Open(dir, repair);
+    CHECK(db != nullptr);
+    if (db) {
+      CHECK(std::filesystem::exists(victim + ".corrupt"));
+      db->Close();
+    }
+  }
+  std::filesystem::remove_all(dir);
+}
+
 int main() {
   TestBasic();
   TestBoundary();
@@ -932,6 +980,7 @@ int main() {
   TestOverwriteDeleteReverse();
   TestReopenAfterKill();
   TestSSTableDeleteOnClose();
+  TestCorruptSSTableRepair();
   TestClosedState();
   TestCloseReleasesSSTableHandles();
   TestOptionsVariants();

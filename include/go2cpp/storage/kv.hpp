@@ -64,6 +64,10 @@ struct Options {
   //   Stats::recover_records，被丢弃的批数见 Stats::recover_corrupt_batches。
   //   注意：损坏批本身不会半应用（恢复期先整批校验结构，再写 MemTable）。
   bool tolerate_corrupt_wal = false;
+  // true：打开时把无法解析的 SSTable 重命名为 `<name>.corrupt` 并告警，其余
+  // 段继续加载（单段损坏不再等于整库不可用）。默认 false = fail-fast：自动
+  // 跳过损坏段会让用户在不知情时丢数据，必须显式 opt-in 用于灾难恢复。
+  bool repair_corrupt_sstables = false;
 };
 
 // 原子批。序列化格式与 LevelDB WriteBatch 同构（count + 变长记录），
