@@ -2366,8 +2366,12 @@ function afterRender(route) {
   if (route.name === 'feed') {
     setupFeedObserver();
     if (state.feedRestore) {
-      window.scrollTo(0, Number(state.feedScroll) || 0);
+      const target = Number(state.feedScroll) || 0;
       state.feedRestore = false;
+      // 封面懒加载会撑高文档，单次 scrollTo 可能被浏览器截断到当时的
+      // 最大滚动高度；分几次校正（BUG-9）。
+      [0, 150, 400].forEach((delay) =>
+        window.setTimeout(() => window.scrollTo(0, target), delay));
     }
   }
   if (route.name === 'video') {
