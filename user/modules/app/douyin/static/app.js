@@ -487,9 +487,9 @@ function setupFeedObserver() {
 
 function commentHtml(comment, replies = [], orphan = false) {
   const reply = Number(comment.parent_id) > 0;
-  const selfName = AUTH.user ? String(AUTH.user.nickname || '') : '';
   const parentUser = reply ? String(comment.parent_user || '').trim() : '';
-  const showAt = Boolean(parentUser) && parentUser !== selfName;
+  // BUG-6：回复自己也要带 @昵称，不能因为 parentUser 等于当前用户就省略。
+  const showAt = Boolean(parentUser);
   const target = reply
     ? `<span class="reply-target"${parentUser ? ` data-parent-user="${esc(parentUser)}"` : ''}>回复${showAt ? ` @${esc(parentUser)}：` : '：'}</span>`
     : '';
