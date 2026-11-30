@@ -26,6 +26,23 @@
 
 ## 1. 代码正确性缺陷清单
 
+> **A 组收尾状态（2026-11-30，HEAD `fe48a60`）**：P1 3 条（C-1/C-2/C-3）代码已修；本轮为 C-2 补违约 Reader 回归（commit `fe48a60`），C-1/C-3 由既有 `test_bufio.cpp` 覆盖。C-10（构建注册）已修。P2：C-4 已修；C-5/C-6 文档化不修。P3：C-7/C-8/C-9 保留并文档化。
+>
+> | ID | 级别 | 最终状态 | 证据 |
+> |---|---|---|---|
+> | C-1 | P1 | **已修** | `reader.hpp:466-485` 超长行先 `DiscardLineRemainder()` 回到行边界再返回 `ErrTooLong`；`test_bufio.cpp:571-700` 覆盖超长行/连续超长/EOF 前超长 |
+> | C-2 | P1 | **已修**（本轮补回归） | `scanner.hpp:402-405` 显式 `IoErrShortWrite`；本轮新增 `OverreportingSource` 回归（`test_bufio.cpp:1106`）；变异 `false &&` → 252863 checks/8 failures 红，还原 0 |
+> | C-3 | P1 | **已修** | `scanner.hpp:262-267` 交付最后一 token 前清 EOF；`test_bufio.cpp:417` 等断言 `Scan()==true` 时 `Err()` 空 |
+> | C-4 | P2 | **已修** | 大块直写复用 `kMaxConsecutiveEmptyReads`（`writer.hpp:490`、`:611`、`:650`），与 FlushLinear 容忍度一致 |
+> | C-5 | P2 | **不修（文档化）** | `Write` 返回值语义已在 `writer.hpp:188-193` 明确「已拷入缓冲」；改 `Result<size_t>` 破坏 API |
+> | C-6 | P2 | **不修（文档化）** | `ReadString` 无长度上限与 Go 一致，`reader.hpp:33/418` 已标注「调用方必须限流」 |
+> | C-7 | P3 | **保留** | 空窗口 `ByteSpan` 的 `data()` 非空仅影响外部移植代码；本项目用 `at_eof` 参数 |
+> | C-8/C-9 | P3 | **保留** | `Peek` 不预读 / `ErrNegativeCount` 均为对齐 Go 的有意差异，文档已写明 |
+> | C-10 | P1（构建） | **已修** | `cmake/Go2CppModules.cmake:837` 定义 `go2cpp_bufio`，`cmake/Go2CppTests.cmake:1510-1555` 注册 4 个测试 target |
+>
+> 验证（本轮）：`g++ -std=c++20 -O2 -Iinclude -Itests tests/bufio/{test_bufio,test_bufio_api_cover,test_bufio_batch}.cpp` → checks **252863 / 76 / 67481，failures 全 0**；ASan+UBSan `go2cpp_bufio_test` → **0 报告**（`.build-fix-a-asan`）。
+
+
 审查范围：`reader.hpp`（701 行）、`writer.hpp`（668 行）、`scanner.hpp`（419 行）、`src/bufio/bufio.cpp`（211 行）。逐项检查 short read/write、token 过长、缓冲边界、Unread 状态、粘性错误、扩容。
 
 | ID | 位置 | 缺陷 | 影响 | 建议修法 | P 级 |

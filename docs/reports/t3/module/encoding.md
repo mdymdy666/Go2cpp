@@ -23,6 +23,20 @@
 
 ## 1. 代码正确性缺陷清单
 
+> **A 组收尾状态（2026-11-30，HEAD `24f0e90`）**：P1 = 0 条未闭（D1 前序已修：`csv.cpp` 三处改用 `m_comma`）。本轮修 P2 两条 D2/D3 + P3 一条 D6（commit `24f0e90`）；D4/D5 保留为文档化 P3。
+>
+> | ID | 级别 | 最终状态 | 证据 |
+> |---|---|---|---|
+> | D1 | P1 | **已修**（前序） | `csv.cpp:251/283/303` 全部用 `m_comma`；`test_csv.cpp` custom delimiter 场景 + 随机 CSV 往返 |
+> | D2 | P2 | **已修（本轮）** | `csv.cpp:281-296` EOF 前孤立 `\r` 按行结束消费；回归 `test_csv.cpp`「trailing CR at EOF」；变异 `false &&` → `test_csv.cpp:80` 红，还原绿 |
+> | D3 | P2 | **已修（本轮）** | `base64.cpp` 完整 quantum 循环遇 pad break + step3c 报 `i+4`；回归断言 `input byte 4`；变异去 step3c → `error != nullptr` 红，还原绿 |
+> | D4 | P3 | **不修** | `Binary::UintXX` 的 `noexcept` + 失败路径分配仅 Windows 低内存可达；去 noexcept 是 API 变更，文档标注 |
+> | D5 | P3 | **不修（文档化）** | `EncodedLen` 的 `n*2`/`n/3*4` 无符号回绕，输入接近 `SIZE_MAX` 不可分配；保留 Go 语义 |
+> | D6 | P3 | **已修（本轮）** | `Decode` 的 thread_local scratch 改直接 TLS 对象，线程退出释放；ASan/LSan 1164 B/8 allocs → **0** |
+>
+> 验证（本轮）：直编全测试 `all checks passed`；ASan+UBSan（`-O1 -g -fsanitize=address,undefined`）→ **0 报告**；bench 同窗口各 3 轮（`taskset -c 3`）：hex **-0.3%**、base64 **+0.8%**、csv **-3.3%**（均 ≤3%，CV<3.2%）。
+
+
 | # | 位置 | 影响 | 建议修法 | 级别 |
 |---|---|---|---|---|
 | D1 | `src/encoding/csv.cpp:283`、`:251`、`:303`（另 `:316` 注释） | **`CsvReader` 完全忽略构造时传入的 `comma`**：`Read()` 里所有分隔符判断硬编码 `','`，`m_comma` 只被 `Comma()` 读取。实测 `CsvReader("a;b\nc;d\n", ';')` 返回 1 个字段 `"a;b"`（应为 2 个），`Comma()` 却返回 `';'`，属「静默错误结果」 | 3 处 `','` 改为 `m_comma`；`separator == ','` 改 `separator == m_comma`；补 `;`/`\t` 分隔符测试 | **P1** |

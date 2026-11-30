@@ -511,6 +511,18 @@ python3 scripts/scan_public_api.py --max 400
 
 ## 8. 代码正确性缺陷清单
 
+> **A 组收尾状态（2026-11-30，HEAD `fe48a60`）**：**P1 3/3 已修**，每条都有新增测试 + 独立变异红/还原绿；P2 1/7 已修，其余 6 条逐条不修理由；P3 0/5（文档/优化/设计边界）。本轮未改 `src/distributed`，仅复核 §8 处置结论（详见本文件后续「处置」小节）。
+>
+> | ID | 级别 | 最终状态 | 证据 |
+> |---|---|---|---|
+> | §8.1-1 | P1 | **已修** | `JoinElection` 落盘失败删除候选/租约并按 id 校验后重算 leader；`TestJoinElectionRollbackOnPersistFailure`；变异删回滚 → candidates/leader 非空，RUN_EXIT:1 |
+> | §8.2-5 | P1 | **已修** | `lease_session.cpp::MarkLostState`、`election.cpp::UpdateCache` 全 try/catch + `LeaseCallbackError()` 计数；三条测试含后台心跳触发；变异删 catch → terminate / RUN_EXIT:134 |
+> | §8.3-9 | P1 | **已修** | `detail::EraseServiceIndexIfOwned` 仅当索引指向本 lease id 才删；`TestRollbackEraseChecksLeaseId`；变异去 id 条件 → check failed / RUN_EXIT:134 |
+> | §8.1-2 | P2 | **已修** | 保存 `LeaseRecord before` 失败恢复 + 补 `m_dirty` 根因；`TestJoinElectionRenewRollbackOnPersistFailure`；变异删恢复 → remaining 断言红 |
+> | §8.1-3/4、§8.2-6、§8.4-13/14 | P2 | **不修** | 分别为：const 查询路径锁升级、Raft term/quorum 架构、Release API 破坏、IWalBackend 抽象、POSIX flock+Windows 分支；均需独立任务 |
+> | §8.2-7/8、§8.3-10/11/12、§8.4-15 | P3 | **不修** | 文档说明项/设计边界/优化项，逐条理由见本文件「P3 0/5」汇总 |
+
+
 ### 8.1 选举状态机（任期/投票）
 
 | P | 缺陷 | file:line | 影响 | 建议 |

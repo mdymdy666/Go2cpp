@@ -497,6 +497,20 @@ python3 /mnt/e/CodexWorkspace/Go2Cpp/.dsh_tmp/patch_bento_docs.py  # 一次性�
 
 ## 8. 正确性缺陷清单（第 6 批，2026-11-18，审查基线 `489e7e4`）
 
+> **A 组收尾状态（2026-11-30，HEAD `fe48a60`）**：§8 的 8 条逐条复核；P1 = 0 条，P2 已修 3 条 / 不修 2 条，P3 已修 1 条 / 不修 2 条。本轮未改 `src/bento`（前序轮次已完成），只复核证据。
+>
+> | ID | 级别 | 最终状态 | 证据 |
+> |---|---|---|---|
+> | B-01 | P2 | **已修**（前序） | `ws_server.hpp` 全限定 `::go2cpp::net::`；`test_bento_hardening.cpp` include 顺序回归；变异还原 1 处 → 编译失败 |
+> | B-02 | P2 | **已修**（前序） | `http_server.cpp:677` 末条响应置 `close`；回归断言 `Connection: close`（`test_bento_hardening.cpp:228`）；变异删判定块 → 1/89 红 |
+> | B-03 | P2 | **不修** | 每连接读超时/连接级限流需 IOManager 定时器 + socket deadline 统一改造，波及 keep-alive/SSE/背压；`http_server.hpp:26` 已自述未实现 |
+> | B-04 | P2 | **已修（默认值）/ 子项不修** | `ws_server.hpp:144-152` 默认收紧 1 MiB 帧 / 8 MiB 消息（回归 `:291-294`）；「先 resize 后读」与连接级记账属 base `network`，超出本模块所有权 |
+> | B-05 | P2 | **不修** | 抽 `IPeerTransport`/`IRelayLink` 是架构重构（改 22 处 case + 全部真 socket 测试），非缺陷修复；现状由 `static_assert` 锁定（`test_bento_hardening.cpp:300-316`） |
+> | B-06 | P3 | **已修**（前序） | 新增 `ToGo2CppPreservingChain()`（`bridge.hpp:367-457`），旧入口兼容；回归 `test_bento_hardening.cpp:380-457`；变异 → 3 条红 |
+> | B-07 | P3 | **不修** | 删死代码 + `worker_threads`→`io_threads` 改名属 public API 破坏，需迁移说明与评审 |
+> | B-08 | P3 | **不修** | handler/fiber 内 `Stop()` 防护需 `io::IOManager` 暴露「当前是否在事件循环」查询，跨模块所有权 |
+
+
 > 审查期间 HEAD 前进到 `ec603b4`（其他模块提交）；`git diff 489e7e4..ec603b4 -- src/bento include/go2cpp/bento` **为空**，故本报告全部 file:line 与 435 的 API 统计不受影响。
 
 - **审查范围**：`src/bento/**`（44 个 .cpp）+ `include/go2cpp/bento/**`（50 个头文件）；`src`/`include` 本轮**只读**，缺陷只记录不修。

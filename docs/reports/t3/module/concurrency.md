@@ -520,6 +520,21 @@ t3_defaults_probe.cpp、t3_stats.py），任务结束前删除。
 
 ## 8. 代码正确性缺陷清单（模板 §1，本次追加）
 
+> **A 组收尾状态（2026-11-30，HEAD `fe48a60`）**：P1 = 0 条未闭。C-01 已修（commit `5bd7a4c`：通道析构销毁环内元素，SPSC/Vyukov/locked 三实现 + Tracked 8 场景，变异 18 红）；`FastChannel` 已在 `803731d`/`bc3cf88` 重命名为 `Channel`，本表 C-02/C-03 的载体（`fast_channel.hpp`）已不存在，语义随重命名后的 `channel.hpp` 继承。C-04～C-07 为 P2/P3 维护性项，未做架构重构，保留理由如下。
+>
+> | ID | 级别 | 最终状态 | 证据 / 理由 |
+> |---|---|---|---|
+> | C-01 | P1 | **已修** | `5bd7a4c`：`~Channel`/`Close` 按 `dequeue_pos..enqueue_pos` 逐槽 `Destroy()`；`Tracked` 8 场景 + 变异 failures=18 红 |
+> | C-02 | P2 | **随重构处置（未单测）** | `FastChannel` 已重命名为 `Channel`，`Send` 关闭路径语义见 `channel.hpp`；无独立「关闭时丢弃计数」测试，列为残余风险 |
+> | C-03 | P2 | **保留（契约约束）** | SPSC 单生产者由类名/注释约束，无运行时断言；加断言需 debug 分支，未做 |
+> | C-04 | P2 | **不修** | 6+ 处 `WakePolicy` 内联分派抽单一入口属调度器重构，影响 A/B 基线与 18 个分派点；独立任务 |
+> | C-05 | P3 | **不修（文档项）** | `SendUntil`/`RecvUntil` 为 private，文档表述已在 `context-channel.md` 修正，不改代码 |
+> | C-06 | P3 | **不修（注释项）** | 注释补 `kUnsupported` 属文档改动，未随本轮提交 |
+> | C-07 | P3 | **不修** | GState 迁移集中化 + debug 断言属状态机重构，风险高于收益 |
+>
+> 验证（本轮）：未改 `src/concurrency`、`include/go2cpp/concurrency`，未重跑该模块测试（构建成本）；P1 结论引用 `5bd7a4c` 自带的 6/6 ctest + 变异证据。
+
+
 > **审查范围**：`include/go2cpp/concurrency/fast_channel.hpp`（1,630 行，逐段读）、
 > `include/go2cpp/concurrency/channel.hpp`（Send/Recv/TrySend/Close/SelectValue 段）、
 > `src/concurrency/scheduler.cpp`（唤醒策略与 GState 迁移）、`src/concurrency/fiber.cpp`

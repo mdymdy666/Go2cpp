@@ -76,6 +76,25 @@
 
 ## 8. 代码正确性缺陷清单
 
+> **A 组收尾状态（2026-11-30，HEAD `992a165`）**：P1 = 0 条未闭（D-01 `C44` 前序已修）。本轮修 P2 两条：D-04（监听线程创建失败回滚，commit `992a165`）、D-08（配置文件 16 MiB 上限 + 回归 + 变异，`992a165`）。其余 P2 逐条给不修理由（均需行为兼容评审或跨平台改造）。
+>
+> | ID | 级别 | 最终状态 | 证据 / 理由 |
+> |---|---|---|---|
+> | D-01 | P1 | **已修**（前序 `C44`） | generation + active 计数；`test_config_api.cpp::ScenarioWatcherRestartFromListener` 79 checks/0；变异删 generation 校验 → 2 条红 |
+> | D-04 | P2 | **已修（本轮）** | `config.cpp:StartWatcher` 线程创建包 try/catch：失败递增 generation、`m_watching=false`、返回 false+error，异常不再逸出；线程创建失败无法单测注入，属代码级修复 |
+> | D-08 | P2 | **已修（本轮）** | `ReadFileContents` 读取前 `file_size > 16 MiB` 拒绝；回归 `ScenarioWatcherOversizeFileRejected`（17 MiB → 拒绝 + error 含「过大」+ Watching false）；变异去上限 → checks=102/failures=3，还原 0 |
+> | D-02 | P2 | **不修** | 跨字段校验需 `SetValue` 取事务锁，存在递归锁/回调重入风险；需独立并发评审 |
+> | D-03 | P2 | **不修（文档约束）** | 监听回调内同步等 `StopWatcher` 会死锁；提供 `StopWatcherFor(timeout)` 属 API 变更 |
+> | D-05 | P2 | **不修** | 启动失败恢复旧监听需保存/重启旧 path+interval，存在递归失败窗口；已在 error 文案层面可诊断，未改 |
+> | D-06 | P2 | **不修** | 未知/重复键告警需 `LoadFromIni` 返回 ignored_keys（API 变更） |
+> | D-07 | P2 | **不修** | 临时文件名 + `O_EXCL|O_NOFOLLOW` + fsync 目录需跨平台分支与安全评审，独立任务 |
+> | D-09 | P2 | **不修** | 事务内二次校验（TOCTOU）需 `ApplyString` 已校验重载，改动写入路径 |
+> | D-12 | P2 | **不修** | 发布阶段异常回滚需重排 listeners 复制顺序，属极端内存压力路径 |
+> | D-10/D-11/D-13/D-14/D-15/D-16 | P3 | **不修（文档/边界）** | 节标题注释、异常契约、`.lock` 协议、NUL、向量上限、SetValue 时序均为文档或防御性边界项 |
+>
+> 验证（本轮）：`go2cpp_config_api_test` → **checks=102 failures=0**；ASan+UBSan 同目标 → **0 报告**；变异 D-08 → 3 条红、还原绿（`.build-fix-a`）。
+
+
 审查范围：`src/config/config.cpp`（1384 行）、`include/go2cpp/config/config.hpp`（808 行）、
 `config_codec.hpp`、`watch.hpp`、`so_manifest.hpp`、`so_reloader.hpp`、`env.hpp`。
 `src/` 与 `include/` 在本任务中**只读**，下列缺陷**全部未修**，只给 P 级与修法建议。

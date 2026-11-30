@@ -566,6 +566,23 @@ FILE diagnostic_protocol.hpp      methods=9
 
 ## 8. 代码正确性缺陷清单（大任务 4 追加，2026-11-18）
 
+> **A 组收尾状态（2026-11-30，HEAD `fe48a60`）**：P1 = 0 条未闭（#1 已修）。11 条 = 修 8（#1/#2/#3/#5/#6/#8/#9/#10）+ 不修 3（#4/#7/#11），其中 5 条带变异红绿（#1/#3/#5/#8/#9）；#2/#6/#10 为代码级修复但 OFF 构建无红绿证据（如实保留）。本轮未改 `src/debug`，仅复核 §8.4 处置表。
+>
+> | ID | 级别 | 最终状态 | 证据 / 理由 |
+> |---|---|---|---|
+> | #1 | P1 | **已修** | `debug_events.hpp` Push/PushBatch 生产者互斥；`test_debug_events.cpp` 场景 7（8×8000）64000 守恒；变异删锁 → `popped == seen.size()` 红 |
+> | #2 | P2 | **已修（ON 构建未验证）** | `m_detached_threads` + Stop 3s 有界等待 + `active_subscribers()`；默认 `GO2CPP_DEBUG_DUMP=OFF` 不编译该路径，遗留 ON 回归 |
+> | #3 | P2 | **已修** | `poll_mutex`/`active_dumps`/`poll_cv`；场景 9 断言 Uninstall 阻塞 ≥80ms；变异删 wait → 2 条红 |
+> | #4 | P2 | **不修** | 环形覆盖 dropped 计数需改 EventRing 热路径 + 导出 + SUBSCRIBE 协议字段，协议兼容评审后单独做 |
+> | #5 | P2 | **已修** | waiting 键改 `(id, task_id)`；场景 8 `Waiting().size()==2`；变异改回 `(id,0)` → 1 条红 |
+> | #6 | P3 | **已修（未验证）** | `m_lifecycle_mutex` 串行 Start/Stop；需 ON+TSAN 并发启停用例 |
+> | #7 | P3 | **不修** | `Start()==true` 是既有契约，HTTP 为附加能力，`http_last_error()` 已可诊断 |
+> | #8 | P3 | **已修** | `NormalizeCapacity`（1..2^18）；场景 8；变异恒等返回 → 3 条红 |
+> | #9 | P3 | **已修** | 同 #3 的 poll_mutex；场景 8 `max_in_dump==1`；变异删锁 → 红 |
+> | #10 | P3 | **已修（无自动化）** | events 段失败并入 error + `DumpIni` try/catch；缺「仅事件段失败」注入点 |
+> | #11 | P3 | **不修** | 线程局部暂存跨线程排空是设计代价，头文件已声明 |
+
+
 > **审查基线**：`feat/isolated` / `cca9cea`（真树 `/UserData/CodexWorkSpace/Go2cpp`）。
 > `src/debug` 与 `include/go2cpp/debug` **只读**，本节只记录缺陷与建议，不改源码。
 > 行号以 `cca9cea` 为准；本轮没有全量重建（§9.2 说明），缺陷结论来自代码阅读 + 已有测试证据。

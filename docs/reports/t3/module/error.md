@@ -22,6 +22,18 @@
 
 ## 1. 代码正确性缺陷清单
 
+> **A 组收尾状态（2026-11-30，HEAD `fe48a60`）**：**P1 2/2 已修**（C-01 静态析构、C-02 深 Join 递归），P2 C-03/C-04 已修；C-05/C-06 为文档化 P3。修复记录见 `docs/reports/t3/error-gap.md` §0（旧报告「记录不修」结论已过时）。本轮未改 `include/go2cpp/error`，仅复核。
+>
+> | ID | 级别 | 最终状态 | 证据 |
+> |---|---|---|---|
+> | C-01 | P1 | **已修** | `DestroyTable()`/`CurrentErrorSlot()` 改 leaky singleton（`error.hpp:792/1494`），静态析构顺序不再 UAF |
+> | C-02 | P1 | **已修** | `JoinError::Message()` 显式工作表先序展开（`error.hpp:994-1030`），10 万层不爆栈；输出与原递归逐字节一致 |
+> | C-03 | P2 | **已修** | `WrappedError::Message()` 单层循环展平（`error.hpp:900-940`），栈深 O(1)，替换每 32 层递归 |
+> | C-04 | P2 | **已修** | `FromWinSockError` 校验 10004–11004、`FromWin32Error` 上界校验（`code.hpp:216-230`），非法输入返回 `kUnknown`，消除有符号溢出 UB |
+> | C-05 | P3 | **不修（文档化）** | errno=0 往返丢失已在契约注明「0 非法」 |
+> | C-06 | P3 | **保留** | 双轨 `IsWrappedError` 已在 `error.hpp:21-31` 声明不可混用 |
+
+
 > 方法：通读 `error.hpp`（1496 行）、`legacy.hpp`/`legacy.cpp`、`code.hpp`、`registry.hpp`、
 > `error_local.hpp`；用 10 万层深链 + 5 轮基线实测边界。`src`/`include` 只读，全部「记录不修」。
 
