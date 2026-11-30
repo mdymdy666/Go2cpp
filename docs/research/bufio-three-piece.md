@@ -1,5 +1,7 @@
 # bufio 三件套①证据（⑤，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，代码 HEAD `4446033`（阶段④两项提交后）。
 > 独立构建 `.build-buf9`（Release，`GO2CPP_BUILD_TESTS=ON`，g++ 13.3.0）；`taskset -c 2`；loadavg 1.2–3.1。
 > 基准源码：`bench/bufio/bench_bufio_paths.cpp`（objdump/cachegrind 入口）、

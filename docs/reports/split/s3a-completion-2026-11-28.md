@@ -1,5 +1,7 @@
 # S3a 完成报告：json 切割就绪（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 依据 `docs/plans/module-split-plan.md` P1–P3 与 S3a 五项；产出在**主项目内**完成（P2 原则）。
 > HEAD：见 `git log -1`（本报告提交时）。
 

@@ -1,5 +1,7 @@
 # distributed 工业实现调研（2026-11-29，distributed 九阶段 ①）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，
 > 写作 HEAD `2edb520`。目标：为「日志批量复制 / 选举超时随机化 / 快照传输」三项架构补强找到可抄的骨架，
 > 同时明确**不能抄**的部分（本模块是租约协调者，不是完整 Raft 共识）。

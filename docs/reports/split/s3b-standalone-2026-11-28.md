@@ -1,5 +1,7 @@
 # S3b 完成报告：json 独立项目切割（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 主仓基线：`fac668f`（S3a 完成）；产出 **`/UserData/CodexWorkSpace/json-standalone`**（独立可编译运行）。
 > 原则：P1 依赖闭包（json + error 最小集）/ P2 主项目先完成 / P3 门槛（S3a 报告）。
 

@@ -1,4 +1,6 @@
 # concurrency-standalone 同步报告（A6，2026-11-30）
+
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
 ## 结论
 完成。主仓 concurrency 九阶段改动已同步到 `/UserData/CodexWorkSpace/concurrency-standalone`；
 clean build、15/15 ctest、3/3 示例通过；SelectCase 实测 64 B。

@@ -1,5 +1,7 @@
 # net 模块工业真源码调研（阶段①，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp` @ `cd1dbb3`（feat/isolated），**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本。
 - 取源：网络经 Windows 侧 `urllib` 拉官方 master/v1.x 原文（快照 2026-11-29，nginx 2472 行、libuv `unix/tcp.c` 677 行、
   `unix/stream.c` 1630 行）；Beast 用本机安装头 `/usr/include/boost/beast/http/detail/basic_parser.ipp`（849 行）。

@@ -1,5 +1,7 @@
 # io 模块工业真源码调研（阶段①）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp` @ `9e328d7`（feat/isolated）
 - 读法：本地已安装真源码（Asio 头文件 `/usr/include/boost/asio/detail/impl/epoll_reactor.ipp`）；
   libuv/liburing/Seastar 由 Windows 侧 `urllib` 拉取官方 master/v1.x 原文到 `.dsh_tmp/iosrc/` 后逐段读，

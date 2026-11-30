@@ -1,5 +1,7 @@
 # media-standalone 裁剪验证报告（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 产物 `/UserData/CodexWorkSpace/media-standalone`（新建；主仓仅新增本报告与 deps 报告，源码零改动）。真树 `Go2cpp`，分支 `feat/isolated`，HEAD `ad01b3c`；模板 `json-standalone` + `net-standalone`；命名空间 `g2cmedia`。
 
 ## 1. 产物结构

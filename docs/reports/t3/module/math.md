@@ -1,5 +1,7 @@
 # math 模块工业级验收（大任务 3 · 模块 math）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 模块：`go2cpp::math`（`src/math/math.cpp` 223 行）+ `go2cpp::rand`（`src/math/rand.cpp` 427 行）
 > 真树：`/UserData/CodexWorkSpace/Go2cpp`（分支 `feat/isolated`，HEAD `f558473`；不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）
 > 验证日期：2026-11-18；构建目录：`.build-p204`（Release `-O3 -DNDEBUG`，`BUILD_SHARED_LIBS=ON`）

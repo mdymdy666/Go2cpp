@@ -1,5 +1,7 @@
 # log 模块差距矩阵（九阶段 ②，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，基线 HEAD `38a326c`（①调研已落盘）。
 > 口径：项目 15 维（架构 4 + ⑤ objdump + ⑥ perf + ⑦ 18 类 + L1–L6 + ⑭ CV + ⑮ 2 库），✅=0／🟡=0.5／❌=1，满分 15。
 > 关键事实：`log` 现状 **0/15**——`include/go2cpp/log.hpp` 仅 4 行转发（`:1-4`），**无** `src/log/`、`tests/log/`、`bench/log/`、`docs/reports/t3/module/log.md`；16 个编译单元经它间接拿到 `logging`。`logging` 已达标（`81206bc`），且**没有**编译期 level 裁剪：`GO2CPP_LOG_INFO(l)` 展开为 `LogLine(l, ...).stream()`（`include/go2cpp/logging/log.hpp:1310-1319`），`Level::Off` 也先构造对象、求值 `<<` 实参。

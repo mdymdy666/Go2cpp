@@ -1,5 +1,7 @@
 # json-standalone 同步主仓 6f00001（2026-11-30）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`，`feat/isolated` @ `13385f4`
 - 来源 commit：`6f00001` `perf(json): dump 走池直读 + 分块整段写，1.296x 超线项落地`
 - 目标：`/UserData/CodexWorkSpace/json-standalone`（非 git，`g2cjson` 命名空间）

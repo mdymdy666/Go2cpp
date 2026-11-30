@@ -1,5 +1,7 @@
 # log 模块工业调研（九阶段 ①，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse --show-toplevel` 核对，非 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，开工 HEAD `c359751`。
 > 对象界定：`log` 与 `logging` 是**不同模块**。`logging`（`include/go2cpp/logging/log.hpp` 1319 行 + `src/logging/log.cpp` 1795 行）已于 `81206bc` 完成九阶段重滚；`log` 现状只有 4 行兼容转发头 `include/go2cpp/log.hpp`（`#include "go2cpp/logging/log.hpp"`），被 20+ 编译单元包含（`src/network/socket.cpp:16`、`src/concurrency/scheduler.cpp:40`、`include/go2cpp/runtime.hpp:33`、`include/go2cpp/config/config.hpp:47` 等）。
 > 因此 log 的缺口不在「再写一个运行期日志库」，而在 logging 缺的三件事：**编译期 level 裁剪**、**宏展开零开销（level 关闭 0 指令）**、**sink 注册表**。下文只抄这三件，其余不抄。

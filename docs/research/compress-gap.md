@@ -1,5 +1,7 @@
 # compress 模块 · 差距矩阵与二次滚动（九阶段 ②③）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `2c6b4f9`（2026-11-29），分支 `feat/isolated`。
 > 读代码来源：`include/go2cpp/compress/**`（8 头 + detail 3）、`src/compress/*`（6 文件 3,432 行）、
 > `tests/compress/*`（12 文件 3,771 行）。判据沿用 `96-task3-plan.md` 与

@@ -1,4 +1,6 @@
 # standalone 命名空间改为 g2c 前缀（2026-11-28）
+
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
 - 决策：用户 2026-11-28 决定 `json / hash / error / frame / net` 五个 standalone 项目统一使用 `g2c<模块>` 顶层前缀，
   消除多库共存时 `go2cpp::error` / legacy `go2cpp` 等符号的 multiple definition（实证见 [symbol-conflict-2026-11-28.md](symbol-conflict-2026-11-28.md)）。
 - 环境：WSL2 / GCC 13.3.0 / CMake / Release；每项目独立 `rm -rf build` 后重建。

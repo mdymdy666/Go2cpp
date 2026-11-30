@@ -1,5 +1,7 @@
 # reflect 工业源码调研（阶段 1）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `258889f`。抓取时间 2026-11-29。
 > 取证方式：**读真源码**。本地 `/usr/local/go/src/reflect`（go1.27.1）、`/usr/include/boost/pfr`（Boost 1.83）；
 > serde 无本地副本，读 GitHub master 同文件（链接即文件）。行号对应当次抓取版本。

@@ -1,5 +1,7 @@
 # 模块 `os` 工业级验收报告（T3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（WSL Ubuntu，**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - 分支 / HEAD：`feat/isolated` / `3da0a94`
 - 审查范围：`src/os/**`（含 `monitor/`，17 个实现文件 ≈13.7k 行）、`include/go2cpp/os/**`（≈4.3k 行）、`tests/os/**`

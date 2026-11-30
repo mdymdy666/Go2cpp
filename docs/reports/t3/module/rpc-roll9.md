@@ -1,5 +1,7 @@
 # rpc 九阶段重滚（2026-11-29，阶段 1–4 + ⑤部分）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse --show-toplevel` 核对；**不是** `E:\CodexWorkspace\Go2Cpp`），
 > 分支 `feat/isolated`，开工 HEAD `966fc43`（≥ `8c93e6c`），独立构建 `.build-rpc9`（1214 目标，rc=0）。
 > 本轮只改 `src/rpc/**`、`include/go2cpp/rpc/**`（未改）、`tests/rpc/**`（未改）、`bench/rpc/**`、

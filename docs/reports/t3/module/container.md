@@ -1,5 +1,7 @@
 # container 模块工业级验收报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 模块：`container`（Go `container/heap`、`container/list`、`container/ring` + groupcache `consistenthash`）
 > 分支：`feat/isolated`　HEAD：`f558473`　验收日期：2026-11-18
 > 代码范围：`src/container/container.cpp`（39 行，仅自包含检查）、`include/go2cpp/container/{heap,list,ring,consistent_hash,container}.hpp`（1297 行）

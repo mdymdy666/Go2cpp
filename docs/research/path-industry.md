@@ -1,5 +1,7 @@
 # path 工业源码调研（阶段 1）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，写作 HEAD `80cd518`。
 > 取证：**读真源码**——Go 1.27.1 本机 `/usr/local/go`；Rust 1.83 `library/std/src/path.rs`；Boost.Filesystem 1.83
 > `src/path.cpp` + 本机 `/usr/include/boost/filesystem/path.hpp`。行号对应当次抓取版本。只回答：结构 / 抄什么 / 不抄什么。

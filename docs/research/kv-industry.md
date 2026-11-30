@@ -1,5 +1,7 @@
 # kv 工业实现调研：WriteBatch / 批量 fsync / 分裂与预取
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 对象：RocksDB、LevelDB、LMDB。目的：为 `src/storage/kv.cpp`（LSM：WAL → MemTable → SSTable）找三处可抄/不可抄。
 方法：只读上游源码（路径与 URL 见下），不引入依赖。
 

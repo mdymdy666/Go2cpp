@@ -1,5 +1,7 @@
 # json 二次滚动：逐项回代码复核（③，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 /UserData/CodexWorkSpace/Go2cpp，HEAD 507ac1d。目的：把 rest24 的「未达标」按代码重判类型（A 没做/B 证据不足/C 超线/D 口径偏差/E 环境），修正文档误判。
 > 只读：src/json、include/go2cpp/json、tests/json、docs/reports/t3。未改代码。
 

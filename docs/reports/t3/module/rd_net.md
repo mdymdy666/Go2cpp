@@ -1,5 +1,7 @@
 # rd_net 模块工业级验收报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 仓库：`/UserData/CodexWorkSpace/Go2cpp`（真树；**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - 分支 / HEAD：`feat/isolated` / `32f795f`
 - 验收时间：2026-11-18；报告路径：`docs/reports/t3/module/rd_net.md`

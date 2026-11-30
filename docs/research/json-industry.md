@@ -1,5 +1,7 @@
 # json 工业实现调研（①，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 /UserData/CodexWorkSpace/Go2cpp（不是 E:\CodexWorkspace\Go2Cpp 旧副本），分支 feat/isolated，HEAD 37ed83a。
 > 只读调研，未改代码。三库均本机可核：simdjson 3.6.4（deb 解包）、RapidJSON 1.1.0（apt）、nlohmann 3.11.3（apt）。
 

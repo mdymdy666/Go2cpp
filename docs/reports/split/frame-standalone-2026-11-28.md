@@ -1,5 +1,7 @@
 # frame-standalone（S4 第三模块切割）报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 日期：2026-11-28；产出：`/UserData/CodexWorkSpace/frame-standalone`（非 git 仓库，22 个源文件）
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - 复制基准与验证 HEAD：`b0f1b6b39a65b3c80c770971874cced3e88630c9`（`feat/isolated`）

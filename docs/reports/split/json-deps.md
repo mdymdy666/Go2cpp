@@ -1,5 +1,7 @@
 # json 模块依赖分析（S3a · 只读）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - 分支/HEAD：`feat/isolated` @ `d0218f1`；工作树仅未跟踪 `scripts/run_tunnel_pair.py`
 - 范围：`src/json/`（8 个 .cpp）+ `include/go2cpp/json/`（19 个头，含 kstd 2 个）+ 转发头 `include/go2cpp/json.hpp`

@@ -1,5 +1,7 @@
 # frame 模块 · 差距矩阵（九阶段 ②）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `cd1dbb3`，2026-11-29。
 > 方法：逐行读 `include/go2cpp/frame/frame_codec.hpp`（395 行）、`src/frame/frame_codec.cpp`（411 行）、
 > `tests/frame/*`，对照 `docs/research/frame-industry.md` 的三库机制。行号以 HEAD 实测为准。

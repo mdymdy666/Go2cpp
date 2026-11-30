@@ -1,5 +1,7 @@
 # kv（storage）模块验收报告 · 九阶段重滚（第二轮补全）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`。
 > 本轮 HEAD：`0600b1c`（基线 `39e7a1f` ≥ `2f0e17a` + `e40ec6f`）。
 > 构建目录 `.build-kv9b`（独立；Release + `GO2CPP_BUILD_TESTS=ON` + `GO2CPP_WITH_KV=ON`）。

@@ -1,5 +1,7 @@
 # math 模块工业调研（阶段①，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（分支 `feat/isolated`，HEAD `37ed83a`）。
 > 范围：musl libm / glibc libm / Eigen 的初等函数与批量 API；对照本模块
 > `include/go2cpp/math/math.hpp`（26 个 libm 转发 + Max/Min 位实现）与

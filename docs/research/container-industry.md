@@ -1,5 +1,7 @@
 # container 模块工业实现调研（folly / absl / boost）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse --show-toplevel` 核对，**不是** `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，基线 `4cdd008`，2026-11-29。
 > 方法：读官方仓库公开头文件与设计文档（URL 见各节）+ 本机 `boost/container/flat_map.hpp`（Boost 1.8x，`/usr/include`）实读；**未构建、未跑基准**。目的：为 `flat_map`（开放寻址）、`small_vector`（SSO）、迭代器零开销定实现口径。
 

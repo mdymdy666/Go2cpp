@@ -1,5 +1,7 @@
 # config 工业调研（九阶段①，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：真树 `/UserData/CodexWorkSpace/Go2cpp` @ `da6be70`，分支 `feat/isolated`。
 > 目的：为 config 的三项候选架构改动（watch 批量事件合并 / 配置合并事务性 / env 前缀批量解析）
 > 找工业参照，只记录「文件:函数 + 抄什么/不抄什么」。

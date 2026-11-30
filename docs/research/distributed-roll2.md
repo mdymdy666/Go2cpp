@@ -1,5 +1,7 @@
 # distributed 二次滚动（九阶段 ③，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp`），HEAD `2edb520`，分支 `feat/isolated`。
 > 输入：`docs/research/distributed-industry.md`（①）、`docs/research/distributed-gap.md`（②）、
 > `docs/reports/t3/three-piece-why-rest24-2026-11-29.md:71`。输出：可执行滚动计划（本轮 / 下轮），每项带落点与验收。

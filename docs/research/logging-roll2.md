@@ -1,5 +1,7 @@
 # logging 二次滚动（③ 滚动决策）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 2026-11-29，HEAD `966fc43`。输入：`logging-industry.md`（①）、`logging-gap.md`（②）、
 > `three-piece-audit-2026-11-29.md` 的 15 项口径。目标：把「缺 6.5 项」拆成本轮可交付的
 > 最小闭环，**只做能出数字的部分**，其余明确落 backlog。

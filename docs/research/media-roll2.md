@@ -1,5 +1,7 @@
 # media 二次滚动：从 T2 四维到九阶段（2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，HEAD `884420f`。
 > 输入：`docs/reports/t3/t2-4dim-final-2026-11-29.md`（T2 四维）、`docs/research/media-gap.md`（本轮差距矩阵）、
 > `docs/reports/t3/three-piece-why-rest24-2026-11-29.md:media`（九阶段缺口归因）。

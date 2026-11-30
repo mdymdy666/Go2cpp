@@ -1,5 +1,7 @@
 # math 差距矩阵（阶段②，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `37ed83a`（feat/isolated），**不是** `E:\CodexWorkspace\Go2Cpp`。
 > 基线：`three-piece-why-rest24-2026-11-29.md:72`（math 7.5/10，`1❌2🟡3❌4🟡5🟡6❌7❌10🟡12🟡15❌`）。
 > 读法：只读 `src/math/**`、`include/go2cpp/math/**`、`tests/math/**`、`module/math.md`；行号为当前 HEAD，

@@ -1,5 +1,7 @@
 # os 模块工业真源码调研（阶段①，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp` @ `80cd518`（feat/isolated），**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本。
 - 读法：未在本地 clone 三库；按官方仓库**公开源码路径 + 稳定函数名**整理（URL 可复核），行号不写死（会随主分支漂移）。
   对照对象：`src/os/proc.cpp`（2532 行）、`src/os/file.cpp`（1565）、`src/os/dir.cpp`（563）、`include/go2cpp/os/**`（≈4.3k 行）。

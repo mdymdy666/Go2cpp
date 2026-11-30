@@ -1,5 +1,7 @@
 # media 差距矩阵与所有权契约（2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，HEAD `884420f`。
 > 只读代码分析 + 已有实测；数字来源 `docs/reports/t3/module/media.md`（2026-11-17 基线）与本轮复核。
 > 对齐九阶段：①调研→`media-industry.md`；②差距→本文；③滚动→`media-roll2.md`；④开发→SRTP 批量/RTCP 单缓冲；⑤三件套→报告 §10。

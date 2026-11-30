@@ -1,5 +1,7 @@
 # concurrency 差距矩阵（代码核对版，2026-11-29，HEAD 9e328d7）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 方法：只读 `src/concurrency/**`、`include/go2cpp/concurrency/**`、`tests/concurrency/**`，
 > 逐机制定位 `file:line`；不采信旧报告结论。工作量 S≤0.5 天 / M 0.5–2 天 / L>2 天。
 

@@ -1,5 +1,7 @@
 # hash-standalone 同步报告：主仓 hash 九阶段改动
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 主仓：`/UserData/CodexWorkSpace/Go2cpp` @ `feat/isolated` / `dfaf577`；hash 来源 `773946c`（hash 目录无后续 commit）
 - 目标：`/UserData/CodexWorkSpace/hash-standalone`（非 git，命名空间 `g2chash`）；任务 TODO A2
 

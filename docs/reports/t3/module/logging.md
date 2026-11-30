@@ -1,5 +1,7 @@
 # logging 模块三阶段审查（大任务 3 · 重做版）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **审查对象**：`src/logging/log.cpp`（1470 行）、`include/go2cpp/logging/log.hpp`（1187 行）、
 > `include/go2cpp/logging/rotate.hpp`（1025 行）、`include/go2cpp/logging/redact.hpp`（261 行），
 > 以及 `tests/logging/`、`examples/logging/`、`docs/modules/{logging,ops-log-config}.md`。

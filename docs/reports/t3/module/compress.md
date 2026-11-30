@@ -1,5 +1,7 @@
 # 模块验收报告 · compress（flate / zlib / gzip）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - 分支 `feat/isolated`，HEAD `f558473`，验证时间 2026-11-18
 - 实现：DEFLATE **自研**（`src/compress/deflate_writer.hpp` LZ77+固定 Huffman，`deflate_reader.hpp` stored/fixed/dynamic 解码），零 zlib 依赖

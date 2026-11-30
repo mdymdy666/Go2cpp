@@ -1,5 +1,7 @@
 # json × nlohmann/RapidJSON 10 万随机对拍（S3a-5）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `feat/isolated` `540b1e0`（2026-11-28）
 - 工具：`tests/json/test_cross_check.cpp`（300 行，种子 20261128）；独立构建 `.build-s3a5`
 - 三方：go2cpp 自研 DOM；nlohmann_json 3.11.3（`/usr/include/nlohmann`）；RapidJSON（`/usr/include/rapidjson`）

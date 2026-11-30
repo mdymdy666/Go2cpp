@@ -1,5 +1,7 @@
 # rpc 差距矩阵（阶段 2，对照 gRPC / brpc / Thrift）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，`feat/isolated` @ `966fc43`（阶段 1 文档 commit `05b2974`）。
 > 口径：机制 × 现状（file:line） × 差距 × 最小实现 × 本轮是否做。行号均在当前 HEAD 复核。
 

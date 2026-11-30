@@ -1,5 +1,7 @@
 # platform 工业实现调研（libuv / Boost.Asio / Rust std）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 调研目标：为 go2cpp `platform` 的**平台抽象表、能力位、错误码归一**找工业参照。
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `d91531f`。
 - 结论先行：三家都把「平台差异」收敛到**单一层**，上层只依赖归一后的签名与能力查询；

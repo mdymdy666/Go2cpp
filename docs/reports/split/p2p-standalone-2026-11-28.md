@@ -1,4 +1,6 @@
 # p2p-standalone：S4 第五个模块复制报告
+
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
 - 日期：2026-11-28；真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，开工 HEAD `aed582b`（报告时 `81c01ac`，其他 agent 的 docs 提交）
 - 产出：`/UserData/CodexWorkSpace/p2p-standalone/`（新建，独立可编译项目）
 ## 1. 结论

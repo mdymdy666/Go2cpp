@@ -1,5 +1,7 @@
 # network 模块工业真源码调研（阶段①，2026-11-29 @ `f712f31`）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse --show-toplevel` 已核，**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`。
 - 取源：Windows 侧 `urllib` 拉 GitHub raw 快照（2026-11-29）：nginx master `src/event/ngx_event.c` 1344 行、
   `src/http/ngx_http_request.c` 4236 行；libuv `v1.x` `src/unix/tcp.c` 678 行；Beast 用本机 `/usr/include/boost/beast/http/message.hpp`（749 行）。

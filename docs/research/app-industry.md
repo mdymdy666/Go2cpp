@@ -1,5 +1,7 @@
 # app 模块工业真源码调研（阶段①，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp` @ `2edb520`（feat/isolated），**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本。
 - 读法：WSL2 无 node，未本地安装三个框架；本节按官方仓库**公开源码结构与函数签名**（URL 可复核）整理，
   行号不写死（会随 main 漂移），只写稳定函数名。对照对象：`src/app/gateway.cpp`（1798 行）现状。

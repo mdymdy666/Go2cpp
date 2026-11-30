@@ -1,5 +1,7 @@
 # tunnel 阶段 ③ 二次滚动（决策记录）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 输入：`docs/research/tunnel-industry.md`（阶段 ①）、`docs/research/tunnel-gap.md`（阶段 ②）。
 > 基线：`feat/isolated` @ `f876d9b`。目的：把「原计划三项架构开发」按当前代码事实重新排序。
 

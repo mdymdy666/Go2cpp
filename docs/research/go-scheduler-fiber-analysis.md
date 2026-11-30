@@ -1,5 +1,7 @@
 # Go 1.3 调度器与 Fiber 的 C 源码深度分析：Bento 还能优化多少
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 日期：2026-10-30 · Go 源码：`/UserData/CodexWorkSpace/GoSrc/go13/src/pkg/runtime/`（go1.3，纯 C + 汇编）
 > 对照源码：`/usr/local/go/src/runtime/`（go1.27.1，用于「后来优化了什么」）
 > 工作树：`/mnt/e/CodexWorkspace/Go2Cpp` · Bento 侧：`src/concurrency/{scheduler,fiber,context_x64}.*`

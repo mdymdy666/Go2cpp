@@ -1,5 +1,7 @@
 # container 二次滚动（九阶段 · 阶段 3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，基线 `4cdd008`，2026-11-29。
 > 依据：`docs/research/container-industry.md`（工业实现）、`docs/research/container-gap.md`（15 项差距 + 4 结构性缺口）、`docs/reports/t3/module/container.md`（首轮：只做测试侧补测，**代码 0 改动**）。
 > 二次滚动的定义：首轮把「验证缺口」补成了测试，本轮改为**架构级重做**——先补代码层能力（新容器），再用新容器作为 ⑤ 三件套的证据载体；旧容器（heap/list/ring/KInline）保持语义不变，只加测试与证据。

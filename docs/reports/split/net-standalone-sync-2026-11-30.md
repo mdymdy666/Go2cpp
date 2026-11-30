@@ -1,4 +1,6 @@
 # net-standalone 九阶段同步报告（2026-11-30）
+
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
 - 主仓：`/UserData/CodexWorkSpace/Go2cpp` @ `feat/isolated` / `19c496a`（非 E: 旧副本）；目标：`/UserData/CodexWorkSpace/net-standalone`（非 git）。
 - 范围：`182643b..19c496a` 对 `src/network/` 的 4 个 perf commit。
 ## 1. 范围判定（关键）

@@ -1,5 +1,7 @@
 # tunnel 阶段 ⑤ 三件套①（本轮部分）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ B1 开发 commit（见 git log）。构建：`.build-tun9b`
 > （Release，`GO2CPP_WITH_TLS=OFF`、`GO2CPP_WITH_BENTO=OFF`）。
 > 口径：只写本轮实测；未做的项明确写「未做」，不拿旧报告数字充数。

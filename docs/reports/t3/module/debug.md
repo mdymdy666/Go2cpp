@@ -1,5 +1,7 @@
 # debug 模块三阶段审查（大任务 3 · 重做版）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
 > **审查对象**：`include/go2cpp/debug/`（14 个头文件，5,835 行）、`src/debug/`（4 个实现，

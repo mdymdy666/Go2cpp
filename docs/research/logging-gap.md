@@ -1,5 +1,7 @@
 # logging 九阶段差距矩阵（② 差距）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 2026-11-29，HEAD `966fc43`，分支 `feat/isolated`。输入：`docs/reports/t3/module/logging.md`（§0-§10）、
 > `docs/research/logging-industry.md`、`docs/reports/t3/three-piece-audit-2026-11-29.md` 的 15 项口径。
 > 打分：✅=1、🟡=0.5、❌=0；**本模块缺 6.5 项**（下方逐项给出证据与缺口）。

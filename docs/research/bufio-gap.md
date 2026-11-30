@@ -1,5 +1,7 @@
 # bufio 差距矩阵（阶段②，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，
 > HEAD `2e06105`（阶段①提交后）。基线：`docs/reports/t3/three-piece-why-rest24-2026-11-29.md:80`
 > （bufio 6.5/9，`1❌2🟡3🟡5🟡6❌7❌10🟡14🟡15❌`）。

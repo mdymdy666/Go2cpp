@@ -1,5 +1,7 @@
 # tunnel 差距矩阵（阶段 ② / ③）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 基线：`feat/isolated` @ `c0fb553`（调研 commit）。真树 `/UserData/CodexWorkSpace/Go2cpp`。
 > 方法：逐项读当前代码核对，不引用旧报告结论；「已落地」项给出 file:line 证据，
 > 「差距」项给出影响、优先级与本轮处置。行号对应当前 HEAD。

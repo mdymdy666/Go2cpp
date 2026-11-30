@@ -1,5 +1,7 @@
 # os 二次滚动（阶段③，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `f27202d`（② 提交后），分支 feat/isolated。
 - 目的：把 ② 的判定逐条回代码复核（不靠印象），锁定 ④ 的开发顺序、接口语义与验收；不改源码。
 - 方法：`sed`/`grep` 读 `src/os/**`、`tests/os/**`、`docs/reports/asm-os.md`；构建配置见 §4（独立 `.build-os9`）。

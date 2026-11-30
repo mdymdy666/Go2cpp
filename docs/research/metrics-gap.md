@@ -1,5 +1,7 @@
 # metrics 差距矩阵（九阶段 · 阶段 2，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`），`feat/isolated` @ `c359751`。
 > 口径：15 维（①分层/②所有权/③拷贝/④扩展点/⑤objdump/⑥perf-IPC/⑦18类/⑧L1/⑨L2/⑩L3/⑪L4/⑫L5/⑬L6/⑭CV/⑮2库×5维）；
 > ✅=0／🟡=0.5／❌=1。输入：`docs/reports/t3/three-piece-audit-2026-11-29.md:41`（metrics 6.5 分）、`docs/reports/t3/module/metrics.md`、本轮回代码核对。

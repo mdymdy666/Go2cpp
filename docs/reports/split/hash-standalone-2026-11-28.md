@@ -1,5 +1,7 @@
 # hash 独立项目切割（S4 首模块）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 日期：2026-11-28
 - 真树：`/UserData/CodexWorkSpace/Go2cpp`（分支 `feat/isolated`，不是 E: 旧副本）
 - 来源 commit：`61dd8c1569288ca54d973c89bfa9516bf9a7e35e`

@@ -1,5 +1,7 @@
 # module/path 工业级验收报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 模块：`go2cpp::path`（Go `path`）+ `go2cpp::path::Filepath`（Go `path/filepath`）
 - 分支/HEAD：`feat/isolated` / `f558473`
 - 验收日期：2026-11-18；源码只读（`src/path`、`include/go2cpp/path` 未修改）

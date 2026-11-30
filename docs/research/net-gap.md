@@ -1,5 +1,7 @@
 # net 模块差距矩阵（阶段②，@ cd1dbb3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp` @ `cd1dbb3`（feat/isolated）；实测 WSL2 6.6.87、12 vCPU。
 - 现状文件：`src/network/http.cpp`（2104 行）、`include/go2cpp/network/http.hpp`（786 行）、
   `src/network/socket.cpp`（2295 行）、`tests/bench/a3_network_bench.cpp`（455 行）。

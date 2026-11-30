@@ -1,5 +1,7 @@
 # frame-standalone 九阶段同步报告（2026-11-30）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 结论
 主仓 `frame` 九阶段改动（HEAD `dfaf577`，`feat/isolated`）已同步到 frame-standalone。ctest 4/4、
 2,046,242 checks / 0 failures、3 示例 rc=0；`SplitFrames` 中位 **12.55 ns**（主仓 12.81 ns 同量级）。

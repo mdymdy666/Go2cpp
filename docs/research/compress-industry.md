@@ -1,5 +1,7 @@
 # compress 工业源码调研（阶段 1）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `2c6b4f9`，抓取 2026-11-29。
 > **取证等级（如实）**：本机无外网（`web_fetch` 两次 `TypeError: fetch failed`），WSL 也只有
 > `libz.so.1`(1.3)/`libzstd.so.1`/`liblz4.so.1` + 头文件、**无三者源码**。因此

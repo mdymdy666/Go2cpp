@@ -1,5 +1,7 @@
 # io 模块差距矩阵（阶段②）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树：`/UserData/CodexWorkSpace/Go2cpp` @ `9e328d7`；实测环境 WSL2 6.6.87、12 vCPU、`taskset -c 5-8`。
 - 现状路径：`src/network/io.cpp`（3713 行，`IOManager`/`State`/单 poller 队列）、
   `src/network/io_backend.cpp`（299 行，epoll/wsa_poll）、`include/go2cpp/network/io_backend.hpp`（133 行）。

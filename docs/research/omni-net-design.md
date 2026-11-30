@@ -1,5 +1,7 @@
 # OmniNetServer 架构设计
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
 > 文档性质：**设计稿**。只写架构，不含实现；本轮不改任何源码、不 commit。

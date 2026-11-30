@@ -1,5 +1,7 @@
 # reflect 差距矩阵（阶段 2 + 阶段 3 二次滚动）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `258889f`，分支 `feat/isolated`。口径：**读代码 + 跑产物**，
 > 不拿旧报告当证据。输入：`docs/reports/t3/three-piece-why-worst8-2026-11-29.md` §4（缺口 8.5）、
 > `docs/reports/t3/module/reflect.md`（2026-11-18 @`ef43dfc`）、`docs/research/reflect-industry.md`。

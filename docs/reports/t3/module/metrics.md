@@ -1,5 +1,7 @@
 # 大任务 3 · 模块 metrics 三阶段审查
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 审查基线：`feat/isolated` @ `2e28b3e`，真树 `/UserData/CodexWorkSpace/Go2cpp`（WSL）。
 > 范围：`include/go2cpp/metrics/`、`src/metrics/`、`tests/metrics/`、
 > `cmake/Go2CppMetricsPrometheus.cmake`、`docs/modules/metrics*.md`。

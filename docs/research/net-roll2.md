@@ -1,5 +1,7 @@
 # net 二次滚动（阶段③，@ cd1dbb3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 输入：`docs/research/net-industry.md`（①）、`docs/research/net-gap.md`（②，N1–N7）。
 - 滚动原则：**只做能进 L1/Ir 证据链、且不改协议语义**的项；每完成一项必须能给出「改前/改后」同窗口数字，
   否则不进 src。共享面（`socket.hpp`、`io.cpp`、`socket_compat.hpp`）本轮一律不动。

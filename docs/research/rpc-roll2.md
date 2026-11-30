@@ -1,5 +1,7 @@
 # rpc 二次滚动（阶段 3）：对阶段 1/2 结论的复核与修正
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `966fc43`（阶段 2 commit `79a602e`）。
 > 做法：带着阶段 2 的结论**再读一遍** `src/rpc/{protocol,client,server}.cpp` 与 `src/frame/frame_codec.cpp`，
 > 逐条核对「是不是真的缺 / 描述是否过强 / 行号是否还在」。以下只列**被修正**的结论。

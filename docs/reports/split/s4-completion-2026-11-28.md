@@ -1,5 +1,7 @@
 # S4 完成报告：四个模块独立项目（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 依据 `docs/plans/module-split-plan.md` P1–P3 + 闭包表；主仓基线 HEAD 见本报告提交。
 > 产出目录：`/UserData/CodexWorkSpace/{hash,error,frame,net}-standalone` + `json-standalone`（S3b）。
 

@@ -1,5 +1,7 @@
 # Go Channel 源码优化点调研：可移植到 Bento Channel（C++）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
 > 日期：2026-10-30 · Go 源码：`/usr/local/go/src/`（go1.27.1）· 工作树：`/mnt/e/CodexWorkspace/Go2Cpp`

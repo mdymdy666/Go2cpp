@@ -1,5 +1,7 @@
 # tools 模块差距矩阵与二次滚动（2026-11-29，HEAD `9e7f089`）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`。
 > 口径沿用 `docs/reports/t3/three-piece-audit-2026-11-29.md`：✅=当前 HEAD 可复核证据；🟡=部分/替代口径；❌=无证据。
 > 范围：`include/go2cpp/tools/**`（13 头文件）+ `src/tools/control_flow.cpp` + `tools/cli/**` 的参数/分发层。

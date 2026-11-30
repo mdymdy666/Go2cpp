@@ -1,5 +1,7 @@
 # concurrency-standalone 交付报告（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 真树 @ `e0fa874`（feat/isolated）。产出 `/UserData/CodexWorkSpace/concurrency-standalone`。
 
 ## 1. 结构

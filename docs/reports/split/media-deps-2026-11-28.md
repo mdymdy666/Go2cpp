@@ -1,5 +1,7 @@
 # media 裁剪依赖分析（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 依据 `t2-module-4dim-gap.md §5` / `module-split-plan.md §2.0.1`；真树 `Go2cpp`，分支 `feat/isolated`，HEAD `ad01b3c`。口径：`grep -rhn 'go2cpp::'` + `#include` 实测。
 
 ## 1. 命名空间分布（media 自身 121 处除外）

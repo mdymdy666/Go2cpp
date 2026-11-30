@@ -1,5 +1,7 @@
 # concurrency 依赖分析（2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `e0fa874`（feat/isolated）。
 范围：`include/go2cpp/concurrency/**`（25 头）+ `src/concurrency/**`（15 文件）。
 

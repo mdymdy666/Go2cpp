@@ -1,5 +1,7 @@
 # container 模块差距矩阵（九阶段 · 阶段 2）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，基线 `4cdd008`，2026-11-29。
 > 输入：`docs/reports/t3/three-piece-why-rest24-2026-11-29.md`（container 行：缺口 **7.5/10**，未达标 `1❌2🟡3🟡5🟡6❌7❌11🟡13❌14🟡15❌`）、`docs/reports/t3/module/container.md`（247 行）、`docs/modules/container.md`、`include/go2cpp/container/**`、`tests/container/**`（实读）。
 > 口径：✅=0 / 🟡=0.5 / ❌=1；按 15 项重算 = **5❌+4🟡 = 7.0**，与审计 7.5 的 0.5 差记在 ⑩（矩阵判 ✅ 但报告未给 10 万随机「固定种子」细节，本轮补齐后消除）。类型 A=完全没做、B=证据不足、C=做了不合格、D=口径偏差、E=环境限制。

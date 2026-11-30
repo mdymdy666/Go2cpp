@@ -1,5 +1,7 @@
 # Socket Debug 模式调研（任务 1.2）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 状态：**调研 + 设计**，不含实现、不改动任何源码、不 commit。
 > 工作树：`/UserData/CodexWorkSpace/Go2cpp`，`HEAD e7f3ec4`（`git status` 干净）。
 > 任务来源：`docs/modules/bento-roadmap.md:17-22`（接口 `SocketDebug::Enable/Snapshot/Events/DumpTo(debug::View&)`，

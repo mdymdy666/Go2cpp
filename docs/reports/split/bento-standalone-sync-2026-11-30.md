@@ -1,5 +1,7 @@
 # bento-standalone 同步报告（2026-11-30）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 结论
 bento 本轮**无源码实质改动**：`frame`/BWE 与主仓仅命名空间/路径差异（`frame.cpp` 28 行全为
 `g2cbento` 替换）。B4/B6 的四类测试已在 standalone `tests/test_bc.cpp`（1e6 反馈、10 万随机、

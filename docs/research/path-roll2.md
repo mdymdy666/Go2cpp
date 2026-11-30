@@ -1,5 +1,7 @@
 # path 二次滚动（阶段 3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，HEAD `db38983`。
 > 目的：把「盘点/旧报告」与当前代码对齐，只保留**代码能证明**的缺口；每条给 file:line 或命令输出。
 

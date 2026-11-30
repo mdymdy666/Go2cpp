@@ -1,5 +1,7 @@
 # storage 工业实现调研：B+tree 批量写 / Bloom / 组提交
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 对象：RocksDB、LMDB、SQLite。目的：为 `src/storage/kv.cpp`（LSM：WAL → MemTable → SSTable）、
 `src/storage/sstable.cpp`、`src/storage/wal.cpp` 找可抄/不可抄。只读上游源码，不引入依赖。
 前序：`docs/reports/t3/module/kv.md`（WriteBatch/组提交/预取已完成）、`docs/research/kv-industry.md`。

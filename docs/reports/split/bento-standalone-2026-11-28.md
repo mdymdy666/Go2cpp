@@ -1,5 +1,7 @@
 # bento-standalone（bento_core 独立包）交付记录 — 2026-11-28
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **产物**：`/UserData/CodexWorkSpace/bento-standalone`（WSL 真树；**不是** Windows 旧副本）
 - **来源**：`/UserData/CodexWorkSpace/Go2cpp` @ **`54e939b`**（`feat/isolated`）
 - **命名空间**：**`g2cbento`**；头文件根 `include/g2cbento/`；`#include "go2cpp/` = **0**

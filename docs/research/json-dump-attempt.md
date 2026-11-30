@@ -1,5 +1,7 @@
 # json dump 1.29× 优化尝试与物理下限分析（④，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 /UserData/CodexWorkSpace/Go2cpp，HEAD 60d652b + writer.cpp 临时改动（已回退，git diff 为空）。
 > 环境：WSL2，taskset -c 2，5 轮中位，loadavg 0.62–0.98，独立 .build-json9。
 

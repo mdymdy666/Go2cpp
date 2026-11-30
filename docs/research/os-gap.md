@@ -1,5 +1,7 @@
 # os 差距矩阵（阶段②，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `d768379`（feat/isolated），**不是** `E:\CodexWorkspace\Go2Cpp`。
   基线口径：`three-piece-why-rest24-2026-11-29.md:73`（os 7.5/9，`1❌2🟡3❌5🟡6❌7❌8🟡14❌15❌`）。
 - 读法：只读 `src/os/**`、`include/go2cpp/os/**`、`tests/os/**`；行号为当前 HEAD；数据未复跑处标「未复跑」。

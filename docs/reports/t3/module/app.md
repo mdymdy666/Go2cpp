@@ -1,5 +1,7 @@
 # T3 模块审查：app（三阶段重做版）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - **分支 / HEAD**：`feat/isolated`；开工 `77ba83b`，当前 `f86d337`（期间唯一新提交只改
   `docs/longrun/10-progress.md`、`docs/longrun/90-checkpoint.md`，+21 行；`git diff --stat

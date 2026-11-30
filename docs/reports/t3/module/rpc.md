@@ -1,5 +1,7 @@
 # T3 模块审查：rpc（三阶段重做版）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - **分支 / HEAD**：`feat/isolated` / `5086302`（工作区另有他人 untracked 文件 `.dsh_tmp_p2c/`、`tests/bench/*`、`tests/network/http_loadgen.go`，与本模块无关、未触碰）
 - **审查时间**：2026-11-17 18:44–19:10（Asia/Shanghai）

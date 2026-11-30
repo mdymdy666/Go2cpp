@@ -1,5 +1,7 @@
 # metrics 二次滚动（阶段 3，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`），`feat/isolated` @ `c359751`。
 > 输入：`docs/research/metrics-industry.md`（工业结论 3 条）、`docs/research/metrics-gap.md`（15 维差距）。
 > 原则：**先热路径后证据**；每项独立 commit；任何一项失败只回滚该项，不阻塞 ⑤ 出数。

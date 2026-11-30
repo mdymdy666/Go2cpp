@@ -1,5 +1,7 @@
 # A10 · 9 个 standalone whole-archive 缝合验证
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 报告日期 2026-11-30；实测 2026-11-29 19:30–19:45 +08:00
 - 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `5ae620a`
 - 环境 WSL2 Ubuntu，g++ Release 静态库（2026-11-29 18:46–19:02 构建）

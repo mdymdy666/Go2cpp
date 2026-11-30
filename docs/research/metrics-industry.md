@@ -1,5 +1,7 @@
 # metrics 工业实现调研（2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，基线 HEAD `c359751`。
 > **取证限制**：本机 WSL 与宿主均无外网（`curl goproxy.cn/proxy.golang.org` 全 000，`GOMODCACHE` 无 client_golang/otel），
 > 下列 `文件:函数` 取自上游主干源码结构（长期稳定 API），**未逐行核对具体版本号**；不引行号、不编造版本。

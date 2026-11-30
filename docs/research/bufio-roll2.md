@@ -1,5 +1,7 @@
 # bufio 二次滚动：逐项回代码复核（③，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `2e06105`。目的：把 rest24 的「未达标」按代码重判，
 > 并确定阶段④的最小开发集。只读 `include/go2cpp/bufio/**`、`tests/bufio/**`、`module/bufio.md`，未改代码。
 

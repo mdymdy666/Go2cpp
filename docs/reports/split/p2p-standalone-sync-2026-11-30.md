@@ -1,5 +1,7 @@
 # p2p-standalone 九阶段同步报告（2026-11-30）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 结论
 主仓 p2p 的 P1/P2-1 修复（`ac59e31`，在 standalone 生成后提交）已同步到 p2p-standalone。
 干净 build rc=0，ctest **6/6**、**1,047,156 checks / 0**，3 示例 rc=0。

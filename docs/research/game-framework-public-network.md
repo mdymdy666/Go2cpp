@@ -1,5 +1,7 @@
 # 游戏框架公网同步策略（源码级调研）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 调研对象：Unity Netcode for GameObjects（NGO，默认分支 HEAD `5294b15`，2026-11-08 抓取）、
 > Unity `EntityComponentSystemSamples` 的 `NetcodeSamples`（`master`）、Valve `source-sdk-2013`（`master`）。
 > Go2Cpp 基线：`/UserData/CodexWorkSpace/Go2cpp` HEAD `a0126318`。**只读调研，未改代码**；行号对应上述抓取版本。

@@ -1,5 +1,7 @@
 # log 模块报告（九阶段重滚，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse --show-toplevel` 核对，**非** `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，开工 HEAD `c359751`，本报告对应 `d3ad2d0`（开发+测试已提交）。
 > 对象界定：`log`（编译期门面 `go2cpp::clog`，本轮新建）与 `logging`（运行期四层，`81206bc` 已完成）是**不同模块**。`include/go2cpp/log.hpp` 保持 4 行兼容转发，**零改动**（16 个包含点）。
 > 本轮范围：阶段 1–4 全部 + ⑤部分（架构 4 + objdump + L1/L2/L3/L5/L6 + 18 类前 5）；未做项见 §8。

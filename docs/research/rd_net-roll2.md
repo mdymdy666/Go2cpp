@@ -1,5 +1,7 @@
 # rd_net 二次滚动（九阶段 · 阶段 3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`），HEAD `2e4e8c8`。
 > 目的：把阶段 2 矩阵里「沿用旧报告」的判断逐条回代码，修误判/过时/缺失。**本文件只写修正，不重复矩阵。**
 

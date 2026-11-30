@@ -1,5 +1,7 @@
 # hash 模块 · 差距矩阵与二次滚动（九阶段 ②③）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `258889f`（2026-11-29），分支 `feat/isolated`。
 > **读代码来源**：`include/go2cpp/hash/*.hpp`（1,754 行）+ `src/hash/*.cpp`（2,024 行）
 > + `tests/hash/*`（5 文件）+ `bench/hash/bench_sha256_blocks.cpp`（本轮新增）。

@@ -1,5 +1,7 @@
 # media 工业实现调研：WebRTC / FFmpeg / GStreamer（2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`。
 > 只读调研：未克隆、未构建第三方库；路径为上游主干（2026-11 可查），URL 为官方源码浏览地址。
 > 目的：为 ④ 架构优化与 ⑤ 同口径对照选点，明确「抄什么 / 不抄什么」，不引入第三方依赖。

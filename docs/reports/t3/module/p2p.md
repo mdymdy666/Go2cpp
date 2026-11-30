@@ -1,5 +1,7 @@
 # T3 模块审查：p2p（三阶段重做版）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本；开工已 `ls src/p2p include/go2cpp/p2p` 确认）
 - **分支 / HEAD**：`feat/isolated` / `d23a921`
 - **审查时间**：2026-11-17 19:00–19:20（Asia/Shanghai）

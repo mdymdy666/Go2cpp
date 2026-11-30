@@ -1,5 +1,7 @@
 # relay 工业调研：frp / HAProxy / nginx stream（阶段①）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse --show-toplevel` 核对），分支 `feat/isolated`，HEAD `4cdd008`（2026-11-29）。只读调研：本机**无**三者源码镜像（`find / -name ngx_stream_proxy_module.c` 零命中），下列 `文件:函数` 按上游 master/稳定标签的公开路径引用，**未逐行核对**，引用 URL 均为 GitHub 原始文件。
 > 对象：relay 的**数据面**（双向字节搬运）、**半关闭**、**连接复用**。范围：`client/proxy/`、`src/proto_http.c`、`src/stream/ngx_stream_proxy_module.c`。
 

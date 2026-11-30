@@ -1,5 +1,7 @@
 # Worker 调度链优化设计（P0-4 resume_claim / P1 runnext·栈池·自旋配额）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 日期：2026-10-30
 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL）
 定位：**只读设计文档**。供 `a8e07736`（P0 调度链改造）参考；本文件不修改任何源码。

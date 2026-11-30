@@ -1,5 +1,7 @@
 # bufio 工业实现调研（①，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，HEAD `da6be70`。
 > 只读调研，未改代码。对象：Go `bufio`、Rust `BufReader`、folly `IOBuf`；对照本模块
 > `include/go2cpp/bufio/{reader,writer,scanner}.hpp` + `src/bufio/bufio.cpp`（2628 行）。

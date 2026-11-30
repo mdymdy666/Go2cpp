@@ -1,5 +1,7 @@
 # error 工业源码调研（阶段 1）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`。取证方式：**读真源码**，不是博客。
 > 抓取时间 2026-11-29；anyhow/absl 为 GitHub master 原始文件（本地副本仅作阅读，任务结束删除），
 > Go 与 libstdc++ 用本机安装源码。行号对应当次抓取版本，链接指向同一文件。

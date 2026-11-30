@@ -1,5 +1,7 @@
 # math 二次滚动（阶段③，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `37ed83a`（feat/isolated）。
 > 输入：① `docs/research/math-industry.md`、② `math-gap.md`、`docs/reports/t3/module/math.md` §9、
 > 当前 HEAD 的 bench2 实测。目的：把①调研结论收敛为「本轮做什么、不做什么」，避免重复上一轮。

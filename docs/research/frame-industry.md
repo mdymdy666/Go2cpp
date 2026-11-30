@@ -1,5 +1,7 @@
 # frame 模块 · 工业级帧/协议解析调研（九阶段 ①）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 E:\CodexWorkspace\Go2Cpp 旧副本），分支 `feat/isolated`，HEAD `cd1dbb3`，2026-11-29。
 > **取证边界（如实标注）**：本机 `third_party/` 只有 coost / go1.23.0 / go1.4.3-c-bootstrap / go-reference，
 > **无 Redis / Kafka / gRPC 源码副本**；WSL 外网受限，**未逐行阅读** `.c/.java/.cc`。下表函数名/常量名与 URL

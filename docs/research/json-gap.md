@@ -1,5 +1,7 @@
 # json 九阶段差距矩阵（②，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 /UserData/CodexWorkSpace/Go2cpp，HEAD 8c7ec50（① 提交后）。口径：15 项 × 现状/目标/差距/动作/量/验收；✅ 已达标、🟡 半缺、❌ 全缺。
 > 输入：three-piece-audit-2026-11-29.md:45（json 5.5/8）、three-piece-why-rest24-2026-11-29.md:86、module/json.md（2026-11-18 巡检）。
 

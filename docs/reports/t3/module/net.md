@@ -1,5 +1,7 @@
 # 模块验收报告：net（fec_controller / reorder_histogram / simulated_network）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 验收标准：`docs/reports/t3/ACCEPTANCE-TEMPLATE.md`（8 节，2026-11-18 版）。
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，开工 HEAD **32f795f**，收尾 HEAD **a2d033a**（并行提交续至 **1e387ee**）；`src/net`/`include/go2cpp/net` 未变；本模块未 commit，新增 1 个测试文件。
 > 范围：`include/go2cpp/net/*.hpp`、`src/net/*.cpp`、`tests/net/*.cpp`；`src/net` 与 `include/go2cpp/net` **只读未改**。

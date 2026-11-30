@@ -1,5 +1,7 @@
 # network 模块差距矩阵（阶段②，2026-11-29 @ `1a1c39b`）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 基准：`docs/reports/t3/module/network.md`（583 行）、`docs/reports/t3/three-piece-why-rest24-2026-11-29.md` §3（network 15 项）。
 - 起点事实：N1 静态 1 KiB = **1.0647×**（CV 2.68%/2.58%，5 轮，`network.md:19`）已 ≤1.1×；但 three-piece 记的 8 个未达标格（①❌②🟡③🟡⑤🟡⑥🟡⑦❌⑫🟡⑮🟡）仍未补齐。
 - 类型：A=文档/表缺失；B=架构/实现差距；C=环境限制；D=证据缺失。范围=本轮可做（≤60 min）。

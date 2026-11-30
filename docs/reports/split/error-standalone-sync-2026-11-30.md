@@ -1,5 +1,7 @@
 # error-standalone 同步报告：主仓 error 九阶段改动
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 主仓：`/UserData/CodexWorkSpace/Go2cpp` @ `feat/isolated` / `13385f4`（同步时；复核 `dfaf577`，error 目录仍 `fe3a17e`，≥ `b73272a`）
 - 目标：`/UserData/CodexWorkSpace/error-standalone`（非 git）；来源 commit：`5463341` / `876adb5` / `3bc792d` / `fe3a17e`
 

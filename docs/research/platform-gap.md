@@ -1,5 +1,7 @@
 # platform 差距矩阵（阶段② + ③二次滚动）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp`，`feat/isolated`，HEAD `4847632`（阶段②已提交）。
 - 方法：读 `include/go2cpp/platform/*.hpp`（13）、`src/platform/*.cpp`（5）、`tests/platform/*`；
   统计 `grep -r "defined(_WIN32)" include/go2cpp/platform src/platform | wc -l` = **70**。

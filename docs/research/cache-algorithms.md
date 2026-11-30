@@ -1,5 +1,7 @@
 # 缓存淘汰算法专题：从 LRU 到 W-TinyLFU 与 GDSF
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 日期：2026-10-31 · 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL）
 > 范围：学术综述 + 7 种策略实现 + 多场景基准 + 选型指南。
 > 配套代码：`include/go2cpp/cache/**`、`tests/cache/**`、`cmake/Go2CppCache.cmake`。

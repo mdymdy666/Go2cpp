@@ -1,5 +1,7 @@
 # rd_net 工业级实现调研（九阶段 · 阶段 1）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，HEAD `f712f31`。
 > 模块定位（先确认）：`rd::net` = **可靠数据报网络基础层**，不是远程桌面。四块：非阻塞 UDP/TCP 四态 Socket、单线程 poll(2)+eventfd 事件循环、协议挂载（`Protocol`/`StreamProtocol`）、可靠骨架（回绕安全 `SeqNum`、RFC 6298 `RttEstimator`、`RetransmitQueue`、`CongestionController`）。
 > 证据口径：`file:function` 为上游仓库路径；URL 可访问；**本轮未 clone/编译上游**（时间盒 60 min），函数名来自源码级阅读与上游公开 API，未逐行核对处标注「未核」。

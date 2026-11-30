@@ -1,5 +1,7 @@
 # tools 工业调研：clap / cobra / coreutils 的参数解析与子命令架构
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse`+`git log -1` 核对；不是 `E:\CodexWorkspace\Go2Cpp`），
 > 分支 `feat/isolated`，开工 HEAD `9e7f089`。源码取自各仓库 `master/main`（2026-11-29 抓取），
 > 用到的是「结构」不是「代码移植」：本模块是 Go 标准库子集移植 + 自带 CLI，不引入 Rust/Go 依赖。

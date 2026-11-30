@@ -1,5 +1,7 @@
 # path 差距矩阵（阶段 2）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，写作 HEAD `db38983`。
 > 口径：**读代码 + 跑当前 HEAD 测试**，不拿旧报告当证据。输入：`three-piece-why-rest24-2026-11-29.md` §4（path 缺口 7.5/9）、
 > `docs/reports/t3/module/path.md`、`docs/research/path-industry.md`。工作量：S ≤半天 / M ≈1 天 / L >1 天。

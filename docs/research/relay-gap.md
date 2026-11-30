@@ -1,5 +1,7 @@
 # relay 差距矩阵（阶段②，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，基线 HEAD `9c25b3d`（阶段①后）。口径沿用 `docs/reports/t3/three-piece-audit-2026-11-29.md` 的 15 维（✅=0／🟡=0.5／❌=1）。
 > 输入：`docs/reports/t3/three-piece-why-rest24-2026-11-29.md:78`（relay 7/9 缺口，型 A+B）、`docs/reports/t3/module/relay.md`、`docs/research/relay-industry.md`。只读核对，未改产品代码。
 

@@ -1,5 +1,7 @@
 # RPC 工业实现源码调研（gRPC / brpc / Thrift）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `966fc43`。
 > 目的：为 rpc 模块阶段 1 提供「抄结构、不抄细节」的依据；只读外部源码，未改 `src/rpc/**`。
 

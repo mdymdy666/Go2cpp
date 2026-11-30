@@ -1,5 +1,7 @@
 # kv（storage）· 差距矩阵 + 二次滚动（九阶段 ②③）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `9e33811`，分支 `feat/isolated`。
 > 读代码：`include/go2cpp/storage/kv.hpp`（315 行）+ `src/storage/kv.cpp`（2,071 行）
 > + `sstable.cpp`（738）/`sstable.hpp`（218）+ `wal.cpp`（475）/`wal.hpp`（92）

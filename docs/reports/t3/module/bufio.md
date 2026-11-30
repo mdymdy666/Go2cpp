@@ -1,5 +1,7 @@
 # 模块工业级验收：bufio（T3）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 验收时间：2026-11-18 | 分支 `feat/isolated` | 基线 HEAD `43ec5fd`
 > 代码规模：`include/go2cpp/bufio/` 9 个头文件 2417 行 + `src/bufio/bufio.cpp` 211 行 = **2628 行**
 > 测试规模：`tests/bufio/` 4 个既有文件 4246 行 + 本次补测 **246 行**（`test_bufio_api_cover.cpp`）

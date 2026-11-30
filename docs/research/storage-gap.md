@@ -1,5 +1,7 @@
 # storage · 差距矩阵（九阶段 ②）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `f2708af`（阶段①后）。
 > 只读核实：`include/go2cpp/storage/**`（7 头）、`src/storage/**`（18 文件）、`tests/storage/**`（20 文件）。
 > 判据：每个「有」带 file:line；每个「缺」给最小实现 + 做/不做理由。上游依据见 `storage-industry.md`。

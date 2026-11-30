@@ -1,5 +1,7 @@
 # T3 模块审查：bento（三阶段重做版）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本；开工先 `ls src/bento include/go2cpp/bento` 确认存在）
 - **分支 / HEAD**：`feat/isolated` / `a59b17f`（审查基线，`git rev-parse --short HEAD` 实测）；
   审查期间 HEAD 前进到 `0a26f8f`（`docs(t3): module audit index`，只新增 `docs/reports/t3/README.md`；

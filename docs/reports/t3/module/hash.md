@@ -1,5 +1,7 @@
 # hash 模块 · 大任务 3 工业级验收报告
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树：`/UserData/CodexWorkSpace/Go2cpp`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本）
 > 分支：`feat/isolated`　HEAD：`f558473`　验收时间：2026-11-18 15:16–15:56（+08:00）
 > 验证方式：单文件直编 + `/tmp/go2cpp_hash_test` 全量跑（未跑全量 CMake）

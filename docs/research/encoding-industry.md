@@ -1,5 +1,7 @@
 # encoding 工业源码调研（阶段 1）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `2c6b4f9`。抓取时间 2026-11-29。
 > 取证方式：**读本地真源码**。Go 1.27.1（`/usr/local/go/src/encoding/base64/base64.go`）逐函数读；
 > OpenSSL 3.0.13（`/usr/include/openssl/evp.h` + 真库实测）读声明并跑通。

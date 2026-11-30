@@ -1,5 +1,7 @@
 # bento 依赖闭包分析（裁剪前置，2026-11-28）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 - **真树 / HEAD**：`/UserData/CodexWorkSpace/Go2cpp` / `54e939b`（`feat/isolated`）
 - **命令**：`grep -rhn 'go2cpp::' include/go2cpp/bento src/bento | grep -oE 'go2cpp::[a-z_]+' | sort | uniq -c | sort -rn`
 

@@ -1,5 +1,7 @@
 # config 九阶段差距矩阵（②，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `25b399a`（① 提交后），分支 `feat/isolated`。
 > 口径：15 项 × 判定/现状(file:line)/目标/差距/本轮动作/量；✅ 达标、🟡 半缺、❌ 全缺。
 > 输入：`three-piece-why-rest24-2026-11-29.md:75`（config 7/8）、`docs/reports/t3/module/config.md`（基线 8d89d50 + C55）、当前代码复核。

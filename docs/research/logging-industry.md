@@ -1,5 +1,7 @@
 # logging 工业实现调研：spdlog / glog / Rust tracing
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 2026-11-29，真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `966fc43`。
 > 本机已装 **spdlog 1.12.0**、**glog 0.6.0**（`file:line` 按本机头文件实测）；Rust tracing 未装，
 > 给「文件:符号」+ 上游 URL。目的：为九阶段 ① 回答「抄什么 / 不抄什么」，直接喂 ② 差距矩阵与 ④ 开发。

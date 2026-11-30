@@ -1,5 +1,7 @@
 # rd_net 差距矩阵（九阶段 · 阶段 2）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，HEAD `ebf9bdd`。
 > 口径：✅=0 分 / 🟡=0.5 分 / ❌=1 分（与 `three-piece-audit-2026-11-29.md` 15 项一致）。**每条差距都回读过代码**，未回读标「未核」。
 > 模块现状（本轮实测）：`src/rd_net` 3 文件 4,160 行；`include/go2cpp/rd_net` 4 头 1,399 行；`tests/rd_net` 7 个 ctest target + 1 个独立 bench。

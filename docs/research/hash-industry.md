@@ -1,5 +1,7 @@
 # hash 模块 · 工业级实现调研（九阶段 ①）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 E:\CodexWorkspace\Go2Cpp 旧副本），分支 `feat/isolated`，HEAD `258889f`，2026-11-29。
 > 本机：WSL2 Ubuntu，AMD 12 vCPU（`sha_ni`/`pclmulqdq`/`avx2`/`avx512f`），OpenSSL 3.0.13（发行版），GCC 13.3。
 > **取证边界（如实标注，不编造行号）**：本机无 OpenSSL / xxHash / BLAKE3 源码副本；WSL 直连

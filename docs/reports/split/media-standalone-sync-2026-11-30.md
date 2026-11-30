@@ -1,5 +1,7 @@
 # media-standalone 九阶段同步报告（2026-11-30）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 ## 结论
 主仓 media 九阶段 ④（`be426dc`）与 jitter 同功能参考（`a87b99a`/`4c14c56`）已同步：
 `SrtpSession::ProtectBatch` + D1 `roc==0` clamp（`srtp.cpp:766`）+ 测试

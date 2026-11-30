@@ -1,5 +1,7 @@
 # WebRTC 公网策略源码调研（Go2Cpp P0 前置）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > **目的**：为 P0-1（Pacing）/P0-2（带宽估计）/P0-3（抗丢包）/P1-1（Jitter）/P1-2（迁移）提供**源码级**依据。
 > **方法**：只读真源码，经 `cdn.jsdelivr.net/gh/webrtc-mirror/webrtc@main` 抓取（2026-11-08），未固定 SHA；引用以「文件:函数」定位。**只写文档，不改代码。**
 

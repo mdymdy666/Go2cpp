@@ -1,5 +1,7 @@
 # storage · 二次滚动（九阶段 ③，口径纠偏 7 项）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `6a8cfec`（阶段②后），分支 `feat/isolated`。
 > 方法：对 `three-piece-why-rest24-2026-11-29.md` 的 storage 行（`1🟡4❌5🟡6❌7❌10❌11🟡14🟡15🟡`）
 > 与任务书四项「优先架构」逐条回代码复核；不复用旧报告数字（旧报告 HEAD `71b8286`，2026-11-17）。

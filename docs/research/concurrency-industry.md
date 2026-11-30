@@ -1,5 +1,7 @@
 # concurrency 工业源码调研（2026-11-29，HEAD 9e328d7）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 取证：Go 1.27.1 本地 GOROOT、Boost 1.74 本机头逐行核对；folly/brpc/libco 由 Windows
 > 侧抓 `master` 原始文件后核对行号（WSL 出网被封）。只回答「抄什么 / 不抄什么」。
 

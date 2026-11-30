@@ -1,5 +1,7 @@
 # config 二次滚动：回代码复核 rest24 的 5 处判定（③，2026-11-29）
 
+> 时效：2026-11-30 已复核（数字截至各自 HEAD 时点；最新口径以 `docs/reports/t3/task1-final-2026-11-30.md` 为准）
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `25b399a`（① 后）。输入：rest24:75（config 7/8，A+D）、
 > `module/config.md`（基线 8d89d50 + C55）、本次代码复核。只读 src/include/tests，未改实现（④ 另提交）。
 
