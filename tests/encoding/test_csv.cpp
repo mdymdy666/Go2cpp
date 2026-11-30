@@ -118,6 +118,13 @@ void RunCsvTests() {
         CheckRecord(records[1], {"c", "d"}, "no trailing newline");
     }
     {
+        // EOF 前最后一个 '\r' 属于行结束符，不进入字段内容（对齐 Go 的
+        // readLine；Windows 导出的末行无 '\n' 时常见）。
+        const auto records = ReadAll("a,b\r");
+        ENCODING_REQUIRE(records.size() == 1);
+        CheckRecord(records[0], {"a", "b"}, "trailing CR at EOF");
+    }
+    {
         // 空行被跳过；末尾连续空行同理。
         const auto records = ReadAll("\n\na,b\n\nc,d\n\n");
         ENCODING_REQUIRE(records.size() == 2);

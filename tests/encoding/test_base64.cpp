@@ -182,6 +182,16 @@ void RunBase64Tests() {
     ExpectCorrupt(e::StdEncoding, "=Zg=", "pad first");
     ExpectCorrupt(e::StdEncoding, "Z=g=", "pad second");
     ExpectCorrupt(e::StdEncoding, "Zg==Zg==", "data after pad");
+    {
+        // 填充 quantum 之后的尾随数据：错误位置必须是第一个多余字符（4），
+        // 而不是填充字符（2）——对齐 Go 的 CorruptInputError 位置语义。
+        std::string dst;
+        const auto error = e::StdEncoding.Decode(dst, "Zg==Zg==");
+        ENCODING_CHECK(error != nullptr);
+        ENCODING_CHECK(dst.empty());
+        ENCODING_CHECK(ErrorMessage(error).find("input byte 4") !=
+                       std::string::npos);
+    }
     // 无填充编码
     ExpectCorrupt(e::RawStdEncoding, "Zg==", "raw rejects pad");
     ExpectCorrupt(e::RawStdEncoding, "=", "raw rejects pad only");

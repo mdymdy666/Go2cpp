@@ -282,8 +282,16 @@ CsvReadResult CsvReader::Read() {
             const char c = m_data[m_pos];
             if (c == m_comma) break;
             if (c == '\n') break;
-            if (c == '\r' && m_pos + 1 < size && m_data[m_pos + 1] == '\n') {
-                break;
+            if (c == '\r') {
+                if (m_pos + 1 < size && m_data[m_pos + 1] == '\n') {
+                    break;
+                }
+                if (m_pos + 1 >= size) {
+                    // 对齐 Go 的 readLine：EOF 前最后一个 '\r' 属于行结束符，
+                    // 不进入字段内容（Windows 导出的末行无 '\n' 时常见）。
+                    ++m_pos;
+                    break;
+                }
             }
             if (c == '"') {
                 result.error = ParseError(CsvErrBareQuote(), start_line,

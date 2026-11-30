@@ -295,8 +295,16 @@ DecodeOutcome DecodeCore(const std::int8_t* decode, bool raw, char pad,
             const int v3 = decode[static_cast<unsigned char>(data[i + 3])];
             if (v0 < 0) return {CorruptAt(i), 0};
             if (v1 < 0) return {CorruptAt(i + 1), 0};
-            if (v2 < 0) return {CorruptAt(i + 2), 0};
-            if (v3 < 0) return {CorruptAt(i + 3), 0};
+            if (v2 < 0) {
+                // 填充 quantum 必须位于输入末尾：交给 step3a 处理；若其后
+                // 仍有数据，由 step3c 报「第一个多余字符」位置（对齐 Go）。
+                if (data[i + 2] == pad) break;
+                return {CorruptAt(i + 2), 0};
+            }
+            if (v3 < 0) {
+                if (data[i + 3] == pad) break;
+                return {CorruptAt(i + 3), 0};
+            }
             const std::uint32_t chunk = (static_cast<std::uint32_t>(v0) << 18) |
                                         (static_cast<std::uint32_t>(v1) << 12) |
                                         (static_cast<std::uint32_t>(v2) << 6) |
@@ -344,6 +352,11 @@ DecodeOutcome DecodeCore(const std::int8_t* decode, bool raw, char pad,
                 Store3BigEndian(out, chunk);
                 out += 3;
             }
+        }
+        // step3c: 填充 quantum 之后仍有数据 → 报第一个多余字符的位置。
+        // 不能静默忽略，也不能把错误位置停在填充字符本身（Go 语义）。
+        if (i + 4 < len) {
+            return {CorruptAt(i + 4), 0};
         }
     } else {
         // step2b: 无填充编码的批量 8 字符。
@@ -547,17 +560,11 @@ ErrorPtr Base64Encoding::Decode(std::string& dst, std::string_view src) const {
     }
 
     // step1: 解码到线程本地 scratch（复用容量，避免每次分配）。
-    static thread_local std::string* scratch_slot = nullptr;
-    if (scratch_slot == nullptr) {
-        scratch_slot = new (std::nothrow) std::string();
-        if (scratch_slot == nullptr) {
-            // OOM（P2）：必须显式返回错误。返回 nullptr 会被调用方当成
-            // 「解码成功」，随后 `*scratch_slot` 直接空指针解引用崩溃；
-            // 失败结果不缓存，下次调用仍会重试分配。
-            return NewError("base64: out of memory (decode scratch)");
-        }
-    }
-    std::string& scratch = *scratch_slot;
+    // 直接对象而非 nothrow new：线程退出时随 TLS 析构释放，避免 LeakSanitizer
+    // 把每线程一份的 scratch 报成泄漏（旧实现 4 线程共泄漏 1164 B）；分配
+    // 失败按 std::string 常规契约抛 std::bad_alloc，不再有「返回 nullptr 被
+    // 当成解码成功」的空指针风险。
+    static thread_local std::string scratch;
     scratch.resize(DecodedLen(len));
 
     // step2: 共享解码核心（批量 + 严格校验）。
