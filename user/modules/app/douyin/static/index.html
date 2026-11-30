@@ -2,19 +2,52 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Go2Cpp 抖音 · 骨架占位</title>
-  <style>
-    body { font-family: system-ui, sans-serif; margin: 3rem auto; max-width: 40rem; color: #222; }
-    code { background: #f3f3f3; padding: .1rem .3rem; border-radius: .2rem; }
-    .tag { color: #666; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0b10">
+  <title>抖音 · Go2Cpp 演示</title>
+  <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-  <h1>Go2Cpp 抖音 · 前端占位页</h1>
-  <p>本轮交付<b>骨架 + 种子数据</b>，UI 在后续轮次实现。静态服务由
-     <code>go2cpp_bento_http</code> 接线后指向本目录。</p>
-  <p class="tag">数据验收：<code>python3 scripts/verify_seed.py</code>；
-     接口清单见 <code>README.md</code>。</p>
+  <div class="app">
+    <header class="topbar">
+      <a class="brand" href="#/feed" aria-label="回到首页">
+        <span class="brand-mark">抖</span>
+        <span class="brand-text">抖音 <em>Go2Cpp</em></span>
+      </a>
+      <div class="top-actions">
+        <button class="api-badge" id="apiStatus" data-state="loading" type="button" title="点击重新探测 /healthz">API 探测中</button>
+        <button class="icon-btn" id="refreshBtn" type="button" title="刷新当前页" aria-label="刷新当前页">↻</button>
+      </div>
+    </header>
+
+    <main id="view" class="view" aria-live="polite"></main>
+
+    <nav class="tabbar" aria-label="主导航">
+      <a class="tab" href="#/feed" data-tab="feed">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.7 12 3l9 7.7V21h-6v-6H9v6H3z"/></svg>
+        <span>首页</span>
+      </a>
+      <a class="tab" href="#/search" data-tab="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+        <span>搜索</span>
+      </a>
+      <a class="tab tab-publish" href="#/publish" data-tab="publish">
+        <span class="publish-btn">＋</span>
+        <span>发布</span>
+      </a>
+      <a class="tab" href="#/messages" data-tab="messages">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.5 9 9 0 0 1-3.2-.6L4 21l1.6-4.6A8.5 8.5 0 1 1 21 11.5z"/></svg>
+        <span>消息</span>
+        <span class="dot" id="unreadDot" hidden></span>
+      </a>
+      <a class="tab" href="#/profile/1" data-tab="profile">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg>
+        <span>我</span>
+      </a>
+    </nav>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js" defer></script>
 </body>
 </html>
