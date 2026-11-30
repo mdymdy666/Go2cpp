@@ -567,6 +567,9 @@ async function videoPage(route) {
   const commentHtmlAll = commentListHtml(commentItems);
   const isMine = AUTH.user && video.author_id === Number(AUTH.user.id);
   const favorited = Boolean(video.favorited);
+  // BUG-2：详情页关注按钮需要作者维度的 is_following，不能总是画「关注」。
+  const authorUser = isMine ? null : await api(`/api/users/${video.author_id}`).catch(() => null);
+  const following = Boolean(authorUser && authorUser.is_following);
 
   return `<div class="detail">
     <div class="player-wrap" id="playerWrap">
@@ -579,7 +582,8 @@ async function videoPage(route) {
       <div class="author-row">
         <a href="#/profile/${video.author_id}">${authorAvatar}</a>
         <div class="who"><b>${esc(video.author)}</b><span>@${esc(user ? user.username : 'user' + video.author_id)}</span></div>
-        ${isMine ? '' : `<button class="ghost-btn" type="button" data-action="follow" data-id="${video.author_id}">关注</button>`}
+        ${isMine ? '' : `<button class="ghost-btn" type="button" data-action="follow" data-id="${video.author_id}"
+          data-following="${following ? 'true' : 'false'}">${following ? '已关注' : '关注'}</button>`}
       </div>
       ${isMine ? `<div class="owner-bar">
         <span class="hint">状态：${esc(video.status || 'published')}</span>
@@ -666,11 +670,22 @@ async function followUser(button) {
     toast('不能关注自己');
     return;
   }
+  if (button.dataset.following === 'true') {
+    toast('已经关注过该作者');
+    return;
+  }
   button.disabled = true;
   try {
     await api(`/api/users/${meId()}/follow?followee_id=${followee}`, { method: 'POST' });
+    button.dataset.following = 'true';
     button.textContent = '已关注';
     button.classList.add('done');
+    const fans = $('[data-follower-count]');
+    if (fans) {
+      const next = Number(fans.dataset.raw || 0) + 1;
+      fans.dataset.raw = String(next);
+      fans.textContent = fmtCount(next);
+    }
     toast('关注成功', 'ok');
   } catch (error) {
     toast('关注失败：' + error.message, 'err');
@@ -867,7 +882,7 @@ async function profilePage(route) {
     <div class="profile-stats">
       <div class="profile-stat"><b>${works.length}</b><span>${state.profileTab === 'favorites' ? '收藏' : state.profileTab === 'likes' ? '喜欢' : '作品'}</span></div>
       <div class="profile-stat"><b>${fmtCount(stats.likes)}</b><span>获赞</span></div>
-      <a class="profile-stat" href="#/relations/${id}?type=followers" style="text-decoration:none;color:inherit"><b>${fmtCount(stats.followers)}</b><span>粉丝</span></a>
+      <a class="profile-stat" href="#/relations/${id}?type=followers" style="text-decoration:none;color:inherit"><b data-follower-count data-raw="${stats.followers}">${fmtCount(stats.followers)}</b><span>粉丝</span></a>
       <a class="profile-stat" href="#/relations/${id}?type=following" style="text-decoration:none;color:inherit"><b>${fmtCount(stats.following)}</b><span>关注</span></a>
     </div>
     <div class="profile-actions">
@@ -878,7 +893,8 @@ async function profilePage(route) {
            <a class="ghost-btn" href="#/admin/review">审核后台</a>
            <button class="ghost-btn" type="button" data-action="edit-profile">编辑资料</button>
            <button class="ghost-btn" type="button" data-action="logout">退出登录</button>`
-        : `<button class="primary-btn" type="button" data-action="follow" data-id="${id}">关注</button>
+        : `<button class="primary-btn" type="button" data-action="follow" data-id="${id}"
+             data-following="${user.is_following ? 'true' : 'false'}">${user.is_following ? '已关注' : '关注'}</button>
            <button class="ghost-btn" type="button" data-action="block" data-id="${id}"
              data-blocked="${state.blockedIds.includes(Number(id)) ? 'true' : 'false'}">${state.blockedIds.includes(Number(id)) ? '取消拉黑' : '拉黑'}</button>`}
       <button class="ghost-btn" type="button" data-action="profile-share" data-id="${id}">分享主页</button>

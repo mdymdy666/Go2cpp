@@ -1102,12 +1102,24 @@ void Api::Register(Router& router) {
         return Json(http::Status::Ok, ListJson(dao().ListUsers(limit, offset)));
     });
 
-    router.Add(http::Method::Get, "/api/users/:id", [this](const http::Request&, const PathParams& params) {
+    router.Add(http::Method::Get, "/api/users/:id", [this](const http::Request& request, const PathParams& params) {
         const auto user = dao().GetUser(ParamInt(params, "id"));
         if (!user) {
             return ErrorJson(http::Status::NotFound, "user_not_found");
         }
-        return Json(http::Status::Ok, ToJson(*user));
+        // BUG-2：登录态回显「是否已关注」，前端刷新后不再退回「关注」。
+        bool is_following = false;
+        if (const auto auth = m_auth.Authenticate(Header(request, "authorization"))) {
+            if (auth->user_id != user->id) {
+                is_following = dao().IsFollowing(auth->user_id, user->id);
+            }
+        }
+        std::string body = ToJson(*user);
+        if (!body.empty() && body.back() == '}') {
+            body.pop_back();
+        }
+        body += ",\"is_following\":" + std::string(is_following ? "true" : "false") + "}";
+        return Json(http::Status::Ok, body);
     });
 
     router.Add(http::Method::Get, "/api/tags", [this](const http::Request& request, const PathParams&) {
