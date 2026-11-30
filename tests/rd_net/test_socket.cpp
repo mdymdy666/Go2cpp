@@ -1670,6 +1670,20 @@ void Scenario7TcpSendBatch() {
 
 }  // namespace
 
+void Scenario8CloseClearsEndpoint() {
+    std::printf("\n-- Scenario 8: Close 后端点为空（P3-1） --\n");
+    auto opened = rd::net::DatagramSocket::Open(rd::net::Endpoint{"127.0.0.1", 0});
+    CHECK_TRUE(opened.ok());
+    if (!opened.ok()) return;
+    rd::net::DatagramSocket socket = std::move(*opened);
+    CHECK_TRUE(!socket.local_endpoint().empty());
+    socket.Close();
+    CHECK_TRUE(socket.local_endpoint().empty());
+    // 幂等：重复 Close 仍为空且不崩溃。
+    socket.Close();
+    CHECK_TRUE(socket.local_endpoint().empty());
+}
+
 int main() {
     std::printf("REQ-006 四态 Socket 抽象验收（%s）\n", __DATE__);
     if (!tsock::Init()) {
@@ -1686,6 +1700,7 @@ int main() {
     BatchComparison();
     Scenario6UdpSendBatch();
     Scenario7TcpSendBatch();
+    Scenario8CloseClearsEndpoint();
     std::printf("\n== 汇总: checks=%d failures=%d ==\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

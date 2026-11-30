@@ -785,6 +785,8 @@ void DatagramSocket::Close() noexcept {
     next_token_ = 0;
     last_batch_submitted_ = 0;
     batch_target_ = Endpoint{};
+    // P3-1：兑现 socket.hpp“未打开时端点为空”的契约，Close 后不再返回旧地址。
+    local_ = Endpoint{};
 }
 
 // ---------------------------------------------------------------- StreamSocket
@@ -1125,6 +1127,9 @@ void StreamSocket::Close() noexcept {
     fd_ = -1;
     next_token_ = 0;
     last_transferred_ = 0;
+    // P3-1：Close 后端点必须为空（与头文件契约一致）。
+    peer_ = Endpoint{};
+    local_ = Endpoint{};
 }
 
 }  // namespace rd::net
@@ -1850,6 +1855,8 @@ void DatagramSocket::Close() noexcept {
     next_token_ = 0;
     last_batch_submitted_ = 0;
     batch_target_ = Endpoint{};
+    // P3-1：兑现 socket.hpp“未打开时端点为空”的契约，Close 后不再返回旧地址。
+    local_ = Endpoint{};
 }
 
 // ---------------------------------------------------------------- StreamSocket
@@ -2220,6 +2227,9 @@ void StreamSocket::Close() noexcept {
     fd_ = -1;
     next_token_ = 0;
     last_transferred_ = 0;
+    // P3-1：Close 后端点必须为空（与头文件契约一致）。
+    peer_ = Endpoint{};
+    local_ = Endpoint{};
 }
 
 }  // namespace rd::net
