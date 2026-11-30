@@ -165,7 +165,10 @@ public:
     /// @brief 按 id 倒序分页；before_id<=0 表示第一页。
     std::vector<Video> ListVideos(int limit, std::int64_t before_id);
     /// @brief Feed：published 视频按 created_at 倒序，id 作游标。
-    std::vector<Video> ListFeed(int limit, std::int64_t before_id);
+    /// @param viewer_id 当前登录用户（0=匿名）；>0 时双向过滤 user_blocks
+    ///        （我拉黑的作者 + 拉黑我的作者），供 feed/search 列表使用。
+    std::vector<Video> ListFeed(int limit, std::int64_t before_id,
+                                std::int64_t viewer_id = 0);
     /// @brief 关注 Tab：我关注的人（按关注时间倒序），供 handlers 过滤作者。
     std::vector<std::int64_t> ListFollowingIds(std::int64_t follower_id);
     std::optional<Video> GetVideo(std::int64_t id);

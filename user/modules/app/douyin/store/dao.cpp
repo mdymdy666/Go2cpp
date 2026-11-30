@@ -165,17 +165,40 @@ std::vector<Video> Dao::ListVideos(int limit, std::int64_t before_id) {
     return videos;
 }
 
-std::vector<Video> Dao::ListFeed(int limit, std::int64_t before_id) {
+std::vector<Video> Dao::ListFeed(int limit, std::int64_t before_id,
+                                 std::int64_t viewer_id) {
     std::vector<Video> videos;
+    // 9.4：viewer 已登录时双向过滤 user_blocks（我拉黑的 + 拉黑我的）。
+    if (viewer_id > 0 && !EnsureSocialSchema()) {
+        return videos;
+    }
     const std::string sql = std::string("SELECT ") + kVideoColumns +
                             " FROM videos v JOIN users u ON u.id = v.author_id"
                             " WHERE v.status = 'published'"
                             " AND v.visibility = 'public' AND v.taken_down = 0" +
+                            (viewer_id > 0
+                                 ? " AND NOT EXISTS (SELECT 1 FROM user_blocks b"
+                                   " WHERE (b.blocker_id = ? AND b.blocked_id = v.author_id)"
+                                   " OR (b.blocker_id = v.author_id AND b.blocked_id = ?))"
+                                 : "") +
                             (before_id > 0 ? " AND v.id < ?" : "") +
                             " ORDER BY v.created_at DESC, v.id DESC LIMIT ?";
-    auto result = before_id > 0
-                      ? m_db.raw()->Query(sql, before_id, static_cast<std::int64_t>(limit))
-                      : m_db.raw()->Query(sql, static_cast<std::int64_t>(limit));
+    auto query = [&]() {
+        if (viewer_id > 0) {
+            if (before_id > 0) {
+                return m_db.raw()->Query(sql, viewer_id, viewer_id, before_id,
+                                         static_cast<std::int64_t>(limit));
+            }
+            return m_db.raw()->Query(sql, viewer_id, viewer_id,
+                                     static_cast<std::int64_t>(limit));
+        }
+        if (before_id > 0) {
+            return m_db.raw()->Query(sql, before_id,
+                                     static_cast<std::int64_t>(limit));
+        }
+        return m_db.raw()->Query(sql, static_cast<std::int64_t>(limit));
+    };
+    auto result = query();
     if (!result) {
         m_last_error = result.Err().ToString();
         return videos;

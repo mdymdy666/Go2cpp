@@ -441,6 +441,22 @@ std::vector<Video> RankRecommendVideos(const std::vector<Video>& videos,
     return ordered;
 }
 
+/// @brief 9.4：过滤 viewer 双向拉黑的用户（viewer_id=0 时原样返回）。
+std::vector<User> FilterBlockedUsers(Dao& dao, std::int64_t viewer_id,
+                                     std::vector<User> users) {
+    if (viewer_id <= 0) {
+        return users;
+    }
+    std::vector<User> visible;
+    visible.reserve(users.size());
+    for (User& user : users) {
+        if (!dao.IsBlocked(viewer_id, user.id)) {
+            visible.push_back(std::move(user));
+        }
+    }
+    return visible;
+}
+
 /// @brief 视频数组 JSON（不含外层 count/items，供 Feed/搜索复用）。
 std::string VideoItemsJson(const std::vector<Video>& items) {
     std::string body = "[";
@@ -1117,7 +1133,7 @@ void Api::Register(Router& router) {
             const std::vector<std::int64_t> followees = dao().ListFollowingIds(auth->user_id);
             const std::set<std::int64_t> authors(followees.begin(), followees.end());
             std::vector<Video> following;
-            for (Video& video : dao().ListFeed(5000, 0)) {
+            for (Video& video : dao().ListFeed(5000, 0, auth->user_id)) {
                 if (authors.find(video.author_id) != authors.end()) {
                     following.push_back(std::move(video));
                 }
@@ -1128,25 +1144,38 @@ void Api::Register(Router& router) {
                         FeedPageJson(following, limit, cursor, {}, "following", false));
         }
 
+        std::int64_t viewer_id = 0;
+        if (const auto auth =
+                m_auth.Authenticate(Header(request, "authorization"))) {
+            viewer_id = auth->user_id;
+        }
         try {
-            std::vector<Video> candidates = dao().ListFeed(5000, 0);
+            std::vector<Video> candidates =
+                dao().ListFeed(5000, 0, viewer_id);
             if (candidates.empty() && dao().Stats().videos > 0 &&
                 !dao().LastError().empty()) {
                 // 读不到已发布视频但库里仍有数据：按需求 3.5 回退时间序并标记降级。
-                const std::vector<Video> fallback = dao().ListFeed(limit, before_id);
+                const std::vector<Video> fallback =
+                    dao().ListFeed(limit, before_id, viewer_id);
                 return Json(http::Status::Ok, FallbackFeedJson(fallback, "recommend"));
             }
             const std::vector<Video> ranked = RankRecommendVideos(candidates, now);
             return Json(http::Status::Ok,
                         FeedPageJson(ranked, limit, cursor, exclude, "recommend", false));
         } catch (const std::exception&) {
-            const std::vector<Video> fallback = dao().ListFeed(limit, before_id);
+            const std::vector<Video> fallback =
+                dao().ListFeed(limit, before_id, viewer_id);
             return Json(http::Status::Ok, FallbackFeedJson(fallback, "recommend"));
         }
     });
 
     router.Add(http::Method::Get, "/api/search", [this](const http::Request& request,
                                                         const PathParams&) {
+        std::int64_t viewer_id = 0;
+        if (const auto auth =
+                m_auth.Authenticate(Header(request, "authorization"))) {
+            viewer_id = auth->user_id;
+        }
         const std::string raw_q = Trim(request.query_value("q"));
         std::string type = LowerAscii(Trim(request.query_value("type")));
         if (type.empty()) {
@@ -1172,6 +1201,9 @@ void Api::Register(Router& router) {
         if (type == "user") {
             std::vector<User> hits;
             for (User& user : dao().ListUsers(5000, 0)) {
+                if (viewer_id > 0 && dao().IsBlocked(viewer_id, user.id)) {
+                    continue;
+                }
                 if (ContainsFold(user.nickname, query) ||
                     ContainsFold(user.username, query)) {
                     hits.push_back(std::move(user));
@@ -1196,7 +1228,7 @@ void Api::Register(Router& router) {
 
         if (type == "tag") {
             const std::vector<TagAggregate> aggregates = AggregateTagStats(
-                dao().ListFeed(5000, 0), dao().ListTags(5000));
+                dao().ListFeed(5000, 0, viewer_id), dao().ListTags(5000));
             std::vector<TagAggregate> hits;
             for (const TagAggregate& agg : aggregates) {
                 if (ContainsFold(agg.name, query)) {
@@ -1223,7 +1255,7 @@ void Api::Register(Router& router) {
             return Json(http::Status::Ok, body);
         }
 
-        std::vector<Video> published = dao().ListFeed(5000, 0);
+        std::vector<Video> published = dao().ListFeed(5000, 0, viewer_id);
         std::vector<Video> hits;
         for (const Video& video : published) {
             bool matched = ContainsFold(video.title, query) ||
@@ -1274,8 +1306,10 @@ void Api::Register(Router& router) {
                                 hits.begin() + static_cast<std::ptrdiff_t>(stop));
         std::vector<SearchSuggestionItem> suggestions;
         if (page.empty()) {
-            suggestions = BuildSuggestions(published, dao().ListUsers(5000, 0),
-                                           dao().ListTags(5000), query, 6);
+            suggestions = BuildSuggestions(
+                published, FilterBlockedUsers(dao(), viewer_id,
+                                              dao().ListUsers(5000, 0)),
+                dao().ListTags(5000), query, 6);
             if (suggestions.empty()) {
                 // 需求 5.5：无结果也要给替代引导，用热搜标签兜底。
                 for (const TagAggregate& tag :
@@ -1297,6 +1331,11 @@ void Api::Register(Router& router) {
 
     router.Add(http::Method::Get, "/api/search/hot", [this](const http::Request& request,
                                                             const PathParams&) {
+        std::int64_t viewer_id = 0;
+        if (const auto auth =
+                m_auth.Authenticate(Header(request, "authorization"))) {
+            viewer_id = auth->user_id;
+        }
         const std::string date = Trim(request.query_value("date"));
         const int limit = std::max(
             1, static_cast<int>(std::min<std::int64_t>(QueryInt(request, "limit", 10), 50)));
@@ -1305,7 +1344,7 @@ void Api::Register(Router& router) {
             return ErrorJson(http::Status::BadRequest, "invalid_date", "date 需为 YYYY-MM-DD");
         }
         std::vector<Video> videos;
-        for (Video& video : dao().ListFeed(5000, 0)) {
+        for (Video& video : dao().ListFeed(5000, 0, viewer_id)) {
             if (start > 0 &&
                 (video.created_at < start || video.created_at >= start + 86400)) {
                 continue;
@@ -1334,6 +1373,11 @@ void Api::Register(Router& router) {
 
     router.Add(http::Method::Get, "/api/search/suggest",
                [this](const http::Request& request, const PathParams&) {
+                   std::int64_t viewer_id = 0;
+                   if (const auto auth = m_auth.Authenticate(
+                           Header(request, "authorization"))) {
+                       viewer_id = auth->user_id;
+                   }
                    const std::string raw_q = Trim(request.query_value("q"));
                    const int limit = std::max(
                        1, static_cast<int>(std::min<std::int64_t>(
@@ -1345,7 +1389,9 @@ void Api::Register(Router& router) {
                                        "\",\"count\":0,\"items\":[]}");
                    }
                    const std::vector<SearchSuggestionItem> items = BuildSuggestions(
-                       dao().ListFeed(5000, 0), dao().ListUsers(5000, 0),
+                       dao().ListFeed(5000, 0, viewer_id),
+                       FilterBlockedUsers(dao(), viewer_id,
+                                          dao().ListUsers(5000, 0)),
                        dao().ListTags(5000), query, static_cast<std::size_t>(limit));
                    return Json(http::Status::Ok,
                                "{\"q\":\"" + JsonEscape(raw_q) + "\",\"count\":" +
