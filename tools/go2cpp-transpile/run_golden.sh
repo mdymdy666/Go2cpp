@@ -117,12 +117,16 @@ positive tcp
 positive http_client
 positive tcp_client
 positive http_post
+positive stdlib_math
+positive stdlib_url
+positive stdlib_path
+positive stdlib_os
 positive select_nil
 positive stdlib
 negative neg_reflect "main.go:3"
 negative neg_cgo "main.go:1"
 negative neg_select "main.go:4"
-negative neg_os 'import "os"'
+negative neg_json 'import "encoding/json"'
 negative neg_asm "main.s:1"
 negative neg_ptr "main.go:5"
 negative neg_generic "main.go:3"
@@ -429,6 +433,32 @@ if [ -f "$HTTP_LINK_DIR/libgo2cpp_sync.so" ]; then
     fail "stdlib link"
   fi
 fi
+
+
+# P2 第二批：math / url / filepath / os 的输出对比（go run vs C++）。
+export G2C_TEST_ENV=hello2
+run_stdlib_case() {
+  name="$1"
+  dir="$OUT/$name/gen"
+  bin="$dir/bin"
+  if "$CXX" -std=c++20 -I"$ROOT/include" "$dir/main.cpp" \
+      -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+      -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+      -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+      -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+      -lpthread -o "$bin" 2>"$dir/link.log"; then
+    pass "$name link"
+    cppout=$("$bin" 2>&1)
+    goout=$(cd "$HERE/testdata/$name" && /usr/local/go/bin/go run . 2>&1)
+    if [ "$cppout" = "$goout" ]; then pass "$name output"; else fail "$name output"; fi
+  else
+    fail "$name link"
+  fi
+}
+run_stdlib_case stdlib_math
+run_stdlib_case stdlib_url
+run_stdlib_case stdlib_path
+run_stdlib_case stdlib_os
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then

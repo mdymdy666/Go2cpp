@@ -54,6 +54,41 @@ std::string go_sprintf(const std::string& format, Args&&... args) {
   return go_format(format, parts);
 }
 
+inline std::string getenv(const std::string& name) {
+  const char* v = std::getenv(name.c_str());
+  return v ? std::string(v) : std::string();
+}
+
+inline std::string query_escape(const std::string& s) {
+  static const char* hex = "0123456789ABCDEF";
+  std::string out;
+  for (unsigned char c : s) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+        c == '-' || c == '_' || c == '.' || c == '~') {
+      out.push_back(static_cast<char>(c));
+    } else if (c == ' ') {
+      out.push_back('+');
+    } else {
+      out.push_back('%');
+      out.push_back(hex[c >> 4]);
+      out.push_back(hex[c & 0xF]);
+    }
+  }
+  return out;
+}
+
+inline std::string path_join(const std::string& a, const std::string& b) {
+  return (std::filesystem::path(a) / b).string();
+}
+
+inline std::string path_base(const std::string& p) {
+  return std::filesystem::path(p).filename().string();
+}
+
+inline std::string path_dir(const std::string& p) {
+  return std::filesystem::path(p).parent_path().string();
+}
+
 inline bool contains(const std::string& s, const std::string& sub) {
   return s.find(sub) != std::string::npos;
 }
@@ -195,6 +230,106 @@ func (l *lowerer) stdlibCall(pkgPath, sel string, c *CallExpr) (string, bool, er
 		}
 		l.pkg.NeedsStdlib = true
 		return "go2cpp_transpile_stdlib::replace_all(" + strings.Join(a, ", ") + ")", true, nil
+
+	case "math.Abs":
+		a, err := args()
+		if err != nil {
+			return "", true, err
+		}
+		if len(a) != 1 {
+			return "", true, unsupported(c.Pos(), "math.Abs 需要 1 个参数")
+		}
+		return "std::abs(" + a[0] + ")", true, nil
+
+	case "math.Max", "math.Min":
+		a, err := args()
+		if err != nil {
+			return "", true, err
+		}
+		if len(a) != 2 {
+			return "", true, unsupported(c.Pos(), "%s 需要 2 个参数", key)
+		}
+		fn := "std::max"
+		if sel == "Min" {
+			fn = "std::min"
+		}
+		return fn + "(" + a[0] + ", " + a[1] + ")", true, nil
+
+	case "math.Sqrt", "math.Pow":
+		a, err := args()
+		if err != nil {
+			return "", true, err
+		}
+		fn := "std::sqrt"
+		if sel == "Pow" {
+			fn = "std::pow"
+		}
+		return fn + "(" + strings.Join(a, ", ") + ")", true, nil
+
+	case "net/url.QueryEscape":
+		a, err := args()
+		if err != nil {
+			return "", true, err
+		}
+		if len(a) != 1 {
+			return "", true, unsupported(c.Pos(), "url.QueryEscape 需要 1 个参数")
+		}
+		l.pkg.NeedsStdlib = true
+		return "go2cpp_transpile_stdlib::query_escape(" + a[0] + ")", true, nil
+
+	case "path/filepath.Join":
+		a, err := args()
+		if err != nil {
+			return "", true, err
+		}
+		if len(a) != 2 {
+			return "", true, unsupported(c.Pos(), "filepath.Join 目前只支持 2 个参数")
+		}
+		l.pkg.NeedsStdlib = true
+		return "go2cpp_transpile_stdlib::path_join(" + a[0] + ", " + a[1] + ")", true, nil
+
+	case "path/filepath.Base":
+		a, err := args()
+		if err != nil {
+			return "", true, err
+		}
+		if len(a) != 1 {
+			return "", true, unsupported(c.Pos(), "filepath.Base 需要 1 个参数")
+		}
+		l.pkg.NeedsStdlib = true
+		return "go2cpp_transpile_stdlib::path_base(" + a[0] + ")", true, nil
+
+	case "path/filepath.Dir":
+		a, err := args()
+		if err != nil {
+			return "", true, err
+		}
+		if len(a) != 1 {
+			return "", true, unsupported(c.Pos(), "filepath.Dir 需要 1 个参数")
+		}
+		l.pkg.NeedsStdlib = true
+		return "go2cpp_transpile_stdlib::path_dir(" + a[0] + ")", true, nil
+
+	case "os.Getenv":
+		a, err := args()
+		if err != nil {
+			return "", true, err
+		}
+		if len(a) != 1 {
+			return "", true, unsupported(c.Pos(), "os.Getenv 需要 1 个参数")
+		}
+		l.pkg.NeedsStdlib = true
+		return "go2cpp_transpile_stdlib::getenv(" + a[0] + ")", true, nil
+
+	case "os.Exit":
+		a, err := args()
+		if err != nil {
+			return "", true, err
+		}
+		if len(a) != 1 {
+			return "", true, unsupported(c.Pos(), "os.Exit 需要 1 个参数")
+		}
+		return "std::exit(" + a[0] + ")", true, nil
 
 	case "strconv.Itoa", "strconv.FormatInt":
 		a, err := args()

@@ -94,7 +94,7 @@ func (p *CppPackage) buildSource() string {
 	fmt.Fprintf(&b, "#include <chrono>\n#include <functional>\n#include <iostream>\n#include <stdexcept>\n")
 	fmt.Fprintf(&b, "#include <tuple>\n#include <utility>\n")
 	if p.NeedsStdlib {
-		fmt.Fprintf(&b, "#include <cctype>\n#include <sstream>\n#include <string>\n#include <vector>\n")
+		fmt.Fprintf(&b, "#include <algorithm>\n#include <cctype>\n#include <cmath>\n#include <cstdlib>\n#include <filesystem>\n#include <sstream>\n#include <string>\n#include <vector>\n")
 	}
 	fmt.Fprintf(&b, "\n")
 	if p.NeedsStdlib {
