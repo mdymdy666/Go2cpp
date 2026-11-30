@@ -58,6 +58,21 @@ func run(args []string) error {
 		return err
 	}
 
+	// Phase D：import net/http 的包走模式化转译（bento HttpServer），不经过通用 IR。
+	for _, path := range set.Order {
+		for _, imp := range set.StdImports[path] {
+			if imp != "net/http" {
+				continue
+			}
+			routes, err := TranspileHTTPPackage(set.Pkgs[path], set.Module, outDir)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("go2cpp-transpile: %s -> %s（net/http 模式，%d 路由）\n", srcDir, outDir, routes)
+			return nil
+		}
+	}
+
 	// 命名空间在整组包内统一计算：module 路径 + 包相对路径。
 	namespaces := make(map[string]string, len(set.Order))
 	seenNS := make(map[string]string, len(set.Order))

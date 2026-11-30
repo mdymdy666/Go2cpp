@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "description": "Go net/http 与 net 的接口级映射（Phase D 起点）。键是 Go 签名，值是 Go2Cpp 侧签名与状态；未实现项显式标 missing，不假装等价。",
+  "status_values": ["mapped", "implemented-pattern", "missing"],
+  "packages": {
+    "net/http": {
+      "go2cpp_headers": [
+        "go2cpp/bento/net/http_server.hpp",
+        "go2cpp/network/http.hpp"
+      ],
+      "status": "partial",
+      "api": {
+        "func HandleFunc(pattern string, handler func(ResponseWriter, *Request))": {
+          "go2cpp": "bento::HttpServer::Route(http::Method::Get, pattern, std::function<http::Response(const http::Request&)>)",
+          "status": "implemented-pattern",
+          "note": "Phase D 只支持 Get + 单条 fmt.Fprint(w, \"...\") 的 handler；其它形式 unsupported"
+        },
+        "func ListenAndServe(addr string, handler Handler) error": {
+          "go2cpp": "HttpServer::Listen(host, port) -> Start() -> Stop()",
+          "status": "implemented-pattern",
+          "note": "addr 解析为 host:port；生成的 main 里用信号控制停止"
+        },
+        "type ResponseWriter interface { Write([]byte) (int, error); Header() Header; WriteHeader(int) }": {
+          "go2cpp": "http::Response{status, header, body}（handler 返回值）",
+          "status": "mapped",
+          "note": "Go 的流式写语义改为构造完整 Response；chunked/流式暂不支持"
+        },
+        "func Get(url string) (resp *Response, err error)": {
+          "go2cpp": "TODO: bento http::Client（本轮未实现）",
+          "status": "missing"
+        },
+        "func Post(url, contentType string, body io.Reader) (resp *Response, err error)": {
+          "go2cpp": "TODO: bento http::Client",
+          "status": "missing"
+        },
+        "type Request struct { Method, URL, Header, Body }": {
+          "go2cpp": "http::Request{method, path, header, body}",
+          "status": "mapped"
+        }
+      }
+    },
+    "net": {
+      "go2cpp_headers": [
+        "go2cpp/network/socket.hpp",
+        "go2cpp/network/tcp_server.hpp"
+      ],
+      "status": "missing",
+      "api": {
+        "func Dial(network, address string) (Conn, error)": {
+          "go2cpp": "network::Socket::Connect / SocketStream",
+          "status": "missing",
+          "note": "Phase D 后续：需要 Conn 读写接口与超时语义映射"
+        },
+        "func Listen(network, address string) (Listener, error)": {
+          "go2cpp": "network::TcpServer::Listen",
+          "status": "missing"
+        },
+        "type Conn interface { Read, Write, Close, LocalAddr, RemoteAddr }": {
+          "go2cpp": "network::SocketStream / Socket::Ptr",
+          "status": "missing"
+        }
+      }
+    }
+  }
+}

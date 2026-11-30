@@ -11,9 +11,11 @@ import (
 
 // allowedStdlib 是 Phase C 允许 import 的标准库包（其余仍拒绝，等 Phase D 映射表）。
 var allowedStdlib = map[string]bool{
-	"sync":    true,
-	"context": true,
-	"time":    true,
+	"sync":     true,
+	"context":  true,
+	"time":     true,
+	"net/http": true,
+	"fmt":      true,
 }
 
 // stdTypeMap：Go 命名类型 -> C++ 类型（键为 "pkg.Name"）。

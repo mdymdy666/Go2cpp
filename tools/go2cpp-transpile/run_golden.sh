@@ -112,6 +112,7 @@ positive select_doc
 positive multipkg
 positive concurrency
 positive nilchan
+positive http
 negative neg_reflect "main.go:3"
 negative neg_cgo "main.go:1"
 negative neg_select "main.go:4"
@@ -188,6 +189,13 @@ if grep -q "once.DoNoThrow" "$CG/main.cpp" 2>/dev/null; then pass "concurrency o
 if grep -q "go::RWMutex rw" "$CG/main.cpp" 2>/dev/null; then pass "concurrency rwmutex type"; else fail "concurrency rwmutex type"; fi
 if grep -q "rw.RLock()" "$CG/main.cpp" 2>/dev/null; then pass "concurrency rwmutex rlock"; else fail "concurrency rwmutex rlock"; fi
 if grep -q "void drain(" "$NC/main.cpp" 2>/dev/null; then pass "nilchan drain function"; else fail "nilchan drain function"; fi
+
+HT="$OUT/http/gen"
+if grep -q "server.Route(go2cpp::http::Method::Get, \"/hello\"" "$HT/main.cpp" 2>/dev/null; then pass "http route hello"; else fail "http route hello"; fi
+if grep -q "server.Listen(\"0.0.0.0\", 30010)" "$HT/main.cpp" 2>/dev/null; then pass "http listen 30010"; else fail "http listen 30010"; fi
+if grep -q "http::Status::OK" "$HT/main.cpp" 2>/dev/null; then pass "http status ok"; else fail "http status ok"; fi
+if grep -q "server.Start()" "$HT/main.cpp" 2>/dev/null; then pass "http start"; else fail "http start"; fi
+if grep -q "server.Stop()" "$HT/main.cpp" 2>/dev/null; then pass "http stop"; else fail "http stop"; fi
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then
