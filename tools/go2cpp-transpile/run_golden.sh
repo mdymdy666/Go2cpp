@@ -117,6 +117,7 @@ positive tcp
 positive http_client
 positive tcp_client
 positive http_post
+positive select_nil
 negative neg_reflect "main.go:3"
 negative neg_cgo "main.go:1"
 negative neg_select "main.go:4"
@@ -385,6 +386,26 @@ if [ -x "$OUT/http/gen/httpbin" ]; then
     fail "http_post link"
   fi
   kill -KILL "$POST_PID" 2>/dev/null
+fi
+
+
+SN="$OUT/select_nil/gen"
+if grep -q 'if ((nilCh).Valid())' "$SN/main.cpp" 2>/dev/null; then pass "select_nil guard"; else fail "select_nil guard"; fi
+if grep -q 'go::DefaultCase()' "$SN/main.cpp" 2>/dev/null; then pass "select_nil default"; else fail "select_nil default"; fi
+if [ -f "$HTTP_LINK_DIR/libgo2cpp_channel.so" ]; then
+  if "$CXX" -std=c++20 -I"$ROOT/include" "$SN/main.cpp" \
+      -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+      -lgo2cpp_channel -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io \
+      -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+      -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+      -lpthread -o "$SN/selectnil" 2>"$SN/link.log"; then
+    pass "select_nil link"
+    SNOUT=$("$SN/selectnil" 2>&1)
+    if [ "$SNOUT" = "default
+done" ]; then pass "select_nil run"; else fail "select_nil run"; fi
+  else
+    fail "select_nil link"
+  fi
 fi
 
 echo "checks=$checks failures=$failures"

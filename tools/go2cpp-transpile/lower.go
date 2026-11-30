@@ -698,6 +698,71 @@ func (l *lowerer) doneSignalCtx(e Expr) (string, bool) {
 	return ctxExpr, true
 }
 
+// selectWithNilChan 处理「可能为 nil 的 chan 分支」：Go 中该分支永不就绪，
+// 而 go::Chan 默认为 nil 时 RecvCase 会立即命中（语义差异见 deviations），
+// 因此生成 `if (ch.Valid()) { select(...) } else { default }` 在运行时排除该分支。
+// 只支持「1 个非 default 分支 + default」的最简形态；其它形态显式拒绝。
+func (l *lowerer) selectWithNilChan(s *SelectStmt) (bool, error) {
+	var nilClause, defaultClause *SelectClause
+	nonDefault := 0
+	for _, c := range s.Clauses {
+		if c.Default {
+			defaultClause = c
+			continue
+		}
+		nonDefault++
+		if id, ok := c.Chan.(*Ident); ok && !l.nonNil[id.Name] {
+			nilClause = c
+		}
+	}
+	if nilClause == nil {
+		return false, nil
+	}
+	if nonDefault != 1 || defaultClause == nil {
+		return true, unsupported(s.Pos(), "含可能 nil channel 的 select 只支持「1 个分支 + default」形态")
+	}
+	if len(nilClause.Lhs) > 0 {
+		return true, unsupported(s.Pos(), "nil channel select 分支不支持接收绑定")
+	}
+	ch, err := l.expr(nilClause.Chan)
+	if err != nil {
+		return true, err
+	}
+	sel := l.newTmp("__sel")
+	l.emit("if ((%s).Valid()) {", ch)
+	l.indent++
+	l.emit("auto %s = go::Select({(%s).RecvCase(), go::DefaultCase()});", sel, ch)
+	l.emit("switch (%s.index) {", sel)
+	l.indent++
+	l.emit("case 0: {")
+	l.indent++
+	if err := l.blockBody(nilClause.Body); err != nil {
+		return true, err
+	}
+	l.emit("break;")
+	l.indent--
+	l.emit("}")
+	l.emit("default: {")
+	l.indent++
+	if err := l.blockBody(defaultClause.Body); err != nil {
+		return true, err
+	}
+	l.emit("break;")
+	l.indent--
+	l.emit("}")
+	l.indent--
+	l.emit("}")
+	l.indent--
+	l.emit("} else {")
+	l.indent++
+	if err := l.blockBody(defaultClause.Body); err != nil {
+		return true, err
+	}
+	l.indent--
+	l.emit("}")
+	return true, nil
+}
+
 // selectStmt 把 select 通信子句 lowering 成：
 //
 //	auto __selN = go::Select({(...).SendCase(v), (...).RecvCase(), go::DefaultCase()});
@@ -706,6 +771,9 @@ func (l *lowerer) doneSignalCtx(e Expr) (string, bool) {
 // 接收绑定从 SelectResult 取值：`v` 用 Value<T>().value_or(T{})（关闭的通道等价零值），
 // `ok` 用 .ok（与 Go 的 comma-ok 一致）。
 func (l *lowerer) selectStmt(s *SelectStmt) error {
+	if handled, err := l.selectWithNilChan(s); handled {
+		return err
+	}
 	if len(s.Clauses) == 0 {
 		return unsupported(s.Pos(), "空 select（永久阻塞，P1 未实现）")
 	}

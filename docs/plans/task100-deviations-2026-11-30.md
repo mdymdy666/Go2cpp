@@ -12,7 +12,7 @@
 | Go2Cpp 现状 | `go::Chan` 默认构造即 nil（`m_channel == nullptr`）；`Send`/`Recv` 在 nil 上**立即返回 false**，不阻塞（`include/go2cpp/go/chan.go.hpp` 语义边界第 1 条） |
 | 差异性质 | 可观察行为不同：Go 挂起，C++ 继续执行——**必须显式失败**，不能静默继续 |
 | 生成策略 | 对**非 make 直接产生**的 chan 操作（变量/参数/字段），在 send/recv/select 前插入守卫：`if (!ch.Valid()) { throw std::logic_error("nil channel: Go 语义为永久阻塞（见 task100-deviations）"); }`；`make` 产生的 chan 静态非 nil，不插入守卫 |
-| 状态 | **Phase C 第三刀已实现 throw 守卫**：`ch <- v`、`v := <-ch`、`<-ch` 语句前插入 `if (!ch.Valid()) { throw std::runtime_error(...); }`；`make` 直接产生的 chan 变量静态标记 nonNil 并跳过守卫，函数参数/闭包捕获的 chan 生成守卫。**select 的 per-case 守卫与表达式位置的 `<-ch` 仍未覆盖**（后续补）。 |
+| 状态 | **Phase C 第三刀已实现 throw 守卫**：`ch <- v`、`v := <-ch`、`<-ch` 语句前插入 `if (!ch.Valid()) { throw std::runtime_error(...); }`；`make` 直接产生的 chan 变量静态标记 nonNil 并跳过守卫，函数参数/闭包捕获的 chan 生成守卫。**select 的 nil 分支已实现**：「1 个非 default 分支 + default」形态生成 `if (ch.Valid()) { select(...) } else { default 分支 }`（Go 中 nil 分支永不就绪，等价于只走 default）；其它含 nil 分支的形态显式 `unsupported`。表达式位置的 `<-ch` 仍未覆盖（后续补）。 |
 
 ## 2. GC / 所有权
 
