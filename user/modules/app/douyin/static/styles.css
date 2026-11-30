@@ -411,6 +411,12 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 }
 .comment-form input:focus { border-color: rgba(254, 44, 85, 0.45); }
 .comment-form [hidden] { display: none !important; }
+/* BUG-4：评论字数计数（0/200），到达上限变红提示。 */
+.comment-count {
+  flex: none; align-self: center; font-size: 11px; color: var(--faint);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.comment-count.limit { color: var(--accent); font-weight: 600; }
 
 /* ---------- 个人主页 ---------- */
 .profile-head { display: flex; gap: 16px; align-items: center; padding: 22px 16px 16px; }

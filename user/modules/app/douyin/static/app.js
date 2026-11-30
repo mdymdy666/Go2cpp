@@ -725,6 +725,7 @@ async function videoPage(route) {
         ${AUTH.user ? `<form class="comment-form" id="commentForm">
           <input id="commentInput" type="text" maxlength="200"
             placeholder="${state.replyTo ? '回复 @' + esc(state.replyUser) : '说点什么…'}" autocomplete="off">
+          <span class="comment-count" id="commentCount" title="最多 200 字" aria-live="polite">0/200</span>
           <button class="ghost-btn" type="button" id="cancelReplyBtn" data-action="cancel-reply"${state.replyTo ? '' : ' hidden'}>取消回复</button>
           <button class="primary-btn" type="submit">发送</button>
         </form>` : `<p class="hint" style="padding:10px 0">登录后才能发表评论。<a class="link-btn" href="#/login">去登录</a></p>`}
@@ -874,6 +875,21 @@ function shareVideo(id) {
   });
 }
 
+/* BUG-4：评论字数实时计数，达到 200 上限时高亮提示，避免静默截断。 */
+function setupCommentCounter() {
+  const input = $('#commentInput');
+  const count = $('#commentCount');
+  if (!input || !count) return;
+  const paint = () => {
+    const n = Array.from(input.value).length;
+    count.textContent = `${n}/200`;
+    count.classList.toggle('limit', n >= 200);
+    count.title = n >= 200 ? '已达 200 字上限，超出部分会被截断' : `最多 200 字，还可输入 ${200 - n} 字`;
+  };
+  input.addEventListener('input', paint);
+  paint();
+}
+
 /* 回复态与输入框联动：更新 placeholder / 取消按钮，并滚动聚焦到输入框。 */
 function syncReplyComposer(focus) {
   const input = $('#commentInput');
@@ -916,8 +932,18 @@ async function refreshComments(highlightId = 0) {
 async function submitComment(form) {
   const input = $('#commentInput');
   if (!input) return;
-  const content = input.value.trim();
+  let content = input.value.trim();
   if (!content) { toast('评论不能为空', 'err'); return; }
+  // BUG-4：粘贴/脚本绕过 maxlength 时也明确提示并截断到 200 字，不静默丢内容。
+  const chars = Array.from(content);
+  let truncated = false;
+  if (chars.length > 200) {
+    content = chars.slice(0, 200).join('');
+    input.value = content;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    truncated = true;
+    toast('评论最多 200 字，已自动截断并显示计数', 'err');
+  }
   if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
   const videoId = Number(state.route && state.route.id);
   const button = form.querySelector('button[type="submit"]');
@@ -931,11 +957,14 @@ async function submitComment(form) {
       body: JSON.stringify(body),
     });
     input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
     const newId = data && data.comment ? Number(data.comment.id) : 0;
     state.replyTo = 0;
     state.replyUser = '';
     syncReplyComposer(false);
-    toast(data.deduplicated ? '60 秒内重复评论已去重' : '评论成功', 'ok');
+    toast(data.deduplicated
+      ? '60 秒内重复评论已去重'
+      : (truncated ? '评论成功（超长部分已截断到 200 字）' : '评论成功'), 'ok');
     await refreshComments(newId);
   } catch (error) {
     toast('评论失败：' + error.message, 'err');
@@ -2791,6 +2820,7 @@ function afterRender(route) {
       event.preventDefault();
       submitComment(event.target);
     });
+    setupCommentCounter();
     $('#editVideoForm')?.addEventListener('submit', (event) => {
       event.preventDefault();
       saveVideoEdit(event.target);
