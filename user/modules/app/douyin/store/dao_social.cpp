@@ -7,6 +7,7 @@
 //   * SQL 全部参数化，禁止拼接用户输入（S9.3）。
 #include <algorithm>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -633,6 +634,1212 @@ bool Dao::AddNotification(std::int64_t user_id, std::string_view type,
         user_id, std::string(type), actor_id, video_id, std::string(content));
     if (!result) {
         m_last_error = result.Err().ToString();
+        return false;
+    }
+    return true;
+}
+
+
+// ============================================================================
+// 社交扩展（2.6 编辑/删除、6.3–6.5 消息、9.2–9.5 内容安全）
+//
+// 表由 EnsureSocialSchema() 懒建（不改 store/schema.sql，避免与并行 agent 冲突）：
+//   direct_messages / user_blocks / video_deletions / notification_settings /
+//   teen_mode_settings / hidden_comments / review_items / reports。
+// 写路径全部显式事务；SQL 全部参数化。
+// ============================================================================
+
+namespace {
+
+std::mutex g_social_schema_mutex;
+bool g_social_schema_ready = false;
+
+const char* kSocialSchema[] = {
+    "CREATE TABLE IF NOT EXISTS direct_messages("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " from_user_id INTEGER NOT NULL REFERENCES users(id),"
+    " to_user_id INTEGER NOT NULL REFERENCES users(id),"
+    " content TEXT NOT NULL, is_read INTEGER NOT NULL DEFAULT 0,"
+    " created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_dm_from ON direct_messages(from_user_id, to_user_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_dm_to ON direct_messages(to_user_id, is_read, id)",
+    "CREATE TABLE IF NOT EXISTS user_blocks("
+    " blocker_id INTEGER NOT NULL REFERENCES users(id),"
+    " blocked_id INTEGER NOT NULL REFERENCES users(id),"
+    " created_at INTEGER NOT NULL, PRIMARY KEY(blocker_id, blocked_id))",
+    "CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON user_blocks(blocked_id)",
+    "CREATE TABLE IF NOT EXISTS video_deletions("
+    " video_id INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,"
+    " prev_status TEXT NOT NULL DEFAULT 'published',"
+    " deleted_at INTEGER NOT NULL, purge_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS notification_settings("
+    " user_id INTEGER PRIMARY KEY REFERENCES users(id),"
+    " dnd_enabled INTEGER NOT NULL DEFAULT 0,"
+    " dnd_start TEXT NOT NULL DEFAULT '22:00',"
+    " dnd_end TEXT NOT NULL DEFAULT '08:00', updated_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS teen_mode_settings("
+    " user_id INTEGER PRIMARY KEY REFERENCES users(id),"
+    " enabled INTEGER NOT NULL DEFAULT 0,"
+    " daily_limit_minutes INTEGER NOT NULL DEFAULT 40, updated_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS hidden_comments("
+    " comment_id INTEGER PRIMARY KEY REFERENCES comments(id) ON DELETE CASCADE,"
+    " reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS review_items("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " target_type TEXT NOT NULL CHECK(target_type IN ('video','comment')),"
+    " target_id INTEGER NOT NULL,"
+    " status TEXT NOT NULL DEFAULT 'pending'"
+    " CHECK(status IN ('pending','approved','rejected')),"
+    " reason TEXT NOT NULL DEFAULT '', reviewer_id INTEGER,"
+    " created_at INTEGER NOT NULL, reviewed_at INTEGER NOT NULL DEFAULT 0)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_review_pending"
+    " ON review_items(target_type, target_id) WHERE status = 'pending'",
+    "CREATE TABLE IF NOT EXISTS reports("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " reporter_id INTEGER NOT NULL REFERENCES users(id),"
+    " target_type TEXT NOT NULL CHECK(target_type IN ('video','comment','user')),"
+    " target_id INTEGER NOT NULL,"
+    " reason TEXT NOT NULL CHECK(reason IN ('porn','violence','infringement','spam')),"
+    " detail TEXT NOT NULL DEFAULT '',"
+    " status TEXT NOT NULL DEFAULT 'pending'"
+    " CHECK(status IN ('pending','handled','dismissed')),"
+    " handled_by INTEGER, handle_note TEXT NOT NULL DEFAULT '',"
+    " created_at INTEGER NOT NULL, handled_at INTEGER NOT NULL DEFAULT 0,"
+    " due_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status, created_at)",
+};
+
+DirectMessage ReadDirectMessage(const storage::Rows& row) {
+    DirectMessage message;
+    message.id = row.Int64(0);
+    message.from_user_id = row.Int64(1);
+    message.to_user_id = row.Int64(2);
+    message.from_nickname = row.Text(3);
+    message.to_nickname = row.Text(4);
+    message.content = row.Text(5);
+    message.is_read = row.Int64(6) != 0;
+    message.created_at = row.Int64(7);
+    return message;
+}
+
+constexpr const char* kMessageSelect =
+    "SELECT m.id, m.from_user_id, m.to_user_id, f.nickname, t.nickname, "
+    "m.content, m.is_read, m.created_at FROM direct_messages m "
+    "JOIN users f ON f.id = m.from_user_id "
+    "JOIN users t ON t.id = m.to_user_id ";
+
+void FillReviewTarget(storage::DB* db, ReviewItem* item) {
+    if (item->target_type == "video") {
+        auto result = db->Query(
+            "SELECT v.title, v.author_id, u.nickname FROM videos v "
+            "JOIN users u ON u.id = v.author_id WHERE v.id = ?",
+            item->target_id);
+        if (!result) {
+            return;
+        }
+        auto rows = std::move(result).Value();
+        if (rows.Next()) {
+            item->target_title = rows.Text(0);
+            item->author_id = rows.Int64(1);
+            item->author_nickname = rows.Text(2);
+        }
+    } else if (item->target_type == "comment") {
+        auto result = db->Query(
+            "SELECT c.content, c.user_id, u.nickname FROM comments c "
+            "JOIN users u ON u.id = c.user_id WHERE c.id = ?",
+            item->target_id);
+        if (!result) {
+            return;
+        }
+        auto rows = std::move(result).Value();
+        if (rows.Next()) {
+            item->target_content = rows.Text(0);
+            item->target_title = item->target_content.size() > 60
+                                     ? item->target_content.substr(0, 60) + "..."
+                                     : item->target_content;
+            item->author_id = rows.Int64(1);
+            item->author_nickname = rows.Text(2);
+        }
+    }
+}
+
+}  // namespace
+
+bool Dao::EnsureSocialSchema() {
+    std::lock_guard<std::mutex> lock(g_social_schema_mutex);
+    if (g_social_schema_ready) {
+        return true;
+    }
+    for (const char* sql : kSocialSchema) {
+        auto result = m_db.raw()->Exec(sql);
+        if (!result) {
+            m_last_error = result.Err().ToString();
+            return false;
+        }
+    }
+    g_social_schema_ready = true;
+    return true;
+}
+
+// ---------------- 2.6 编辑 / 删除 / 恢复 ----------------
+
+bool Dao::UpdateVideoMeta(std::int64_t video_id, std::int64_t author_id,
+                          std::string_view title,
+                          const std::vector<std::string>& tags,
+                          std::string* error) {
+    auto fail = [this, error](const std::string& message) {
+        m_last_error = message;
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    auto current = m_db.raw()->Query(
+        "SELECT author_id, status FROM videos WHERE id = ?", video_id);
+    if (!current) {
+        return fail(current.Err().ToString());
+    }
+    {
+        auto rows = std::move(current).Value();
+        if (!rows.Next()) {
+            return fail("video_not_found");
+        }
+        if (rows.Int64(0) != author_id) {
+            return fail("forbidden");
+        }
+        if (rows.Text(1) == "deleted") {
+            return fail("video_deleted");
+        }
+    }
+    storage::Transaction transaction(*m_db.raw());
+    if (auto begin = transaction.Begin()) {
+        return fail(begin.ToString());
+    }
+    auto updated = m_db.raw()->Exec(
+        "UPDATE videos SET title = ? WHERE id = ? AND author_id = ?",
+        std::string(title), video_id, author_id);
+    if (!updated) {
+        transaction.Rollback();
+        return fail(updated.Err().ToString());
+    }
+    auto cleared = m_db.raw()->Exec("DELETE FROM video_tags WHERE video_id = ?", video_id);
+    if (!cleared) {
+        transaction.Rollback();
+        return fail(cleared.Err().ToString());
+    }
+    for (const std::string& tag : tags) {
+        auto inserted = m_db.raw()->Exec(
+            "INSERT OR IGNORE INTO tags(name, video_count, created_at) "
+            "VALUES(?, 0, strftime('%s','now'))",
+            tag);
+        if (!inserted) {
+            transaction.Rollback();
+            return fail(inserted.Err().ToString());
+        }
+        auto found = m_db.raw()->Query("SELECT id FROM tags WHERE name = ?", tag);
+        if (!found) {
+            transaction.Rollback();
+            return fail(found.Err().ToString());
+        }
+        auto rows = std::move(found).Value();
+        if (!rows.Next()) {
+            transaction.Rollback();
+            return fail("tag_not_found");
+        }
+        const std::int64_t tag_id = rows.Int64(0);
+        auto linked = m_db.raw()->Exec(
+            "INSERT OR IGNORE INTO video_tags(video_id, tag_id) VALUES(?, ?)",
+            video_id, tag_id);
+        if (!linked) {
+            transaction.Rollback();
+            return fail(linked.Err().ToString());
+        }
+    }
+    auto recount = m_db.raw()->Exec(
+        "UPDATE tags SET video_count = "
+        "(SELECT COUNT(*) FROM video_tags vt WHERE vt.tag_id = tags.id)");
+    if (!recount) {
+        transaction.Rollback();
+        return fail(recount.Err().ToString());
+    }
+    if (auto commit = transaction.Commit()) {
+        return fail(commit.ToString());
+    }
+    return true;
+}
+
+bool Dao::SoftDeleteVideo(std::int64_t video_id, std::int64_t author_id,
+                          std::string* prev_status, std::string* error) {
+    auto fail = [this, error](const std::string& message) {
+        m_last_error = message;
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    auto current = m_db.raw()->Query(
+        "SELECT author_id, status FROM videos WHERE id = ?", video_id);
+    if (!current) {
+        return fail(current.Err().ToString());
+    }
+    std::string status;
+    {
+        auto rows = std::move(current).Value();
+        if (!rows.Next()) {
+            return fail("video_not_found");
+        }
+        if (rows.Int64(0) != author_id) {
+            return fail("forbidden");
+        }
+        status = rows.Text(1);
+    }
+    if (status == "deleted") {
+        return fail("already_deleted");
+    }
+    storage::Transaction transaction(*m_db.raw());
+    if (auto begin = transaction.Begin()) {
+        return fail(begin.ToString());
+    }
+    auto recorded = m_db.raw()->Exec(
+        "INSERT OR REPLACE INTO video_deletions(video_id, prev_status, deleted_at, "
+        "purge_at) VALUES(?, ?, strftime('%s','now'), strftime('%s','now') + 604800)",
+        video_id, status);
+    if (!recorded) {
+        transaction.Rollback();
+        return fail(recorded.Err().ToString());
+    }
+    auto updated = m_db.raw()->Exec(
+        "UPDATE videos SET status = 'deleted' WHERE id = ? AND author_id = ?",
+        video_id, author_id);
+    if (!updated) {
+        transaction.Rollback();
+        return fail(updated.Err().ToString());
+    }
+    if (auto commit = transaction.Commit()) {
+        return fail(commit.ToString());
+    }
+    if (prev_status != nullptr) {
+        *prev_status = status;
+    }
+    return true;
+}
+
+bool Dao::RestoreVideo(std::int64_t video_id, std::int64_t author_id,
+                       std::string* error) {
+    auto fail = [this, error](const std::string& message) {
+        m_last_error = message;
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    auto joined = m_db.raw()->Query(
+        "SELECT v.author_id, d.prev_status, d.purge_at FROM video_deletions d "
+        "JOIN videos v ON v.id = d.video_id WHERE d.video_id = ?",
+        video_id);
+    if (!joined) {
+        return fail(joined.Err().ToString());
+    }
+    std::string prev;
+    std::int64_t purge_at = 0;
+    {
+        auto rows = std::move(joined).Value();
+        if (!rows.Next()) {
+            return fail("not_in_recycle_bin");
+        }
+        if (rows.Int64(0) != author_id) {
+            return fail("forbidden");
+        }
+        prev = rows.Text(1);
+        purge_at = rows.Int64(2);
+    }
+    auto now = m_db.raw()->Query("SELECT strftime('%s','now')");
+    if (!now) {
+        return fail(now.Err().ToString());
+    }
+    std::int64_t current = 0;
+    {
+        auto rows = std::move(now).Value();
+        if (rows.Next()) {
+            current = rows.Int64(0);
+        }
+    }
+    if (purge_at > 0 && current > purge_at) {
+        return fail("recycle_expired");
+    }
+    if (prev != "draft" && prev != "reviewing" && prev != "published") {
+        prev = "published";
+    }
+    storage::Transaction transaction(*m_db.raw());
+    if (auto begin = transaction.Begin()) {
+        return fail(begin.ToString());
+    }
+    auto updated = m_db.raw()->Exec(
+        "UPDATE videos SET status = ? WHERE id = ? AND author_id = ?", prev,
+        video_id, author_id);
+    if (!updated) {
+        transaction.Rollback();
+        return fail(updated.Err().ToString());
+    }
+    auto cleared = m_db.raw()->Exec(
+        "DELETE FROM video_deletions WHERE video_id = ?", video_id);
+    if (!cleared) {
+        transaction.Rollback();
+        return fail(cleared.Err().ToString());
+    }
+    if (auto commit = transaction.Commit()) {
+        return fail(commit.ToString());
+    }
+    return true;
+}
+
+VideoDeletionInfo Dao::GetVideoDeletion(std::int64_t video_id) {
+    VideoDeletionInfo info;
+    auto result = m_db.raw()->Query(
+        "SELECT prev_status, deleted_at, purge_at FROM video_deletions WHERE video_id = ?",
+        video_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return info;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return info;
+    }
+    info.deleted = true;
+    info.prev_status = rows.Text(0);
+    info.deleted_at = rows.Int64(1);
+    info.purge_at = rows.Int64(2);
+    return info;
+}
+
+std::vector<Video> Dao::ListRecycleBin(std::int64_t author_id, int limit) {
+    std::vector<Video> videos;
+    const std::string sql = std::string("SELECT ") + kVideoColumns +
+                            ", d.deleted_at, d.purge_at FROM videos v "
+                            "JOIN users u ON u.id = v.author_id "
+                            "JOIN video_deletions d ON d.video_id = v.id "
+                            "WHERE v.author_id = ? AND v.status = 'deleted' "
+                            "ORDER BY d.deleted_at DESC LIMIT ?";
+    auto result = m_db.raw()->Query(
+        sql, author_id, static_cast<std::int64_t>(std::max(1, limit)));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return videos;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        Video video = ReadVideo(rows);
+        video.tags = LoadTags(video.id);
+        videos.push_back(std::move(video));
+    }
+    return videos;
+}
+
+// ---------------- 6.3 私信 ----------------
+
+std::optional<DirectMessage> Dao::SendMessage(std::int64_t from_user_id,
+                                              std::int64_t to_user_id,
+                                              std::string_view content,
+                                              std::string* error) {
+    auto fail = [this, error](const std::string& message) {
+        m_last_error = message;
+        if (error != nullptr) {
+            *error = message;
+        }
+        return std::optional<DirectMessage>{};
+    };
+    if (!EnsureSocialSchema()) {
+        return fail(m_last_error);
+    }
+    if (from_user_id == to_user_id) {
+        return fail("cannot_message_self");
+    }
+    if (!GetUser(to_user_id)) {
+        return fail("user_not_found");
+    }
+    if (IsBlocked(from_user_id, to_user_id)) {
+        return fail("blocked");
+    }
+    auto inserted = m_db.raw()->Exec(
+        "INSERT INTO direct_messages(from_user_id, to_user_id, content, is_read, "
+        "created_at) VALUES(?, ?, ?, 0, strftime('%s','now'))",
+        from_user_id, to_user_id, std::string(content));
+    if (!inserted) {
+        return fail(inserted.Err().ToString());
+    }
+    const std::int64_t id = m_db.raw()->LastInsertRowId();
+    auto result = m_db.raw()->Query(std::string(kMessageSelect) + "WHERE m.id = ?", id);
+    if (!result) {
+        return fail(result.Err().ToString());
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return fail("message_not_found");
+    }
+    return ReadDirectMessage(rows);
+}
+
+std::vector<Conversation> Dao::ListConversations(std::int64_t user_id, int limit) {
+    std::vector<Conversation> conversations;
+    if (!EnsureSocialSchema()) {
+        return conversations;
+    }
+    const std::string sql =
+        "SELECT p.id, p.nickname, p.avatar_path, m.content, m.created_at, "
+        "(SELECT COUNT(*) FROM direct_messages x WHERE x.from_user_id = p.id "
+        " AND x.to_user_id = ? AND x.is_read = 0) "
+        "FROM direct_messages m JOIN users p ON p.id = CASE WHEN m.from_user_id = ? "
+        "THEN m.to_user_id ELSE m.from_user_id END "
+        "WHERE m.id IN (SELECT MAX(id) FROM direct_messages "
+        " WHERE from_user_id = ? OR to_user_id = ? "
+        " GROUP BY CASE WHEN from_user_id = ? THEN to_user_id ELSE from_user_id END) "
+        "ORDER BY m.id DESC LIMIT ?";
+    auto result = m_db.raw()->Query(sql, user_id, user_id, user_id, user_id, user_id,
+                                    static_cast<std::int64_t>(std::max(1, limit)));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return conversations;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        Conversation conversation;
+        conversation.user_id = rows.Int64(0);
+        conversation.nickname = rows.Text(1);
+        conversation.avatar_path = rows.Text(2);
+        conversation.last_message = rows.Text(3);
+        conversation.last_at = rows.Int64(4);
+        conversation.unread = rows.Int64(5);
+        conversations.push_back(std::move(conversation));
+    }
+    return conversations;
+}
+
+std::vector<DirectMessage> Dao::ListMessages(std::int64_t user_id,
+                                             std::int64_t peer_id, int limit,
+                                             std::int64_t before_id,
+                                             bool mark_read) {
+    std::vector<DirectMessage> messages;
+    if (!EnsureSocialSchema()) {
+        return messages;
+    }
+    if (mark_read) {
+        auto updated = m_db.raw()->Exec(
+            "UPDATE direct_messages SET is_read = 1 WHERE to_user_id = ? "
+            "AND from_user_id = ? AND is_read = 0",
+            user_id, peer_id);
+        if (!updated) {
+            m_last_error = updated.Err().ToString();
+            return messages;
+        }
+    }
+    const std::string sql =
+        std::string(kMessageSelect) +
+        "WHERE ((m.from_user_id = ? AND m.to_user_id = ?) OR "
+        "(m.from_user_id = ? AND m.to_user_id = ?))" +
+        (before_id > 0 ? " AND m.id < ?" : "") + " ORDER BY m.id DESC LIMIT ?";
+    const std::int64_t limit64 = static_cast<std::int64_t>(std::max(1, limit));
+    auto result = before_id > 0
+                      ? m_db.raw()->Query(sql, user_id, peer_id, peer_id, user_id,
+                                          before_id, limit64)
+                      : m_db.raw()->Query(sql, user_id, peer_id, peer_id, user_id,
+                                          limit64);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return messages;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        messages.push_back(ReadDirectMessage(rows));
+    }
+    return messages;
+}
+
+std::int64_t Dao::UnreadMessages(std::int64_t user_id) {
+    if (!EnsureSocialSchema()) {
+        return 0;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT COUNT(*) FROM direct_messages WHERE to_user_id = ? AND is_read = 0",
+        user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return 0;
+    }
+    auto rows = std::move(result).Value();
+    return rows.Next() ? rows.Int64(0) : 0;
+}
+
+// ---------------- 6.4 免打扰 ----------------
+
+NotificationSettings Dao::GetNotificationSettings(std::int64_t user_id) {
+    NotificationSettings settings;
+    settings.user_id = user_id;
+    if (!EnsureSocialSchema()) {
+        return settings;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT dnd_enabled, dnd_start, dnd_end, updated_at "
+        "FROM notification_settings WHERE user_id = ?",
+        user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return settings;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return settings;
+    }
+    settings.dnd_enabled = rows.Int64(0) != 0;
+    settings.dnd_start = rows.Text(1);
+    settings.dnd_end = rows.Text(2);
+    settings.updated_at = rows.Int64(3);
+    return settings;
+}
+
+bool Dao::SaveNotificationSettings(std::int64_t user_id, bool enabled,
+                                   std::string_view start, std::string_view end,
+                                   std::string* error) {
+    if (!EnsureSocialSchema()) {
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    auto result = m_db.raw()->Exec(
+        "INSERT INTO notification_settings(user_id, dnd_enabled, dnd_start, dnd_end, "
+        "updated_at) VALUES(?, ?, ?, ?, strftime('%s','now')) "
+        "ON CONFLICT(user_id) DO UPDATE SET dnd_enabled = excluded.dnd_enabled, "
+        "dnd_start = excluded.dnd_start, dnd_end = excluded.dnd_end, "
+        "updated_at = excluded.updated_at",
+        user_id, enabled ? 1 : 0, std::string(start), std::string(end));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    return true;
+}
+
+// ---------------- 9.2 人审 ----------------
+
+int Dao::SyncReviewQueue() {
+    if (!EnsureSocialSchema()) {
+        return -1;
+    }
+    auto result = m_db.raw()->Exec(
+        "INSERT OR IGNORE INTO review_items(target_type, target_id, status, reason, "
+        "created_at) SELECT 'video', id, 'pending', '发布待审', "
+        "strftime('%s','now') FROM videos WHERE status = 'reviewing'");
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return -1;
+    }
+    return m_db.raw()->Changes();
+}
+
+bool Dao::AddReviewItem(std::string_view target_type, std::int64_t target_id,
+                        std::string_view reason) {
+    if (!EnsureSocialSchema()) {
+        return false;
+    }
+    auto result = m_db.raw()->Exec(
+        "INSERT OR IGNORE INTO review_items(target_type, target_id, status, reason, "
+        "created_at) VALUES(?, ?, 'pending', ?, strftime('%s','now'))",
+        std::string(target_type), target_id, std::string(reason));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    return true;
+}
+
+std::vector<ReviewItem> Dao::ListReviewQueue(std::string_view status, int limit) {
+    std::vector<ReviewItem> items;
+    if (!EnsureSocialSchema()) {
+        return items;
+    }
+    const std::string where = status.empty() ? std::string() : " WHERE status = ?";
+    const std::string sql =
+        "SELECT id, target_type, target_id, status, reason, created_at, reviewed_at "
+        "FROM review_items" + where + " ORDER BY id DESC LIMIT ?";
+    auto result = status.empty()
+                      ? m_db.raw()->Query(sql,
+                                          static_cast<std::int64_t>(std::max(1, limit)))
+                      : m_db.raw()->Query(sql, std::string(status),
+                                          static_cast<std::int64_t>(std::max(1, limit)));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return items;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        ReviewItem item;
+        item.id = rows.Int64(0);
+        item.target_type = rows.Text(1);
+        item.target_id = rows.Int64(2);
+        item.status = rows.Text(3);
+        item.reason = rows.Text(4);
+        item.created_at = rows.Int64(5);
+        item.reviewed_at = rows.Int64(6);
+        FillReviewTarget(m_db.raw(), &item);
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+std::optional<ReviewItem> Dao::GetReviewItem(std::int64_t review_id) {
+    if (!EnsureSocialSchema()) {
+        return std::nullopt;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT id, target_type, target_id, status, reason, created_at, reviewed_at "
+        "FROM review_items WHERE id = ?",
+        review_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return std::nullopt;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return std::nullopt;
+    }
+    ReviewItem item;
+    item.id = rows.Int64(0);
+    item.target_type = rows.Text(1);
+    item.target_id = rows.Int64(2);
+    item.status = rows.Text(3);
+    item.reason = rows.Text(4);
+    item.created_at = rows.Int64(5);
+    item.reviewed_at = rows.Int64(6);
+    FillReviewTarget(m_db.raw(), &item);
+    return item;
+}
+
+bool Dao::ReviewAction(std::int64_t review_id, std::int64_t admin_id, bool approve,
+                       std::string_view reason, std::string* error) {
+    auto fail = [this, error](const std::string& message) {
+        m_last_error = message;
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    auto item = GetReviewItem(review_id);
+    if (!item) {
+        return fail("review_not_found");
+    }
+    storage::Transaction transaction(*m_db.raw());
+    if (auto begin = transaction.Begin()) {
+        return fail(begin.ToString());
+    }
+    const std::string new_status = approve ? "approved" : "rejected";
+    const std::string reason_text = std::string(reason);
+    if (item->target_type == "video") {
+        auto updated = m_db.raw()->Exec(
+            "UPDATE videos SET status = ? WHERE id = ?",
+            approve ? std::string("published") : std::string("rejected"),
+            item->target_id);
+        if (!updated) {
+            transaction.Rollback();
+            return fail(updated.Err().ToString());
+        }
+        const std::string content =
+            approve ? "你的视频已通过审核并发布"
+                    : "你的视频未通过审核：" + reason_text;
+        auto notified = m_db.raw()->Exec(
+            "INSERT INTO notifications(user_id, type, actor_id, video_id, content, "
+            "is_read, created_at) VALUES(?, 'review', ?, ?, ?, 0, "
+            "strftime('%s','now'))",
+            item->author_id, admin_id, item->target_id, content);
+        if (!notified) {
+            transaction.Rollback();
+            return fail(notified.Err().ToString());
+        }
+    } else if (item->target_type == "comment") {
+        if (approve) {
+            auto cleared = m_db.raw()->Exec(
+                "DELETE FROM hidden_comments WHERE comment_id = ?", item->target_id);
+            if (!cleared) {
+                transaction.Rollback();
+                return fail(cleared.Err().ToString());
+            }
+        } else {
+            auto hidden = m_db.raw()->Exec(
+                "INSERT OR REPLACE INTO hidden_comments(comment_id, reason, created_at) "
+                "VALUES(?, ?, strftime('%s','now'))",
+                item->target_id, reason_text);
+            if (!hidden) {
+                transaction.Rollback();
+                return fail(hidden.Err().ToString());
+            }
+        }
+        const std::string content =
+            approve ? "你的评论已通过审核" : "你的评论因「" + reason_text + "」被隐藏";
+        auto notified = m_db.raw()->Exec(
+            "INSERT INTO notifications(user_id, type, actor_id, video_id, content, "
+            "is_read, created_at) VALUES(?, 'review', ?, NULL, ?, 0, "
+            "strftime('%s','now'))",
+            item->author_id, admin_id, content);
+        if (!notified) {
+            transaction.Rollback();
+            return fail(notified.Err().ToString());
+        }
+    } else {
+        transaction.Rollback();
+        return fail("unsupported_target");
+    }
+    auto reviewed = m_db.raw()->Exec(
+        "UPDATE review_items SET status = ?, reason = CASE WHEN ? = '' THEN reason "
+        "ELSE ? END, reviewer_id = ?, reviewed_at = strftime('%s','now') WHERE id = ?",
+        new_status, reason_text, reason_text, admin_id, review_id);
+    if (!reviewed) {
+        transaction.Rollback();
+        return fail(reviewed.Err().ToString());
+    }
+    if (auto commit = transaction.Commit()) {
+        return fail(commit.ToString());
+    }
+    return true;
+}
+
+bool Dao::HideComment(std::int64_t comment_id, std::string_view reason) {
+    if (!EnsureSocialSchema()) {
+        return false;
+    }
+    auto result = m_db.raw()->Exec(
+        "INSERT OR REPLACE INTO hidden_comments(comment_id, reason, created_at) "
+        "VALUES(?, ?, strftime('%s','now'))",
+        comment_id, std::string(reason));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    return true;
+}
+
+bool Dao::IsCommentHidden(std::int64_t comment_id) {
+    if (!EnsureSocialSchema()) {
+        return false;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT 1 FROM hidden_comments WHERE comment_id = ?", comment_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    return rows.Next();
+}
+
+// ---------------- 9.3 举报 ----------------
+
+std::optional<Report> Dao::CreateReport(std::int64_t reporter_id,
+                                        std::string_view target_type,
+                                        std::int64_t target_id,
+                                        std::string_view reason,
+                                        std::string_view detail,
+                                        std::string* error) {
+    auto fail = [this, error](const std::string& message) {
+        m_last_error = message;
+        if (error != nullptr) {
+            *error = message;
+        }
+        return std::optional<Report>{};
+    };
+    if (!EnsureSocialSchema()) {
+        return fail(m_last_error);
+    }
+    if (target_type != "video" && target_type != "comment" &&
+        target_type != "user") {
+        return fail("invalid_target_type");
+    }
+    if (reason != "porn" && reason != "violence" && reason != "infringement" &&
+        reason != "spam") {
+        return fail("invalid_reason");
+    }
+    bool exists = false;
+    if (target_type == "video") {
+        exists = VideoExists(target_id);
+    } else if (target_type == "user") {
+        exists = GetUser(target_id).has_value();
+    } else {
+        auto found = m_db.raw()->Query("SELECT 1 FROM comments WHERE id = ?", target_id);
+        if (found) {
+            auto rows = std::move(found).Value();
+            exists = rows.Next();
+        }
+    }
+    if (!exists) {
+        return fail("target_not_found");
+    }
+    auto duplicate = m_db.raw()->Query(
+        "SELECT id FROM reports WHERE reporter_id = ? AND target_type = ? "
+        "AND target_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1",
+        reporter_id, std::string(target_type), target_id);
+    if (duplicate) {
+        auto rows = std::move(duplicate).Value();
+        if (rows.Next()) {
+            return GetReport(rows.Int64(0));
+        }
+    }
+    auto inserted = m_db.raw()->Exec(
+        "INSERT INTO reports(reporter_id, target_type, target_id, reason, detail, "
+        "status, created_at, due_at) VALUES(?, ?, ?, ?, ?, 'pending', "
+        "strftime('%s','now'), strftime('%s','now') + 86400)",
+        reporter_id, std::string(target_type), target_id, std::string(reason),
+        std::string(detail));
+    if (!inserted) {
+        return fail(inserted.Err().ToString());
+    }
+    const std::int64_t id = m_db.raw()->LastInsertRowId();
+    if (target_type == "video" || target_type == "comment") {
+        AddReviewItem(target_type, target_id, "被举报");
+    }
+    return GetReport(id);
+}
+
+std::optional<Report> Dao::GetReport(std::int64_t report_id) {
+    if (!EnsureSocialSchema()) {
+        return std::nullopt;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT r.id, r.reporter_id, u.nickname, r.target_type, r.target_id, "
+        "r.reason, r.detail, r.status, COALESCE(r.handled_by, 0), "
+        "COALESCE(r.handle_note, ''), r.created_at, r.handled_at, r.due_at "
+        "FROM reports r JOIN users u ON u.id = r.reporter_id WHERE r.id = ?",
+        report_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return std::nullopt;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return std::nullopt;
+    }
+    Report report;
+    report.id = rows.Int64(0);
+    report.reporter_id = rows.Int64(1);
+    report.reporter_nickname = rows.Text(2);
+    report.target_type = rows.Text(3);
+    report.target_id = rows.Int64(4);
+    report.reason = rows.Text(5);
+    report.detail = rows.Text(6);
+    report.status = rows.Text(7);
+    report.handled_by = rows.Int64(8);
+    report.handle_note = rows.Text(9);
+    report.created_at = rows.Int64(10);
+    report.handled_at = rows.Int64(11);
+    report.due_at = rows.Int64(12);
+    return report;
+}
+
+std::vector<Report> Dao::ListReports(std::string_view status, int limit) {
+    std::vector<Report> reports;
+    if (!EnsureSocialSchema()) {
+        return reports;
+    }
+    const std::string sql =
+        "SELECT r.id, r.reporter_id, u.nickname, r.target_type, r.target_id, "
+        "r.reason, r.detail, r.status, COALESCE(r.handled_by, 0), "
+        "COALESCE(r.handle_note, ''), r.created_at, r.handled_at, r.due_at "
+        "FROM reports r JOIN users u ON u.id = r.reporter_id" +
+        (status.empty() ? std::string() : " WHERE r.status = ?") +
+        " ORDER BY r.id DESC LIMIT ?";
+    auto result = status.empty()
+                      ? m_db.raw()->Query(sql,
+                                          static_cast<std::int64_t>(std::max(1, limit)))
+                      : m_db.raw()->Query(sql, std::string(status),
+                                          static_cast<std::int64_t>(std::max(1, limit)));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return reports;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        Report report;
+        report.id = rows.Int64(0);
+        report.reporter_id = rows.Int64(1);
+        report.reporter_nickname = rows.Text(2);
+        report.target_type = rows.Text(3);
+        report.target_id = rows.Int64(4);
+        report.reason = rows.Text(5);
+        report.detail = rows.Text(6);
+        report.status = rows.Text(7);
+        report.handled_by = rows.Int64(8);
+        report.handle_note = rows.Text(9);
+        report.created_at = rows.Int64(10);
+        report.handled_at = rows.Int64(11);
+        report.due_at = rows.Int64(12);
+        reports.push_back(std::move(report));
+    }
+    return reports;
+}
+
+bool Dao::HandleReport(std::int64_t report_id, std::int64_t admin_id,
+                       std::string_view action, std::string_view note,
+                       std::string* error) {
+    auto fail = [this, error](const std::string& message) {
+        m_last_error = message;
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    auto report = GetReport(report_id);
+    if (!report) {
+        return fail("report_not_found");
+    }
+    if (report->status != "pending") {
+        return fail("already_handled");
+    }
+    const std::string action_text(action);
+    if (action_text != "remove" && action_text != "dismiss" &&
+        action_text != "warn") {
+        return fail("invalid_action");
+    }
+    storage::Transaction transaction(*m_db.raw());
+    if (auto begin = transaction.Begin()) {
+        return fail(begin.ToString());
+    }
+    if (action_text == "remove") {
+        if (report->target_type == "video") {
+            auto prev = m_db.raw()->Query("SELECT status FROM videos WHERE id = ?",
+                                          report->target_id);
+            std::string prev_status = "published";
+            if (prev) {
+                auto rows = std::move(prev).Value();
+                if (rows.Next()) {
+                    prev_status = rows.Text(0);
+                }
+            }
+            auto removed = m_db.raw()->Exec(
+                "UPDATE videos SET status = 'deleted' WHERE id = ?",
+                report->target_id);
+            if (!removed) {
+                transaction.Rollback();
+                return fail(removed.Err().ToString());
+            }
+            auto recorded = m_db.raw()->Exec(
+                "INSERT OR REPLACE INTO video_deletions(video_id, prev_status, "
+                "deleted_at, purge_at) VALUES(?, ?, strftime('%s','now'), "
+                "strftime('%s','now') + 604800)",
+                report->target_id, prev_status);
+            if (!recorded) {
+                transaction.Rollback();
+                return fail(recorded.Err().ToString());
+            }
+            m_db.raw()->Exec(
+                "UPDATE review_items SET status = 'rejected', reviewer_id = ?, "
+                "reason = '举报下架', reviewed_at = strftime('%s','now') "
+                "WHERE target_type = 'video' AND target_id = ? AND status = 'pending'",
+                admin_id, report->target_id);
+        } else if (report->target_type == "comment") {
+            auto hidden = m_db.raw()->Exec(
+                "INSERT OR REPLACE INTO hidden_comments(comment_id, reason, created_at) "
+                "VALUES(?, '举报下架', strftime('%s','now'))",
+                report->target_id);
+            if (!hidden) {
+                transaction.Rollback();
+                return fail(hidden.Err().ToString());
+            }
+            m_db.raw()->Exec(
+                "UPDATE review_items SET status = 'rejected', reviewer_id = ?, "
+                "reason = '举报下架', reviewed_at = strftime('%s','now') "
+                "WHERE target_type = 'comment' AND target_id = ? AND status = 'pending'",
+                admin_id, report->target_id);
+        }
+    }
+    const std::string final_status =
+        action_text == "dismiss" ? "dismissed" : "handled";
+    auto updated = m_db.raw()->Exec(
+        "UPDATE reports SET status = ?, handled_by = ?, handle_note = ?, "
+        "handled_at = strftime('%s','now') WHERE id = ?",
+        final_status, admin_id, std::string(note), report_id);
+    if (!updated) {
+        transaction.Rollback();
+        return fail(updated.Err().ToString());
+    }
+    const std::string content =
+        action_text == "remove"
+            ? "你的举报已处理：内容已下架。回执：" + std::string(note)
+            : (action_text == "warn" ? "你的举报已处理：已警告对方。回执：" +
+                                           std::string(note)
+                                     : "你的举报已处理：未发现违规。回执：" +
+                                           std::string(note));
+    auto notified = m_db.raw()->Exec(
+        "INSERT INTO notifications(user_id, type, actor_id, video_id, content, "
+        "is_read, created_at) VALUES(?, 'system', ?, NULL, ?, 0, "
+        "strftime('%s','now'))",
+        report->reporter_id, admin_id, content);
+    if (!notified) {
+        transaction.Rollback();
+        return fail(notified.Err().ToString());
+    }
+    if (auto commit = transaction.Commit()) {
+        return fail(commit.ToString());
+    }
+    return true;
+}
+
+// ---------------- 9.4 拉黑 ----------------
+
+bool Dao::BlockUser(std::int64_t user_id, std::int64_t target_id, bool* created,
+                    std::string* error) {
+    auto fail = [this, error](const std::string& message) {
+        m_last_error = message;
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    if (!EnsureSocialSchema()) {
+        return fail(m_last_error);
+    }
+    if (user_id == target_id) {
+        return fail("cannot_block_self");
+    }
+    if (!GetUser(target_id)) {
+        return fail("user_not_found");
+    }
+    auto existing = m_db.raw()->Query(
+        "SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?", user_id,
+        target_id);
+    bool already = false;
+    if (existing) {
+        auto rows = std::move(existing).Value();
+        already = rows.Next();
+    }
+    if (!already) {
+        auto inserted = m_db.raw()->Exec(
+            "INSERT OR IGNORE INTO user_blocks(blocker_id, blocked_id, created_at) "
+            "VALUES(?, ?, strftime('%s','now'))",
+            user_id, target_id);
+        if (!inserted) {
+            return fail(inserted.Err().ToString());
+        }
+    }
+    if (created != nullptr) {
+        *created = !already;
+    }
+    return true;
+}
+
+bool Dao::UnblockUser(std::int64_t user_id, std::int64_t target_id, bool* removed) {
+    if (!EnsureSocialSchema()) {
+        return false;
+    }
+    auto existing = m_db.raw()->Query(
+        "SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?", user_id,
+        target_id);
+    bool present = false;
+    if (existing) {
+        auto rows = std::move(existing).Value();
+        present = rows.Next();
+    }
+    if (present) {
+        auto deleted = m_db.raw()->Exec(
+            "DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?", user_id,
+            target_id);
+        if (!deleted) {
+            m_last_error = deleted.Err().ToString();
+            return false;
+        }
+    }
+    if (removed != nullptr) {
+        *removed = present;
+    }
+    return true;
+}
+
+bool Dao::IsBlocked(std::int64_t user_a, std::int64_t user_b) {
+    if (user_a <= 0 || user_b <= 0 || user_a == user_b) {
+        return false;
+    }
+    if (!EnsureSocialSchema()) {
+        return false;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT 1 FROM user_blocks WHERE (blocker_id = ? AND blocked_id = ?) "
+        "OR (blocker_id = ? AND blocked_id = ?) LIMIT 1",
+        user_a, user_b, user_b, user_a);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    return rows.Next();
+}
+
+std::vector<User> Dao::ListBlockedUsers(std::int64_t user_id) {
+    std::vector<User> users;
+    if (!EnsureSocialSchema()) {
+        return users;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT u.id, u.username, u.nickname, u.avatar_path, u.bio, u.created_at, "
+        "u.status FROM user_blocks b JOIN users u ON u.id = b.blocked_id "
+        "WHERE b.blocker_id = ? ORDER BY b.created_at DESC",
+        user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return users;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        users.push_back(ReadUser(rows));
+    }
+    return users;
+}
+
+// ---------------- 9.5 青少年模式 ----------------
+
+TeenModeSettings Dao::GetTeenMode(std::int64_t user_id) {
+    TeenModeSettings settings;
+    settings.user_id = user_id;
+    if (!EnsureSocialSchema()) {
+        return settings;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT enabled, daily_limit_minutes, updated_at FROM teen_mode_settings "
+        "WHERE user_id = ?",
+        user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return settings;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return settings;
+    }
+    settings.enabled = rows.Int64(0) != 0;
+    settings.daily_limit_minutes = static_cast<int>(rows.Int64(1));
+    settings.updated_at = rows.Int64(2);
+    return settings;
+}
+
+bool Dao::SaveTeenMode(std::int64_t user_id, bool enabled, int daily_limit_minutes,
+                       std::string* error) {
+    if (!EnsureSocialSchema()) {
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    auto result = m_db.raw()->Exec(
+        "INSERT INTO teen_mode_settings(user_id, enabled, daily_limit_minutes, "
+        "updated_at) VALUES(?, ?, ?, strftime('%s','now')) "
+        "ON CONFLICT(user_id) DO UPDATE SET enabled = excluded.enabled, "
+        "daily_limit_minutes = excluded.daily_limit_minutes, "
+        "updated_at = excluded.updated_at",
+        user_id, enabled ? 1 : 0, static_cast<std::int64_t>(daily_limit_minutes));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
         return false;
     }
     return true;

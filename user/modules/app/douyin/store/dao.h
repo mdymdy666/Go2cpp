@@ -44,6 +44,87 @@ struct NotificationPage {
     std::int64_t unread = 0;
 };
 
+
+/// @brief 私信（direct_messages）。
+struct DirectMessage {
+    std::int64_t id = 0;
+    std::int64_t from_user_id = 0;
+    std::int64_t to_user_id = 0;
+    std::string from_nickname;
+    std::string to_nickname;
+    std::string content;
+    bool is_read = false;
+    std::int64_t created_at = 0;
+};
+
+/// @brief 会话摘要（对方 + 最后一条 + 未读数）。
+struct Conversation {
+    std::int64_t user_id = 0;
+    std::string nickname;
+    std::string avatar_path;
+    std::string last_message;
+    std::int64_t last_at = 0;
+    std::int64_t unread = 0;
+};
+
+/// @brief 免打扰设置（只存储；推送通道待接，见 README）。
+struct NotificationSettings {
+    std::int64_t user_id = 0;
+    bool dnd_enabled = false;
+    std::string dnd_start = "22:00";
+    std::string dnd_end = "08:00";
+    std::int64_t updated_at = 0;
+};
+
+/// @brief 人审队列项（视频/评论统一）。
+struct ReviewItem {
+    std::int64_t id = 0;
+    std::int64_t target_id = 0;
+    std::int64_t author_id = 0;
+    std::string target_type;
+    std::string status;
+    std::string reason;
+    std::string target_title;
+    std::string target_content;
+    std::string author_nickname;
+    std::int64_t created_at = 0;
+    std::int64_t reviewed_at = 0;
+};
+
+/// @brief 举报单（9.3）。
+struct Report {
+    std::int64_t id = 0;
+    std::int64_t reporter_id = 0;
+    std::int64_t target_id = 0;
+    std::int64_t handled_by = 0;
+    std::int64_t created_at = 0;
+    std::int64_t handled_at = 0;
+    std::int64_t due_at = 0;
+    std::string reporter_nickname;
+    std::string target_type;
+    std::string reason;
+    std::string detail;
+    std::string status;
+    std::string handle_note;
+};
+
+/// @brief 青少年模式（简单版：只存储 + 内容过滤占位）。
+struct TeenModeSettings {
+    std::int64_t user_id = 0;
+    bool enabled = false;
+    int daily_limit_minutes = 40;
+    std::int64_t updated_at = 0;
+};
+
+/// @brief 回收站记录（软删前状态 + 过期时间）。
+struct VideoDeletionInfo {
+    bool deleted = false;
+    std::string prev_status;
+    std::int64_t deleted_at = 0;
+    std::int64_t purge_at = 0;
+};
+
+
 /// @brief 上传/草稿入库参数（一次事务写 videos + tags + video_tags + video_uploads）。
 struct NewVideo {
     std::int64_t author_id = 0;
@@ -85,6 +166,8 @@ public:
     std::vector<Video> ListVideos(int limit, std::int64_t before_id);
     /// @brief Feed：published 视频按 created_at 倒序，id 作游标。
     std::vector<Video> ListFeed(int limit, std::int64_t before_id);
+    /// @brief 关注 Tab：我关注的人（按关注时间倒序），供 handlers 过滤作者。
+    std::vector<std::int64_t> ListFollowingIds(std::int64_t follower_id);
     std::optional<Video> GetVideo(std::int64_t id);
     std::vector<Comment> ListComments(std::int64_t video_id, int limit);
 
@@ -99,6 +182,137 @@ public:
     NotificationPage ListNotifications(std::int64_t user_id, int limit,
                                         std::int64_t before_id);
     Counts Stats();
+
+    // ---- 本轮（C）：账号安全 / 隐私 / 运营 ----
+    // 新增列（users.deleted_at/last_login_at/last_login_ip/likes_visible/
+    // default_visibility/is_admin、videos.visibility/pinned_at/taken_down）与
+    // audit_logs/analytics_events 两张表由 EnsureAccountSchema() 幂等补齐；
+    // 不改 store/schema.sql（多 agent 共用，避免冲突）。
+
+    /// @brief 幂等补齐本轮所需的列/表（启动时调用一次）。
+    bool EnsureAccountSchema(std::string* error);
+
+    /// @brief 上次登录快照（1.4 异常登录提示用）。
+    struct LoginMeta {
+        std::int64_t last_login_at = 0;
+        std::string last_login_ip;
+    };
+    bool GetLoginMeta(std::int64_t user_id, LoginMeta* meta);
+    bool TouchLogin(std::int64_t user_id, std::string_view ip);
+    bool UpdatePassword(std::int64_t user_id, std::string_view password_hash);
+    /// @brief 软删除：status='deleted' + deleted_at=now（30 天冷静期由接口层展示）。
+    bool SoftDeleteUser(std::int64_t user_id);
+    bool IsAdmin(std::int64_t user_id);
+
+    /// @brief 用户隐私设置（7.3 喜欢 Tab 可见性；7.5 新作品默认可见性）。
+    struct PrivacySettings {
+        bool likes_visible = true;
+        std::string default_visibility = "public";
+    };
+    bool GetPrivacy(std::int64_t user_id, PrivacySettings* out);
+    bool SetLikesVisible(std::int64_t user_id, bool visible);
+    bool SetDefaultVisibility(std::int64_t user_id, std::string_view visibility);
+
+    /// @brief 置顶/取消置顶（7.2）；已置顶 3 个时 error="pin_limit"。
+    bool SetVideoPinned(std::int64_t video_id, std::int64_t author_id, bool pinned,
+                        std::string* error);
+    /// @brief 设置三档可见性（7.5）；visibility ∈ public/followers/private。
+    bool SetVideoVisibility(std::int64_t video_id, std::int64_t author_id,
+                            std::string_view visibility, std::string* error);
+
+    /// @brief 主页作品行：视频 + 置顶标记 + 可见性（前端画「置顶」角标）。
+    struct UserVideoRow {
+        Video video;
+        bool pinned = false;
+        std::string visibility = "public";
+    };
+    /// @brief 主页作品（置顶优先）；非本人按 7.5 过滤可见性。
+    std::vector<UserVideoRow> ListUserVideos(std::int64_t author_id,
+                                             std::int64_t viewer_id, bool is_self,
+                                             int limit);
+    /// @brief 喜欢 Tab（7.3）：调用方需先校验 likes_visible。
+    std::vector<Video> ListUserLikes(std::int64_t user_id, int limit);
+
+    /// @brief 粉丝列表 / 关注列表（7.4），follows.id 游标倒序。
+    std::vector<User> ListFollowers(std::int64_t user_id, int limit,
+                                    std::int64_t before_id);
+    std::vector<User> ListFollowing(std::int64_t user_id, int limit,
+                                    std::int64_t before_id);
+    bool RemoveFollower(std::int64_t owner_id, std::int64_t follower_id, bool* removed);
+    bool IsFollowing(std::int64_t follower_id, std::int64_t followee_id);
+
+    // ---- 运营（10.1–10.5） ----
+
+    /// @brief 后台用户列表行（含作品数/粉丝数）。
+    struct AdminUserRow {
+        User user;
+        std::int64_t video_count = 0;
+        std::int64_t follower_count = 0;
+    };
+    /// @brief 后台视频列表行（含下架/可见性）。
+    struct AdminVideoRow {
+        Video video;
+        bool taken_down = false;
+        std::string visibility = "public";
+    };
+    /// @brief 审计日志行（who/when/what，10.5）。
+    struct AuditLog {
+        std::int64_t id = 0;
+        std::int64_t actor_id = 0;
+        std::string actor_name;
+        std::string action;
+        std::string target_type;
+        std::int64_t target_id = 0;
+        std::string detail;
+        std::int64_t created_at = 0;
+    };
+    /// @brief 运营统计（10.2）：全部由 SQL 聚合，不依赖外部报表服务。
+    struct AdminStats {
+        std::int64_t users_total = 0;
+        std::int64_t users_active = 0;
+        std::int64_t users_banned = 0;
+        std::int64_t users_deleted = 0;
+        std::int64_t videos_total = 0;
+        std::int64_t videos_published = 0;
+        std::int64_t videos_taken_down = 0;
+        std::int64_t plays = 0;
+        std::int64_t play_events = 0;
+        std::int64_t likes = 0;
+        std::int64_t comments = 0;
+        std::int64_t favorites = 0;
+        std::int64_t interactions = 0;
+        std::int64_t dau = 0;
+        std::int64_t new_users_today = 0;
+        std::int64_t events_total = 0;
+        double interaction_rate = 0.0;
+        double retention_d1 = 0.0;
+    };
+    struct DailyStat {
+        std::string date;
+        std::int64_t dau = 0;
+        std::int64_t plays = 0;
+        std::int64_t interactions = 0;
+    };
+
+    bool SetUserStatus(std::int64_t user_id, std::string_view status, std::string* error);
+    bool SetVideoTakenDown(std::int64_t video_id, bool down, std::string* error);
+    std::vector<AdminUserRow> ListUsersForAdmin(int limit, int offset,
+                                                std::string_view query,
+                                                std::int64_t* total);
+    std::vector<AdminVideoRow> ListVideosForAdmin(int limit, int offset,
+                                                  std::string_view filter,
+                                                  std::int64_t* total);
+    AdminStats GetAdminStats();
+    std::vector<DailyStat> GetDailyStats(int days);
+
+    bool AddAuditLog(std::int64_t actor_id, std::string_view action,
+                     std::string_view target_type, std::int64_t target_id,
+                     std::string_view detail);
+    std::vector<AuditLog> ListAuditLogs(int limit, int offset, std::int64_t* total);
+
+    /// @brief 写一条埋点（10.3）；user_id=0 表示匿名。
+    bool AddEvent(std::int64_t user_id, std::string_view event_name,
+                  std::string_view target, std::int64_t ts);
 
     // ---- 账号（S9） ----
     /// @brief 按登录名（用户名/手机号/邮箱）查用户 + 密码哈希。
@@ -165,6 +379,75 @@ public:
     bool AddNotification(std::int64_t user_id, std::string_view type,
                          std::int64_t actor_id, std::int64_t video_id,
                          std::string_view content);
+
+    // ---- 社交扩展（本轮：2.6 编辑/删除、6.3–6.5 消息、9.2–9.5 安全） ----
+    /// @brief 幂等创建社交扩展表（messages/blocks/reports/review/...）。
+    bool EnsureSocialSchema();
+
+    // 2.6 编辑/删除/回收站
+    bool UpdateVideoMeta(std::int64_t video_id, std::int64_t author_id,
+                         std::string_view title,
+                         const std::vector<std::string>& tags,
+                         std::string* error);
+    bool SoftDeleteVideo(std::int64_t video_id, std::int64_t author_id,
+                         std::string* prev_status, std::string* error);
+    bool RestoreVideo(std::int64_t video_id, std::int64_t author_id,
+                      std::string* error);
+    VideoDeletionInfo GetVideoDeletion(std::int64_t video_id);
+    std::vector<Video> ListRecycleBin(std::int64_t author_id, int limit);
+
+    // 6.3 私信
+    std::optional<DirectMessage> SendMessage(std::int64_t from_user_id,
+                                             std::int64_t to_user_id,
+                                             std::string_view content,
+                                             std::string* error);
+    std::vector<Conversation> ListConversations(std::int64_t user_id, int limit);
+    std::vector<DirectMessage> ListMessages(std::int64_t user_id,
+                                            std::int64_t peer_id, int limit,
+                                            std::int64_t before_id, bool mark_read);
+    std::int64_t UnreadMessages(std::int64_t user_id);
+
+    // 6.4 免打扰
+    NotificationSettings GetNotificationSettings(std::int64_t user_id);
+    bool SaveNotificationSettings(std::int64_t user_id, bool enabled,
+                                  std::string_view start, std::string_view end,
+                                  std::string* error);
+
+    // 9.2 人审
+    int SyncReviewQueue();
+    std::vector<ReviewItem> ListReviewQueue(std::string_view status, int limit);
+    std::optional<ReviewItem> GetReviewItem(std::int64_t review_id);
+    bool ReviewAction(std::int64_t review_id, std::int64_t admin_id, bool approve,
+                      std::string_view reason, std::string* error);
+    bool AddReviewItem(std::string_view target_type, std::int64_t target_id,
+                       std::string_view reason);
+    bool HideComment(std::int64_t comment_id, std::string_view reason);
+    bool IsCommentHidden(std::int64_t comment_id);
+
+    // 9.3 举报
+    std::optional<Report> CreateReport(std::int64_t reporter_id,
+                                       std::string_view target_type,
+                                       std::int64_t target_id,
+                                       std::string_view reason,
+                                       std::string_view detail,
+                                       std::string* error);
+    std::optional<Report> GetReport(std::int64_t report_id);
+    std::vector<Report> ListReports(std::string_view status, int limit);
+    bool HandleReport(std::int64_t report_id, std::int64_t admin_id,
+                      std::string_view action, std::string_view note,
+                      std::string* error);
+
+    // 9.4 拉黑
+    bool BlockUser(std::int64_t user_id, std::int64_t target_id, bool* created,
+                   std::string* error);
+    bool UnblockUser(std::int64_t user_id, std::int64_t target_id, bool* removed);
+    bool IsBlocked(std::int64_t user_a, std::int64_t user_b);
+    std::vector<User> ListBlockedUsers(std::int64_t user_id);
+
+    // 9.5 青少年模式
+    TeenModeSettings GetTeenMode(std::int64_t user_id);
+    bool SaveTeenMode(std::int64_t user_id, bool enabled, int daily_limit_minutes,
+                      std::string* error);
 
     const std::string& LastError() const { return m_last_error; }
 

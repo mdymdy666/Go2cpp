@@ -19,8 +19,11 @@ const state = {
   users: null,
   tags: null,
   allVideos: null,
-  feed: { items: [], cursor: 0, done: false, loading: false, count: 0 },
+  feed: { items: [], cursor: 0, done: false, loading: false, count: 0, total: 0, tab: 'recommend', degraded: false },
   feedObserver: null,
+  seen: loadSeen(),
+  searchType: 'video',
+  searchSort: 'hot',
   notifications: [],
   publishFile: null,
   publishTags: [],
@@ -32,6 +35,21 @@ const state = {
   replyVideoId: 0,
   profileTab: 'works',
   editingProfile: false,
+  msgTab: 'notif',
+  notifUnread: 0,
+  conversations: null,
+  conversationUnread: 0,
+  dmPeer: 0,
+  dmPeerUser: null,
+  dmMessages: [],
+  dmTimer: 0,
+  blockedIds: [],
+  isAdmin: false,
+  adminTab: 'queue',
+  adminQueue: [],
+  adminReports: [],
+  reviewReasons: [],
+  editVideoId: 0,
 };
 
 class ApiError extends Error {
@@ -275,6 +293,65 @@ function pageHead(title, subtitle, right = '') {
 
 /* ---------------- Feed ---------------- */
 
+const SEEN_KEY = 'douyin_seen_v1';
+const SEEN_TTL_MS = 24 * 3600 * 1000;
+
+function loadSeen() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SEEN_KEY) || '{}');
+    const now = Date.now();
+    const kept = {};
+    Object.keys(raw).forEach((id) => {
+      const ts = Number(raw[id]) || 0;
+      if (now - ts < SEEN_TTL_MS) kept[id] = ts;
+    });
+    return kept;
+  } catch {
+    return {};
+  }
+}
+
+function saveSeen() {
+  const ids = Object.keys(state.seen);
+  if (ids.length > 400) {
+    ids.sort((a, b) => state.seen[a] - state.seen[b]);
+    ids.slice(0, ids.length - 400).forEach((id) => { delete state.seen[id]; });
+  }
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(state.seen));
+  } catch {
+    /* 隐私模式/配额不足时忽略，客户端仍在本页内去重 */
+  }
+}
+
+function markSeen(videos) {
+  const now = Date.now();
+  (videos || []).forEach((video) => {
+    if (video && video.id) state.seen[video.id] = now;
+  });
+  saveSeen();
+}
+
+function seenParam() {
+  return Object.keys(state.seen).slice(-200).join(',');
+}
+
+function clearSeen() {
+  state.seen = {};
+  try {
+    localStorage.removeItem(SEEN_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+function feedTabsHtml(active) {
+  return `<div class="seg" id="feedSeg">
+    <button class="${active === 'recommend' ? 'active' : ''}" type="button" data-action="feed-tab" data-tab="recommend">推荐</button>
+    <button class="${active === 'following' ? 'active' : ''}" type="button" data-action="feed-tab" data-tab="following">关注</button>
+  </div>`;
+}
+
 function feedCard(video) {
   const user = userOf(video);
   const cover = asset(video.cover);
@@ -300,27 +377,49 @@ function feedCard(video) {
 }
 
 async function feedPage() {
-  state.feed = { items: [], cursor: 0, done: false, loading: false, count: 0 };
-  const [feed, stats] = await Promise.all([
-    api(`/api/feed?limit=${PAGE_SIZE}`),
-    api('/api/stats').catch(() => null),
-    ensureUsers().catch(() => null),
-  ]);
-  const items = feed.items || [];
+  const tab = state.feed.tab === 'following' ? 'following' : 'recommend';
+  state.feed = { items: [], cursor: 0, done: false, loading: false, count: 0, total: 0, tab, degraded: false };
+  if (tab === 'following' && !AUTH.token) {
+    return pageHead('关注', '只看你关注作者的作品', '需登录') + feedTabsHtml(tab) +
+      loginPrompt('登录后查看关注');
+  }
+  let feed = null;
+  try {
+    feed = await api(`/api/feed?tab=${tab}&limit=${PAGE_SIZE}&exclude=${encodeURIComponent(seenParam())}`);
+    await ensureUsers().catch(() => null);
+  } catch (error) {
+    if (tab === 'following' && error instanceof ApiError && error.status === 401) {
+      clearAuth();
+      return pageHead('关注', '只看你关注作者的作品', '需登录') + feedTabsHtml(tab) +
+        loginPrompt('登录后查看关注');
+    }
+    return pageHead(tab === 'following' ? '关注' : '推荐', 'Feed 加载失败', '') +
+      feedTabsHtml(tab) + errorView(error);
+  }
+  const items = (feed.items || []).filter((video) => !state.feed.items.some((x) => x.id === video.id));
+  markSeen(items);
   state.feed.items = items;
   state.feed.count = items.length;
-  state.feed.cursor = items.length ? items[items.length - 1].id : 0;
-  state.feed.done = items.length < PAGE_SIZE;
-
-  const right = stats ? `${stats.videos} 视频 · ${stats.users} 用户` : '';
-  const cards = items.map(feedCard).join('');
+  state.feed.total = Number(feed.total) || items.length;
+  state.feed.cursor = Number(feed.next_cursor) || 0;
+  state.feed.done = !feed.has_more;
+  state.feed.degraded = Boolean(feed.degraded);
+  const subtitle = tab === 'following'
+    ? '关注作者的最新作品 · 时间倒序'
+    : '热度 × 48h 时效衰减 · 新作者加权';
+  const note = state.feed.degraded
+    ? '<p class="hint" style="padding:0 16px 8px">推荐服务降级：已回退时间序</p>'
+    : '';
   const body = items.length
-    ? `<div class="feed-grid" id="feedList">${cards}</div>
-       <div class="feed-more" id="feedSentinel">${state.feed.done ? '已经到底了 · 共 ' + items.length + ' 条' : '上滑加载更多'}</div>`
-    : emptyView('影', '还没有视频', '运行 <code>python3 scripts/seed_data.py</code> 生成 60 条种子视频后刷新。',
-        '<button class="primary-btn" type="button" data-action="retry">重新加载</button>');
-
-  return pageHead('推荐', '真实种子数据 · 全部 AAC 有声', right) + body;
+    ? `<div class="feed-grid" id="feedList">${items.map(feedCard).join('')}</div>
+       <div class="feed-more" id="feedSentinel">${state.feed.done ? `已经到底了 · 共 ${state.feed.count} 条` : '上滑加载更多'}</div>`
+    : emptyView('影', tab === 'following' ? '关注的人还没发作品' : '今天的推荐刷完了',
+        tab === 'following' ? '去推荐页逛逛，关注喜欢的作者。' : '24 小时内不重复推荐，可清空已看去重后重新刷。',
+        tab === 'following'
+          ? '<button class="primary-btn" type="button" data-action="feed-tab" data-tab="recommend">去看推荐</button>'
+          : '<button class="primary-btn" type="button" data-action="reset-seen">换一批 / 清空已看</button>');
+  return pageHead(tab === 'following' ? '关注' : '推荐', subtitle, `共 ${state.feed.total} 条`) +
+    feedTabsHtml(tab) + note + body;
 }
 
 async function loadMoreFeed() {
@@ -329,17 +428,26 @@ async function loadMoreFeed() {
   const sentinel = $('#feedSentinel');
   if (sentinel) sentinel.textContent = '加载中…';
   try {
-    const query = state.feed.cursor ? `&before_id=${state.feed.cursor}` : '';
-    const data = await api(`/api/feed?limit=${PAGE_SIZE}${query}`);
-    const items = data.items || [];
+    const params = new URLSearchParams({
+      tab: state.feed.tab,
+      limit: String(PAGE_SIZE),
+      cursor: String(state.feed.cursor),
+      exclude: seenParam(),
+    });
+    const data = await api('/api/feed?' + params.toString());
+    const items = (data.items || []).filter(
+      (video) => !state.feed.items.some((x) => x.id === video.id));
+    markSeen(items);
     if (!items.length) {
       state.feed.done = true;
     } else {
       const list = $('#feedList');
       if (list) list.insertAdjacentHTML('beforeend', items.map(feedCard).join(''));
+      state.feed.items.push(...items);
       state.feed.count += items.length;
-      state.feed.cursor = items[items.length - 1].id;
-      if (items.length < PAGE_SIZE) state.feed.done = true;
+      state.feed.cursor = Number(data.next_cursor) || state.feed.cursor;
+      state.feed.total = Number(data.total) || state.feed.total;
+      if (!data.has_more) state.feed.done = true;
     }
     if (sentinel) {
       sentinel.textContent = state.feed.done
@@ -348,7 +456,7 @@ async function loadMoreFeed() {
     }
   } catch (error) {
     if (sentinel) {
-      sentinel.innerHTML = `<button class="ghost-btn" type="button" data-action="more-feed">加载失败，点击重试</button>`;
+      sentinel.innerHTML = '<button class="ghost-btn" type="button" data-action="more-feed">加载失败，点击重试</button>';
     }
   } finally {
     state.feed.loading = false;
@@ -393,6 +501,8 @@ function commentHtml(comment, replies = [], orphan = false) {
         <p>${target}${esc(comment.content)}</p>
         <button class="link-btn" type="button" data-action="reply-comment"
           data-id="${comment.id}" data-user="${esc(comment.user)}">回复</button>
+        <button class="link-btn" type="button" data-action="report" data-type="comment"
+          data-id="${comment.id}" data-label="评论">举报</button>
       </div>
     </div>
     ${nested ? `<div class="comment-replies" data-replies-of="${comment.id}">${nested}</div>` : ''}
@@ -469,6 +579,19 @@ async function videoPage(route) {
         <div class="who"><b>${esc(video.author)}</b><span>@${esc(user ? user.username : 'user' + video.author_id)}</span></div>
         ${isMine ? '' : `<button class="ghost-btn" type="button" data-action="follow" data-id="${video.author_id}">关注</button>`}
       </div>
+      ${isMine ? `<div class="owner-bar">
+        <span class="hint">状态：${esc(video.status || 'published')}</span>
+        ${video.status === 'deleted'
+          ? `<button class="primary-btn" type="button" data-action="restore-video" data-id="${video.id}">从回收站恢复</button>`
+          : `<button class="ghost-btn" type="button" data-action="edit-video" data-id="${video.id}">编辑标题/标签</button>
+             <button class="ghost-btn" type="button" data-action="delete-video" data-id="${video.id}">删除（7 天回收站）</button>`}
+      </div>
+      ${Number(state.editVideoId) === Number(video.id) ? `<form class="edit-form" id="editVideoForm" data-id="${video.id}">
+        <label>标题 <input id="editVideoTitle" maxlength="100" value="${esc(video.title)}"></label>
+        <label>标签（逗号分隔，1-5 个）<input id="editVideoTags" value="${esc((video.tags || []).join(','))}"></label>
+        <div class="form-actions"><button class="primary-btn" type="submit">保存</button>
+          <button class="ghost-btn" type="button" data-action="cancel-edit-video">取消</button></div>
+      </form>` : ''}` : ''}
       <h1 class="detail-title">${esc(video.title)}</h1>
       <p class="detail-desc">${esc(video.description)}</p>
       <div class="tags">${tags}</div>
@@ -488,6 +611,8 @@ async function videoPage(route) {
           ${favorited ? '★ 已收藏' : '☆ 收藏'}
         </button>
         <button class="action-btn" type="button" data-action="share" data-id="${video.id}">↗ 分享</button>
+        <button class="action-btn" type="button" data-action="report" data-type="video"
+          data-id="${video.id}" data-label="${esc(video.title)}">⚑ 举报</button>
       </div>
       <section>
         <h2 class="section-title" style="margin:16px 0 10px">评论 <span data-comment-total>${commentItems.length}</span></h2>
@@ -660,23 +785,46 @@ async function submitComment(form) {
 async function profilePage(route) {
   const id = Number(route.id) || meId();
   const isMe = Boolean(AUTH.user) && id === meId();
+  if (!isMe && AUTH.token) {
+    try {
+      const blocked = await api('/api/users/me/blocks');
+      state.blockedIds = (blocked.items || []).map((user) => Number(user.id));
+    } catch { /* 黑名单查询失败不影响主页 */ }
+  }
   const [user, stats] = await Promise.all([
     api(`/api/users/${id}`),
     api(`/api/users/${id}/stats`),
-    ensureUsers().catch(() => null),
   ]);
   let works = [];
+  let likesPrivate = false;
   if (state.profileTab === 'favorites' && isMe && AUTH.token) {
     const data = await api('/api/users/me/favorites?limit=60');
     works = data.items || [];
+  } else if (state.profileTab === 'likes') {
+    try {
+      const data = await api(`/api/users/${id}/likes?limit=60`);
+      works = data.items || [];
+    } catch (error) {
+      likesPrivate = error.status === 403;
+      works = [];
+    }
   } else {
-    const videos = await ensureAllVideos();
-    works = videos.filter((video) => video.author_id === id);
+    try {
+      const data = await api(`/api/users/${id}/videos?limit=60`);
+      works = data.items || [];
+    } catch (error) {
+      works = [];
+    }
   }
-  const grid = works.map((video) => `<a class="work" href="#/video/${video.id}" aria-label="${esc(video.title)}">
-      <img src="${esc(asset(video.cover))}" alt="${esc(video.title)}" loading="lazy" onerror="this.style.opacity=0">
-      <span class="work-like">♥ ${fmtCount(video.like_count)}</span>
-    </a>`).join('');
+  const canPin = isMe && state.profileTab === 'works';
+  const grid = works.map((video) => `<div style="position:relative">
+      <a class="work" href="#/video/${video.id}" aria-label="${esc(video.title)}">
+        <img src="${esc(asset(video.cover))}" alt="${esc(video.title)}" loading="lazy" onerror="this.style.opacity=0">
+        <span class="work-like">♥ ${fmtCount(video.like_count)}</span>
+      </a>
+      ${video.pinned ? '<span style="position:absolute;top:6px;left:6px;background:#fe2c55;color:#fff;font-size:11px;padding:2px 6px;border-radius:4px">置顶</span>' : ''}
+      ${canPin ? `<button type="button" data-action="${video.pinned ? 'unpin-video' : 'pin-video'}" data-id="${video.id}" style="width:100%;font-size:11px;padding:3px 0;border:1px solid #e5e5e5;background:#fff;border-radius:4px;margin-top:4px">${video.pinned ? '取消置顶' : '置顶'}</button>` : ''}
+    </div>`).join('');
 
   const editForm = isMe && state.editingProfile ? `<form class="edit-form" id="editProfileForm">
       <label>昵称 <input id="editNickname" maxlength="20" value="${esc(user.nickname)}"></label>
@@ -687,9 +835,18 @@ async function profilePage(route) {
     </form>` : '';
 
   const tabs = `<div class="seg profile-seg">
-      <button class="${state.profileTab === 'works' ? 'active' : ''}" type="button" data-action="profile-tab" data-tab="works">作品 ${state.profileTab === 'works' ? works.length : ''}</button>
-      ${isMe ? `<button class="${state.profileTab === 'favorites' ? 'active' : ''}" type="button" data-action="profile-tab" data-tab="favorites">收藏 ${state.profileTab === 'favorites' ? works.length : ''}</button>` : ''}
+      <button class="${state.profileTab === 'works' ? 'active' : ''}" type="button" data-action="profile-tab" data-tab="works">作品</button>
+      <button class="${state.profileTab === 'likes' ? 'active' : ''}" type="button" data-action="profile-tab" data-tab="likes">喜欢</button>
+      ${isMe ? `<button class="${state.profileTab === 'favorites' ? 'active' : ''}" type="button" data-action="profile-tab" data-tab="favorites">收藏</button>` : ''}
     </div>`;
+
+  const emptyText = state.profileTab === 'likes'
+    ? (likesPrivate ? '' : emptyView('心', '还没有喜欢的作品', '在视频详情页点「喜欢」就会出现在这里。', ''))
+    : emptyView('作', state.profileTab === 'favorites' ? '还没有收藏' : '还没有作品',
+        state.profileTab === 'favorites' ? '在视频详情页点「收藏」，就会出现在这里。' : '这个账号还没有发布视频。', '');
+  const bodyBlock = likesPrivate
+    ? emptyView('锁', '喜欢列表已设为私密', '该用户把「喜欢」设为仅自己可见。', '')
+    : (works.length ? `<div class="works-grid">${grid}</div>` : emptyText);
 
   return `<div class="profile-head">
       ${avatar(user.nickname, asset(user.avatar))}
@@ -701,23 +858,346 @@ async function profilePage(route) {
     </div>
     ${editForm}
     <div class="profile-stats">
-      <div class="profile-stat"><b>${works.length}</b><span>${state.profileTab === 'favorites' ? '收藏' : '作品'}</span></div>
+      <div class="profile-stat"><b>${works.length}</b><span>${state.profileTab === 'favorites' ? '收藏' : state.profileTab === 'likes' ? '喜欢' : '作品'}</span></div>
       <div class="profile-stat"><b>${fmtCount(stats.likes)}</b><span>获赞</span></div>
-      <div class="profile-stat"><b>${fmtCount(stats.followers)}</b><span>粉丝</span></div>
-      <div class="profile-stat"><b>${fmtCount(stats.following)}</b><span>关注</span></div>
+      <a class="profile-stat" href="#/relations/${id}?type=followers" style="text-decoration:none;color:inherit"><b>${fmtCount(stats.followers)}</b><span>粉丝</span></a>
+      <a class="profile-stat" href="#/relations/${id}?type=following" style="text-decoration:none;color:inherit"><b>${fmtCount(stats.following)}</b><span>关注</span></a>
     </div>
     <div class="profile-actions">
       ${isMe
-        ? `<button class="ghost-btn" type="button" data-action="edit-profile">编辑资料</button>
+        ? `<a class="ghost-btn" href="#/settings">设置</a>
+           <a class="ghost-btn" href="#/notify-settings">通知设置</a>
+           <a class="ghost-btn" href="#/recycle">回收站</a>
+           <a class="ghost-btn" href="#/admin/review">审核后台</a>
+           <button class="ghost-btn" type="button" data-action="edit-profile">编辑资料</button>
            <button class="ghost-btn" type="button" data-action="logout">退出登录</button>`
-        : `<button class="primary-btn" type="button" data-action="follow" data-id="${id}">关注</button>`}
+        : `<button class="primary-btn" type="button" data-action="follow" data-id="${id}">关注</button>
+           <button class="ghost-btn" type="button" data-action="block" data-id="${id}"
+             data-blocked="${state.blockedIds.includes(Number(id)) ? 'true' : 'false'}">${state.blockedIds.includes(Number(id)) ? '取消拉黑' : '拉黑'}</button>`}
       <button class="ghost-btn" type="button" data-action="profile-share" data-id="${id}">分享主页</button>
     </div>
     ${tabs}
-    ${works.length
-      ? `<div class="works-grid">${grid}</div>`
-      : emptyView('作', state.profileTab === 'favorites' ? '还没有收藏' : '还没有作品',
-          state.profileTab === 'favorites' ? '在视频详情页点「收藏」，就会出现在这里。' : '这个账号还没有发布视频。', '')}`;
+    ${bodyBlock}
+    <p style="text-align:center;color:#999;font-size:12px;margin:16px 0">作品按「置顶 → 最新」排序；私密作品仅自己可见。</p>`;
+}
+
+/* ---------------- 本轮（C）：设置页 / 关系列表 / 管理后台 ---------------- */
+
+const VISIBILITY_LABEL = { public: '公开', followers: '仅粉丝', private: '私密' };
+
+function fmtDateTime(seconds) {
+  if (!seconds) return '—';
+  return new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false });
+}
+
+function panelStyle() {
+  return 'background:#fff;border-radius:12px;padding:14px 16px;margin:12px 0;box-shadow:0 1px 3px rgba(0,0,0,.06)';
+}
+
+async function settingsPage() {
+  if (!AUTH.token) return loginPrompt('设置');
+  let privacy = { likes_visible: true, default_visibility: 'public' };
+  try {
+    const data = await api('/api/users/me/privacy');
+    privacy = data.privacy || privacy;
+  } catch (error) {
+    /* 未登录/旧 token 时保持默认值，页面其余功能仍可用 */
+  }
+  let isAdmin = false;
+  try {
+    await api('/api/admin/users?limit=1');
+    isAdmin = true;
+  } catch (error) {
+    isAdmin = false;
+  }
+  const visOptions = ['public', 'followers', 'private'].map((value) =>
+    `<option value="${value}" ${privacy.default_visibility === value ? 'selected' : ''}>${VISIBILITY_LABEL[value]}</option>`).join('');
+  return `<div class="page-head"><h1>设置</h1><p class="page-sub">账号安全、隐私与运营入口</p></div>
+    <section style="${panelStyle()}">
+      <h2 style="font-size:15px;margin:0 0 10px">隐私</h2>
+      <label style="display:flex;align-items:center;justify-content:space-between;padding:8px 0">
+        <span>喜欢列表公开<small style="display:block;color:#999;font-size:12px">关闭后仅自己可见（7.3）</small></span>
+        <input type="checkbox" id="likesVisible" ${privacy.likes_visible ? 'checked' : ''}>
+      </label>
+      <label style="display:flex;align-items:center;justify-content:space-between;padding:8px 0">
+        <span>新作品默认可见性<small style="display:block;color:#999;font-size:12px">公开 / 仅粉丝 / 私密（7.5）</small></span>
+        <select id="defaultVisibility">${visOptions}</select>
+      </label>
+      <div class="form-actions"><button class="primary-btn" type="button" data-action="save-privacy">保存隐私设置</button></div>
+    </section>
+    <section style="${panelStyle()}">
+      <h2 style="font-size:15px;margin:0 0 10px">修改密码</h2>
+      <p style="color:#999;font-size:12px;margin:0 0 8px">修改成功后所有设备上的旧登录态立即失效，需要重新登录（1.4）。</p>
+      <form id="passwordForm" class="edit-form">
+        <label>旧密码 <input type="password" id="oldPassword" autocomplete="current-password" required></label>
+        <label>新密码 <input type="password" id="newPassword" autocomplete="new-password" minlength="6" required></label>
+        <label>确认新密码 <input type="password" id="confirmPassword" autocomplete="new-password" minlength="6" required></label>
+        <div class="form-actions"><button class="primary-btn" type="submit">修改密码</button></div>
+      </form>
+    </section>
+    <section style="${panelStyle()}">
+      <h2 style="font-size:15px;margin:0 0 10px">账号安全</h2>
+      <div class="form-actions">
+        <button class="ghost-btn" type="button" data-action="logout-all">退出所有设备</button>
+        <button class="ghost-btn" type="button" data-action="logout">退出当前登录</button>
+      </div>
+    </section>
+    <section style="${panelStyle()}">
+      <h2 style="font-size:15px;margin:0 0 10px">注销账号</h2>
+      <p style="color:#999;font-size:12px;margin:0 0 8px">注销后立即退出登录并拒绝再次登录；30 天冷静期内数据保留（软删除），可联系管理员恢复（1.5）。</p>
+      <label style="display:block">输入密码确认
+        <input type="password" id="deletePassword" autocomplete="current-password" placeholder="账号密码"></label>
+      <div class="form-actions"><button class="ghost-btn" type="button" data-action="delete-account" style="color:#d00;border-color:#d00">注销账号</button></div>
+    </section>
+    ${isAdmin ? `<section style="${panelStyle()}">
+      <h2 style="font-size:15px;margin:0 0 10px">运营</h2>
+      <a class="primary-btn" href="#/admin" style="display:inline-block;text-decoration:none">进入管理后台</a>
+    </section>` : ''}`;
+}
+
+async function relationsPage(route) {
+  const id = Number(route.id) || meId();
+  const type = route.query.get('type') === 'following' ? 'following' : 'followers';
+  const isMe = Boolean(AUTH.user) && id === meId();
+  let data = { items: [] };
+  try {
+    data = await api(`/api/users/${id}/${type}?limit=100`);
+  } catch (error) {
+    return errorView(error);
+  }
+  const users = data.items || [];
+  const rows = users.map((item) => `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid #f0f0f0">
+      <a href="#/profile/${item.id}" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:inherit">
+        ${avatar(item.nickname, asset(item.avatar))}
+        <span><b>${esc(item.nickname)}</b><br><small style="color:#999">@${esc(item.username)}</small></span>
+      </a>
+      ${isMe && type === 'followers' ? `<button class="ghost-btn" type="button" data-action="remove-follower" data-id="${item.id}">移除粉丝</button>` : ''}
+    </div>`).join('');
+  return `<div class="page-head"><h1>${type === 'followers' ? '粉丝' : '关注'}</h1>
+      <p class="page-sub">共 ${users.length} 人</p></div>
+    ${rows || emptyView('人', type === 'followers' ? '还没有粉丝' : '还没有关注', '去 Feed 关注感兴趣的作者吧。', '')}`;
+}
+
+async function adminPage(route) {
+  if (!AUTH.token) return loginPrompt('管理后台');
+  const offset = Number(route.query.get('offset') || 0);
+  let stats = null;
+  let users = { items: [], total: 0 };
+  let videos = { items: [], total: 0 };
+  let audit = { items: [], total: 0 };
+  try {
+    [stats, users, videos, audit] = await Promise.all([
+      api('/api/admin/stats'),
+      api(`/api/admin/users?limit=20&offset=${offset}`),
+      api(`/api/admin/videos?limit=20&offset=${offset}`),
+      api('/api/admin/audit?limit=20'),
+    ]);
+  } catch (error) {
+    if (error.status === 403) {
+      return emptyView('权', '需要管理员权限', '演示态管理员为 user01（id=1），请用该账号登录。', '');
+    }
+    return errorView(error);
+  }
+  const card = (label, value, hint = '') => `<div style="${panelStyle()};flex:1;min-width:110px;margin:4px">
+      <div style="font-size:20px;font-weight:700">${value}</div>
+      <div style="color:#666;font-size:12px">${label}</div>
+      ${hint ? `<div style="color:#aaa;font-size:11px">${hint}</div>` : ''}
+    </div>`;
+  const cards = `<div style="display:flex;flex-wrap:wrap">
+      ${card('DAU', stats.dau)}
+      ${card('视频播放', fmtCount(stats.plays), '埋点 play ' + fmtCount(stats.play_events))}
+      ${card('互动率', (stats.interaction_rate * 100).toFixed(2) + '%', '互动 ' + fmtCount(stats.interactions))}
+      ${card('次日留存', (stats.retention_d1 * 100).toFixed(1) + '%')}
+      ${card('用户', stats.users.total, '封禁 ' + stats.users.banned + ' / 注销 ' + stats.users.deleted)}
+      ${card('视频', stats.videos.total, '下架 ' + stats.videos.taken_down)}
+      ${card('埋点总数', fmtCount(stats.events_total))}
+      ${card('今日新增用户', stats.new_users_today)}
+    </div>`;
+  const daily = (stats.daily || []).map((item) =>
+    `<tr><td>${esc(item.date)}</td><td>${item.dau}</td><td>${item.plays}</td><td>${item.interactions}</td></tr>`).join('');
+  const userRows = users.items.map((item) => `<tr>
+      <td>${item.id}</td>
+      <td>${esc(item.nickname)}<br><small style="color:#999">@${esc(item.username)}</small></td>
+      <td>${item.video_count}</td><td>${item.follower_count}</td>
+      <td style="color:${item.status === 'active' ? '#0a7' : item.status === 'banned' ? '#d00' : '#999'}">${esc(item.status)}</td>
+      <td>${item.status === 'active'
+        ? `<button class="ghost-btn" type="button" data-action="admin-ban" data-id="${item.id}">封禁</button>`
+        : item.status === 'banned'
+          ? `<button class="ghost-btn" type="button" data-action="admin-unban" data-id="${item.id}">解封</button>`
+          : '—'}</td>
+    </tr>`).join('');
+  const videoRows = videos.items.map((item) => `<tr>
+      <td>${item.id}</td><td>${esc(item.title)}</td><td>${esc(item.author)}</td>
+      <td>${fmtCount(item.play_count)}</td>
+      <td>${item.taken_down ? '<span style="color:#d00">已下架</span>' : esc(VISIBILITY_LABEL[item.visibility] || item.visibility)}</td>
+      <td>${item.taken_down
+        ? `<button class="ghost-btn" type="button" data-action="admin-restore" data-id="${item.id}">恢复</button>`
+        : `<button class="ghost-btn" type="button" data-action="admin-takedown" data-id="${item.id}">下架</button>`}</td>
+    </tr>`).join('');
+  const auditRows = audit.items.map((item) => `<tr>
+      <td>${esc(fmtDateTime(item.created_at))}</td>
+      <td>${esc(item.actor || ('#' + item.actor_id))}</td>
+      <td>${esc(item.action)}</td>
+      <td>${esc(item.target_type)}#${item.target_id}</td>
+      <td>${esc(item.detail || '—')}</td>
+    </tr>`).join('');
+  const tableStyle = 'width:100%;border-collapse:collapse;font-size:12px;background:#fff';
+  const th = 'text-align:left;padding:6px;border-bottom:1px solid #eee;color:#666;font-weight:600';
+  const td = 'padding:6px;border-bottom:1px solid #f4f4f4;vertical-align:top';
+  return `<div class="page-head"><h1>管理后台</h1><p class="page-sub">用户 / 内容 / 统计 / 审计</p></div>
+    ${cards}
+    <section style="${panelStyle()}">
+      <h2 style="font-size:15px;margin:0 0 8px">用户管理（${users.total}）</h2>
+      <table style="${tableStyle}"><thead><tr><th style="${th}">ID</th><th style="${th}">用户</th><th style="${th}">作品</th><th style="${th}">粉丝</th><th style="${th}">状态</th><th style="${th}">操作</th></tr></thead>
+        <tbody>${userRows}</tbody></table>
+    </section>
+    <section style="${panelStyle()}">
+      <h2 style="font-size:15px;margin:0 0 8px">内容管理（${videos.total}）</h2>
+      <table style="${tableStyle}"><thead><tr><th style="${th}">ID</th><th style="${th}">标题</th><th style="${th}">作者</th><th style="${th}">播放</th><th style="${th}">状态</th><th style="${th}">操作</th></tr></thead>
+        <tbody>${videoRows}</tbody></table>
+    </section>
+    <section style="${panelStyle()}">
+      <h2 style="font-size:15px;margin:0 0 8px">近 7 天统计</h2>
+      <table style="${tableStyle}"><thead><tr><th style="${th}">日期</th><th style="${th}">DAU</th><th style="${th}">播放埋点</th><th style="${th}">互动</th></tr></thead>
+        <tbody>${daily || '<tr><td colspan="4" style="padding:8px;color:#999">暂无数据</td></tr>'}</tbody></table>
+    </section>
+    <section style="${panelStyle()}">
+      <h2 style="font-size:15px;margin:0 0 8px">审计日志（${audit.total}）</h2>
+      <table style="${tableStyle}"><thead><tr><th style="${th}">时间</th><th style="${th}">操作人</th><th style="${th}">动作</th><th style="${th}">对象</th><th style="${th}">详情</th></tr></thead>
+        <tbody>${auditRows || '<tr><td colspan="5" style="padding:8px;color:#999">暂无审计记录</td></tr>'}</tbody></table>
+    </section>
+    <div class="form-actions" style="justify-content:center">
+      ${offset > 0 ? `<a class="ghost-btn" href="#/admin?offset=${Math.max(0, offset - 20)}">上一页</a>` : ''}
+      <button class="ghost-btn" type="button" data-action="refresh">刷新</button>
+      <a class="ghost-btn" href="#/admin?offset=${offset + 20}">下一页</a>
+    </div>`;
+}
+
+/* ---------------- 设置页/后台的操作 ---------------- */
+
+async function savePrivacy() {
+  const likesVisible = $('#likesVisible') ? $('#likesVisible').checked : true;
+  const defaultVisibility = $('#defaultVisibility') ? $('#defaultVisibility').value : 'public';
+  try {
+    await api('/api/users/me/privacy', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ likes_visible: likesVisible, default_visibility: defaultVisibility }),
+    });
+    toast('隐私设置已保存', 'ok');
+  } catch (error) {
+    toast('保存失败：' + error.message, 'err');
+  }
+}
+
+async function changePassword() {
+  const oldPassword = $('#oldPassword')?.value || '';
+  const newPassword = $('#newPassword')?.value || '';
+  const confirmPassword = $('#confirmPassword')?.value || '';
+  if (newPassword.length < 6) {
+    toast('新密码至少 6 位', 'err');
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    toast('两次输入的新密码不一致', 'err');
+    return;
+  }
+  try {
+    await api('/api/auth/password', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
+    });
+    clearAuth();
+    toast('密码已修改，请用新密码重新登录', 'ok');
+    location.hash = '#/login';
+  } catch (error) {
+    toast('修改失败：' + error.message, 'err');
+  }
+}
+
+async function logoutAll() {
+  try {
+    await api('/api/auth/logout-all', { method: 'POST' });
+  } catch (error) {
+    /* 即使已被吊销也继续清理本地登录态 */
+  }
+  clearAuth();
+  toast('已退出所有设备', 'ok');
+  location.hash = '#/login';
+}
+
+async function deleteAccount() {
+  const password = $('#deletePassword')?.value || '';
+  if (!password) {
+    toast('请输入密码确认注销', 'err');
+    return;
+  }
+  if (!window.confirm('确认注销账号？注销后 30 天内无法登录。')) return;
+  try {
+    await api('/api/auth/delete-account', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    clearAuth();
+    toast('账号已注销（30 天冷静期）', 'ok');
+    location.hash = '#/feed';
+  } catch (error) {
+    toast('注销失败：' + error.message, 'err');
+  }
+}
+
+async function setVideoPin(id, pinned) {
+  try {
+    await api(`/api/videos/${id}/pin`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinned }),
+    });
+    toast(pinned ? '已置顶' : '已取消置顶', 'ok');
+    await render();
+  } catch (error) {
+    toast('操作失败：' + error.message, 'err');
+  }
+}
+
+async function removeFollower(id) {
+  try {
+    await api(`/api/users/me/followers/${id}`, { method: 'DELETE' });
+    toast('已移除粉丝', 'ok');
+    await render();
+  } catch (error) {
+    toast('移除失败：' + error.message, 'err');
+  }
+}
+
+async function adminSetBan(id, banned) {
+  try {
+    await api(`/api/admin/users/${id}/ban`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ banned }),
+    });
+    toast(banned ? '已封禁' : '已解封', 'ok');
+    await render();
+  } catch (error) {
+    toast('操作失败：' + error.message, 'err');
+  }
+}
+
+async function adminSetTakenDown(id, down) {
+  try {
+    await api(`/api/admin/videos/${id}/take-down`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ taken_down: down }),
+    });
+    toast(down ? '已下架' : '已恢复', 'ok');
+    await render();
+  } catch (error) {
+    toast('操作失败：' + error.message, 'err');
+  }
 }
 
 async function saveProfile(form) {
@@ -742,13 +1222,6 @@ async function saveProfile(form) {
 
 /* ---------------- 搜索 ---------------- */
 
-function matchVideo(video, query) {
-  const q = query.trim().toLowerCase().replace(/^#/, '');
-  if (!q) return true;
-  const fields = [video.title, video.description, video.author, ...(video.tags || [])];
-  return fields.some((field) => String(field || '').toLowerCase().includes(q));
-}
-
 function resultCard(video) {
   const tags = (video.tags || []).slice(0, 3)
     .map((tag) => `<span class="tag">#${esc(tag)}</span>`).join('');
@@ -763,54 +1236,162 @@ function resultCard(video) {
   </a>`;
 }
 
-function searchResultsHtml(query, items) {
-  if (!items.length) {
-    return emptyView('搜', '没有找到相关视频', `没有标题/作者/标签匹配 “${esc(query)}” 的视频，换个关键词试试。`,
-      '<button class="primary-btn" type="button" data-action="search-clear">清空搜索</button>');
-  }
-  return `<div class="page-head" style="padding-top:8px"><div><h1 style="font-size:16px">搜索结果</h1>
-      <p>“${esc(query)}” · ${items.length} 条</p></div></div>
-    <div class="search-results">${items.map(resultCard).join('')}</div>`;
+function userResultCard(user) {
+  return `<a class="result-card" href="#/profile/${user.id}">
+    ${avatar(user.nickname, asset(user.avatar))}
+    <span class="result-body">
+      <h3>${esc(user.nickname)}</h3>
+      <span class="meta">@${esc(user.username)} · ${esc(user.bio || '这个人很神秘，什么都没写')}</span>
+    </span>
+  </a>`;
 }
 
-function searchDefaultHtml(tags, videos) {
-  const chips = tags.map((tag) => `<button class="chip" type="button" data-action="search-tag" data-tag="${esc(tag.name)}">
+function tagResultChips(items) {
+  const chips = items.map((tag) => `<button class="chip" type="button" data-action="search-tag" data-tag="${esc(tag.name)}">
+      #${esc(tag.name)}<b>${fmtCount(tag.video_count)}视频 · ${fmtCount(tag.play_count)}播放</b></button>`).join('');
+  return `<div class="tag-cloud" style="padding-top:8px">${chips}</div>`;
+}
+
+function suggestionChips(items) {
+  if (!items || !items.length) return '';
+  return `<div class="tag-cloud">${items.map((item) => {
+    const prefix = item.type === 'tag' ? '#' : item.type === 'user' ? '@' : '▶ ';
+    return `<button class="chip" type="button" data-action="search-suggest" data-q="${esc(item.text)}">${prefix}${esc(item.text)}</button>`;
+  }).join('')}</div>`;
+}
+
+function hotListHtml(hot) {
+  const items = (hot && hot.items) || [];
+  if (!items.length) {
+    return '<p class="hint" style="padding:0 16px">暂无热搜数据</p>';
+  }
+  return `<h2 class="section-title">热搜榜</h2>
+    <div class="tag-cloud">${items.map((tag) => `<button class="chip" type="button" data-action="search-tag" data-tag="${esc(tag.name)}">
+      <b>${tag.rank}</b> #${esc(tag.name)}<b>${fmtCount(tag.play_count)}</b></button>`).join('')}</div>`;
+}
+
+function searchTypeTabs(type) {
+  const options = [['video', '视频'], ['user', '用户'], ['tag', '标签']];
+  return `<div class="seg" id="searchTypeSeg">${options.map(([key, label]) =>
+    `<button class="${type === key ? 'active' : ''}" type="button" data-action="search-type" data-type="${key}">${label}</button>`).join('')}</div>`;
+}
+
+function searchSortTabs(sort) {
+  const options = [['hot', '最热'], ['time', '最新'], ['duration', '时长']];
+  return `<div class="seg" id="searchSortSeg">${options.map(([key, label]) =>
+    `<button class="${sort === key ? 'active' : ''}" type="button" data-action="search-sort" data-sort="${key}">${label}</button>`).join('')}</div>`;
+}
+
+async function searchResultsHtml(query, type, data) {
+  const items = (data && data.items) || [];
+  const suggestions = (data && data.suggestions) || [];
+  if (!items.length) {
+    let fallback = '';
+    if (type === 'video') {
+      const popular = await api('/api/search?type=video&sort=hot&limit=6').catch(() => null);
+      if (popular && (popular.items || []).length) {
+        fallback = `<h2 class="section-title">热门推荐</h2>
+          <div class="search-results">${popular.items.map(resultCard).join('')}</div>`;
+      }
+    }
+    const what = type === 'user' ? '用户' : type === 'tag' ? '标签' : '视频';
+    return `${suggestionChips(suggestions)}
+      ${emptyView('搜', '没有找到相关结果', `没有匹配 “${esc(query)}” 的${what}，换个关键词试试。`,
+        '<button class="primary-btn" type="button" data-action="search-clear">清空搜索</button>')}
+      ${fallback}`;
+  }
+  const results = type === 'user'
+    ? `<div class="search-results">${items.map(userResultCard).join('')}</div>`
+    : type === 'tag'
+      ? tagResultChips(items)
+      : `<div class="search-results">${items.map(resultCard).join('')}</div>`;
+  const more = data && data.total > items.length ? ` · 共 ${data.total} 条` : '';
+  return `<div class="page-head" style="padding-top:8px"><div><h1 style="font-size:16px">搜索结果</h1>
+      <p>“${esc(query)}” · ${items.length} 条${more}</p></div></div>
+    ${results}`;
+}
+
+async function searchDefaultBody() {
+  const [hot, tags, popular] = await Promise.all([
+    api('/api/search/hot?limit=10').catch(() => null),
+    ensureTags().catch(() => []),
+    api('/api/search?type=video&sort=hot&limit=6').catch(() => null),
+  ]);
+  const videos = (popular && popular.items) || [];
+  const chips = (tags || []).slice(0, 16).map((tag) => `<button class="chip" type="button" data-action="search-tag" data-tag="${esc(tag.name)}">
       #${esc(tag.name)}<b>${tag.video_count}</b></button>`).join('');
-  return `<h2 class="section-title">热门标签</h2>
+  return `${hotListHtml(hot)}
+    <h2 class="section-title">热门标签</h2>
     <div class="tag-cloud">${chips || '<span class="hint">标签库为空</span>'}</div>
     <h2 class="section-title">随便看看</h2>
-    <div class="search-results">${videos.slice(0, 6).map(resultCard).join('')}</div>`;
+    <div class="search-results">${videos.map(resultCard).join('') || '<p class="hint" style="padding:0 16px">暂无推荐视频</p>'}</div>`;
 }
 
-function runSearch(query, updateHash = false) {
+async function loadSuggestions(query) {
+  const box = $('#searchSuggest');
+  if (!box) return;
   const q = String(query || '').trim();
-  const body = $('#searchBody');
-  if (!body) return;
-  const videos = state.allVideos || [];
-  const results = q ? videos.filter((video) => matchVideo(video, q)) : [];
-  body.innerHTML = q
-    ? searchResultsHtml(q, results)
-    : searchDefaultHtml((state.tags || []).slice(0, 16), videos);
-  if (updateHash) {
-    history.replaceState(null, '', `#/search?q=${encodeURIComponent(q)}`);
+  if (Array.from(q.replace(/^#/, '')).length < 2) {
+    box.innerHTML = '';
+    return;
+  }
+  try {
+    const data = await api('/api/search/suggest?q=' + encodeURIComponent(q));
+    box.innerHTML = suggestionChips((data && data.items) || []);
+  } catch {
+    box.innerHTML = '';
+  }
+}
+
+async function runSearch(query, updateHash = true) {
+  const q = String(query || '').trim();
+  const input = $('#searchInput');
+  if (input && input.value !== q) input.value = q;
+  const bodyElement = $('#searchBody');
+  if (!bodyElement) return;
+  history.replaceState(null, '', `#/search${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+  const suggestBox = $('#searchSuggest');
+  if (suggestBox) suggestBox.innerHTML = '';
+  if (!q) {
+    bodyElement.innerHTML = await searchDefaultBody();
+    return;
+  }
+  bodyElement.innerHTML = '<p class="hint" style="padding:0 16px">搜索中…</p>';
+  try {
+    const type = state.searchType || 'video';
+    const params = new URLSearchParams({ q, type, limit: '30' });
+    if (type === 'video') params.set('sort', state.searchSort || 'hot');
+    const data = await api('/api/search?' + params.toString());
+    bodyElement.innerHTML = await searchResultsHtml(q, type, data);
+  } catch (error) {
+    bodyElement.innerHTML = errorView(error);
   }
 }
 
 async function searchPage(route) {
   const query = (route.query.get('q') || '').trim();
-  const [tags, videos] = await Promise.all([
-    ensureTags(),
-    ensureAllVideos(),
-    ensureUsers().catch(() => null),
-  ]);
-  const results = query ? videos.filter((video) => matchVideo(video, query)) : [];
+  const type = ['video', 'user', 'tag'].includes(state.searchType) ? state.searchType : 'video';
+  const sort = ['hot', 'time', 'duration'].includes(state.searchSort) ? state.searchSort : 'hot';
+  let body;
+  if (query) {
+    const params = new URLSearchParams({ q: query, type, limit: '30' });
+    if (type === 'video') params.set('sort', sort);
+    const data = await api('/api/search?' + params.toString()).catch((error) => ({ error }));
+    body = data && data.error
+      ? errorView(data.error)
+      : await searchResultsHtml(query, type, data);
+  } else {
+    body = await searchDefaultBody();
+  }
+  await ensureUsers().catch(() => null);
   return `<div class="search-bar">
       <input id="searchInput" type="search" value="${esc(query)}" placeholder="搜索视频 / 作者 / 标签" autocomplete="off" enterkeyhint="search">
       <button type="button" data-action="search-submit">搜索</button>
     </div>
-    <div id="searchBody">${query
-      ? searchResultsHtml(query, results)
-      : searchDefaultHtml(tags.slice(0, 16), videos)}</div>`;
+    <div id="searchSuggest"></div>
+    ${searchTypeTabs(type)}
+    ${type === 'video' ? searchSortTabs(sort) : ''}
+    <div id="searchBody">${body}</div>`;
 }
 
 /* ---------------- 消息 ---------------- */
@@ -855,17 +1436,27 @@ function updateUnreadBadge(count) {
 }
 
 async function messagesPage() {
-  if (!AUTH.token) return loginPrompt('登录后查看通知');
+  if (!AUTH.token) return loginPrompt('登录后查看消息');
   const data = await api(`/api/notifications?limit=50`);
   state.notifications = data.items || [];
+  state.notifUnread = Number(data.unread) || 0;
   updateUnreadBadge(data.unread);
+  if (state.msgTab === 'dm') {
+    if (state.dmPeer > 0) {
+      if (!state.dmPeerUser) await loadDialog(state.dmPeer);
+      return dmDialogHtml();
+    }
+    if (!state.conversations) await loadConversations();
+    return dmListHtml();
+  }
   return `<div class="page-head"><div><h1>消息</h1><p>@${esc(AUTH.user ? AUTH.user.username : 'user')} 的通知</p></div>
       <span class="count">未读 ${data.unread}</span></div>
     <div class="seg" id="msgSeg">
-      <button class="active" type="button" data-action="msg-filter" data-filter="all">全部</button>
-      <button type="button" data-action="msg-filter" data-filter="unread">未读 ${data.unread}</button>
+      <button class="active" type="button" data-action="msg-tab" data-tab="notif">通知 ${data.unread}</button>
+      <button type="button" data-action="msg-tab" data-tab="dm">私信 ${state.conversationUnread || 0}</button>
       <button type="button" data-action="mark-read">全部已读</button>
     </div>
+    ${state.isAdmin ? '<p style="padding:0 16px"><a class="link-btn" href="#/admin/review">进入审核后台 →</a></p>' : ''}
     <div id="notifList">${notificationItemsHtml(state.notifications)}</div>`;
 }
 
@@ -910,6 +1501,449 @@ async function markAllRead() {
     toast(`已全部标记已读（${data.updated} 条）`, 'ok');
   } catch (error) {
     toast('操作失败：' + error.message, 'err');
+  }
+}
+
+
+/* ---------------- 本轮 B：私信 / 举报 / 拉黑 / 编辑删除 / 审核 ---------------- */
+
+function dmMessagesHtml() {
+  const messages = state.dmMessages || [];
+  if (!messages.length) {
+    return '<p class="hint" style="padding:14px 0">还没有私信，打个招呼吧。</p>';
+  }
+  return messages.map((message) => {
+    const mine = Number(message.from_user_id) === meId();
+    return `<div class="dm-bubble${mine ? ' mine' : ''}">
+      <p>${esc(message.content)}</p>
+      <time>${timeAgo(message.created_at)}${message.is_read || mine ? '' : ' · 未读'}</time>
+    </div>`;
+  }).join('');
+}
+
+function dmListHtml() {
+  const items = state.conversations || [];
+  const notifUnread = Number(state.notifUnread) || 0;
+  const dmUnread = Number(state.conversationUnread) || 0;
+  const list = items.length
+    ? `<div class="dm-list">${items.map((item) => `<button class="notif dm-item" type="button"
+        data-action="open-dm" data-id="${item.user_id}">
+        ${avatar(item.nickname, asset(item.avatar))}
+        <div class="notif-body"><p><b>${esc(item.nickname)}</b> ${esc(item.last_message)}</p>
+        <time>${timeAgo(item.last_at)}</time></div>
+        ${item.unread ? `<span class="unread-dot">${item.unread > 99 ? '99+' : item.unread}</span>` : ''}
+      </button>`).join('')}</div>`
+    : emptyView('信', '还没有私信', '在个人主页或视频作者处发起私信。', '');
+  return `<div class="page-head"><div><h1>消息</h1><p>通知与私信</p></div>
+      <span class="count">私信未读 ${dmUnread}</span></div>
+    <div class="seg" id="msgSeg">
+      <button type="button" data-action="msg-tab" data-tab="notif">通知 ${notifUnread}</button>
+      <button class="active" type="button" data-action="msg-tab" data-tab="dm">私信 ${dmUnread}</button>
+    </div>
+    ${state.isAdmin ? '<p style="padding:0 16px"><a class="link-btn" href="#/admin/review">进入审核后台 →</a></p>' : ''}
+    ${list}`;
+}
+
+function dmDialogHtml() {
+  const peer = state.dmPeerUser || { id: state.dmPeer, nickname: '用户' };
+  return `<div class="page-head"><div>
+      <button class="ghost-btn" type="button" data-action="dm-back">← 返回会话</button>
+      <h1>${esc(peer.nickname)}</h1><p>WS 断线降级：每 30 秒轮询一次私信</p>
+    </div></div>
+    <div class="dm-dialog" id="dmList">${dmMessagesHtml()}</div>
+    <form class="comment-form" id="dmForm">
+      <input id="dmInput" type="text" maxlength="500" placeholder="发私信…" autocomplete="off">
+      <button class="primary-btn" type="submit">发送</button>
+    </form>`;
+}
+
+async function loadConversations() {
+  const data = await api('/api/messages/conversations?limit=50');
+  state.conversations = data.items || [];
+  state.conversationUnread = Number(data.unread) || 0;
+}
+
+async function loadDialog(peerId) {
+  const data = await api(`/api/messages/${peerId}?limit=50`);
+  state.dmPeer = Number(peerId);
+  state.dmPeerUser = data.peer || state.dmPeerUser;
+  state.dmMessages = data.items || [];
+}
+
+async function refreshDialogOnly() {
+  if (!state.dmPeer) return;
+  const data = await api(`/api/messages/${state.dmPeer}?limit=50&mark_read=0`);
+  state.dmMessages = data.items || [];
+  const list = $('#dmList');
+  if (list) list.innerHTML = dmMessagesHtml();
+}
+
+async function sendDm(form) {
+  const input = $('#dmInput');
+  const content = (input && input.value ? input.value : '').trim();
+  if (!content) return;
+  if (!state.dmPeer) return;
+  try {
+    await api('/api/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to_user_id: state.dmPeer, content }),
+    });
+    if (input) input.value = '';
+    await loadDialog(state.dmPeer);
+    const list = $('#dmList');
+    if (list) list.innerHTML = dmMessagesHtml();
+    const view = $('#view');
+    const pageHeadCount = $('.page-head .count');
+    if (pageHeadCount) pageHeadCount.textContent = '私信未读 0';
+    if (view) view.scrollTop = view.scrollHeight;
+  } catch (error) {
+    toast('发送失败：' + error.message, 'err');
+  }
+}
+
+function startDmPolling() {
+  stopDmPolling();
+  state.dmTimer = window.setInterval(async () => {
+    if (!AUTH.token || !state.route || state.route.name !== 'messages') return;
+    if (state.msgTab !== 'dm') return;
+    try {
+      if (state.dmPeer > 0) await refreshDialogOnly();
+      else await loadConversations();
+    } catch { /* 轮询失败静默重试 */ }
+  }, 30000);
+}
+
+function stopDmPolling() {
+  if (state.dmTimer) {
+    clearInterval(state.dmTimer);
+    state.dmTimer = 0;
+  }
+}
+
+function closeModal() {
+  document.getElementById('reportModal')?.remove();
+  document.getElementById('reviewRejectModal')?.remove();
+}
+
+function openReportDialog(type, id, label) {
+  if (!AUTH.token) {
+    toast('请先登录');
+    location.hash = '#/login';
+    return;
+  }
+  closeModal();
+  const reasons = [
+    ['porn', '色情低俗'], ['violence', '暴力血腥'],
+    ['infringement', '侵权抄袭'], ['spam', '垃圾广告'],
+  ];
+  const backdrop = document.createElement('div');
+  backdrop.id = 'reportModal';
+  backdrop.style.cssText = 'position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;padding:18px';
+  backdrop.innerHTML = `<form id="reportForm" data-type="${esc(type)}" data-id="${Number(id) || 0}"
+      style="width:min(420px,100%);background:#181820;border:1px solid #2e2e3a;border-radius:14px;padding:18px;color:#eee">
+    <h2 style="margin:0 0 6px;font-size:17px">举报${type === 'comment' ? '评论' : '视频'}</h2>
+    <p class="hint" style="margin:0 0 12px">目标 #${Number(id) || 0}${label ? ' · ' + esc(label) : ''} · 24 小时内处理</p>
+    ${reasons.map(([value, text]) => `<label style="display:flex;gap:8px;align-items:center;margin:8px 0">
+      <input type="radio" name="reason" value="${value}" ${value === 'spam' ? 'checked' : ''}> ${text}</label>`).join('')}
+    <label style="display:block;margin:10px 0 4px">补充说明（≤200 字）</label>
+    <textarea id="reportDetail" rows="3" maxlength="200"
+      style="width:100%;box-sizing:border-box;background:#101018;color:#eee;border:1px solid #333;border-radius:8px;padding:8px"></textarea>
+    <div style="display:flex;gap:8px;margin-top:14px">
+      <button class="primary-btn" type="submit">提交举报</button>
+      <button class="ghost-btn" type="button" data-action="report-cancel">取消</button>
+    </div></form>`;
+  document.body.appendChild(backdrop);
+  $('#reportForm').addEventListener('submit', submitReport);
+}
+
+async function submitReport(event) {
+  event.preventDefault();
+  const form = event.target;
+  const reason = form.querySelector('input[name="reason"]:checked')?.value || 'spam';
+  const detail = ($('#reportDetail')?.value || '').trim();
+  const type = form.dataset.type || 'video';
+  const id = Number(form.dataset.id) || 0;
+  try {
+    const data = await api('/api/reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_type: type, target_id: id, reason, detail }),
+    });
+    closeModal();
+    toast(`举报已受理，回执 ${data.receipt}（24 小时内处理）`, 'ok');
+  } catch (error) {
+    toast('举报失败：' + error.message, 'err');
+  }
+}
+
+async function toggleBlock(userId, blocked) {
+  if (!AUTH.token) {
+    toast('请先登录');
+    location.hash = '#/login';
+    return;
+  }
+  try {
+    await api(`/api/users/${userId}/block`, { method: blocked ? 'DELETE' : 'POST' });
+    state.blockedIds = (state.blockedIds || []).filter((id) => Number(id) !== Number(userId));
+    if (!blocked) state.blockedIds.push(Number(userId));
+    toast(blocked ? '已取消拉黑' : '已拉黑：互不可见 / 不可评论 / 不可私信', 'ok');
+    await render();
+  } catch (error) {
+    toast('操作失败：' + error.message, 'err');
+  }
+}
+
+async function deleteVideo(id) {
+  if (!window.confirm('确认删除？视频会进入回收站，7 天内可恢复。')) return;
+  try {
+    const data = await api(`/api/videos/${id}`, { method: 'DELETE' });
+    toast(`已删除（${data.recycle_days} 天内可恢复）`, 'ok');
+    location.hash = `#/profile/${meId()}`;
+  } catch (error) {
+    toast('删除失败：' + error.message, 'err');
+  }
+}
+
+async function restoreVideo(id) {
+  try {
+    await api(`/api/videos/${id}/restore`, { method: 'POST' });
+    toast('已从回收站恢复', 'ok');
+    await render();
+  } catch (error) {
+    toast('恢复失败：' + error.message, 'err');
+  }
+}
+
+async function saveVideoEdit(form) {
+  const id = Number(form.dataset.id) || 0;
+  const title = ($('#editVideoTitle')?.value || '').trim();
+  const tags = ($('#editVideoTags')?.value || '')
+    .split(',').map((tag) => tag.trim().replace(/^#+/, '')).filter(Boolean).slice(0, 5);
+  try {
+    await api(`/api/videos/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, tags }),
+    });
+    state.editVideoId = 0;
+    toast('已保存', 'ok');
+    await render();
+  } catch (error) {
+    toast('保存失败：' + error.message, 'err');
+  }
+}
+
+async function recyclePage() {
+  if (!AUTH.token) return loginPrompt('登录后查看回收站');
+  const data = await api('/api/users/me/recycle-bin?limit=50');
+  const items = data.items || [];
+  return `<div class="page-head"><div><h1>回收站</h1><p>软删视频保留 7 天</p></div>
+      <span class="count">${items.length}</span></div>
+    ${items.length ? `<div class="works-grid">${items.map((video) => `<div class="work">
+      <img src="${esc(asset(video.cover))}" alt="${esc(video.title)}" loading="lazy" onerror="this.style.opacity=0">
+      <span class="work-like">${esc(video.title)}</span>
+      <button class="ghost-btn" type="button" data-action="restore-video" data-id="${video.id}">恢复</button>
+    </div>`).join('')}</div>`
+    : emptyView('回', '回收站为空', '删除的作品会在这里保留 7 天。', '')}`;
+}
+
+async function notifySettingsPage() {
+  if (!AUTH.token) return loginPrompt('登录后查看设置');
+  const [notif, teen, blocks] = await Promise.all([
+    api('/api/users/me/notifications'),
+    api('/api/users/me/teen-mode'),
+    api('/api/users/me/blocks'),
+  ]);
+  const blockItems = blocks.items || [];
+  return `<div class="page-head"><div><h1>设置</h1><p>免打扰 / 青少年模式 / 黑名单</p></div></div>
+    <form class="edit-form" id="dndForm">
+      <h2 style="font-size:16px">免打扰</h2>
+      <label><input type="checkbox" id="dndEnabled" ${notif.dnd_enabled ? 'checked' : ''}> 开启免打扰</label>
+      <label>开始 <input type="time" id="dndStart" value="${esc(notif.dnd_start || '22:00')}"></label>
+      <label>结束 <input type="time" id="dndEnd" value="${esc(notif.dnd_end || '08:00')}"></label>
+      <p class="hint">当前无推送通道：设置只存储 + 提供查询接口，接入推送后按此抑制夜间推送。</p>
+      <div class="form-actions"><button class="primary-btn" type="submit">保存免打扰</button></div>
+    </form>
+    <form class="edit-form" id="teenForm">
+      <h2 style="font-size:16px">青少年模式</h2>
+      <label><input type="checkbox" id="teenEnabled" ${teen.enabled ? 'checked' : ''}> 开启青少年模式</label>
+      <label>每日时长限制（分钟）<input type="number" id="teenLimit" min="0" max="180" value="${Number(teen.daily_limit_minutes) || 40}"></label>
+      <p class="hint">简单版：只存储 + 内容过滤占位（开启后评论列表过滤敏感词）。</p>
+      <div class="form-actions"><button class="primary-btn" type="submit">保存青少年模式</button></div>
+    </form>
+    <section class="edit-form">
+      <h2 style="font-size:16px">黑名单（${blockItems.length}）</h2>
+      ${blockItems.length ? blockItems.map((user) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0">
+        <span>${esc(user.nickname)}</span>
+        <button class="ghost-btn" type="button" data-action="block" data-id="${user.id}" data-blocked="true">取消拉黑</button>
+      </div>`).join('') : '<p class="hint">还没有拉黑任何人。</p>'}
+    </section>`;
+}
+
+async function saveNotificationSettings() {
+  const enabled = Boolean($('#dndEnabled')?.checked);
+  const start = $('#dndStart')?.value || '22:00';
+  const end = $('#dndEnd')?.value || '08:00';
+  try {
+    await api('/api/users/me/notifications', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dnd_enabled: enabled, dnd_start: start, dnd_end: end }),
+    });
+    toast('免打扰设置已保存', 'ok');
+  } catch (error) {
+    toast('保存失败：' + error.message, 'err');
+  }
+}
+
+async function saveTeenMode() {
+  const enabled = Boolean($('#teenEnabled')?.checked);
+  const minutes = Number($('#teenLimit')?.value || 40);
+  try {
+    await api('/api/users/me/teen-mode', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled, daily_limit_minutes: minutes }),
+    });
+    toast('青少年模式已保存', 'ok');
+  } catch (error) {
+    toast('保存失败：' + error.message, 'err');
+  }
+}
+
+function adminQueueHtml() {
+  const items = state.adminQueue || [];
+  if (!items.length) {
+    return emptyView('审', '队列为空', '发布待审 / 被举报的内容会进入这里。', '');
+  }
+  return items.map((item) => `<article class="notif" data-review-id="${item.id}">
+    <div class="notif-body">
+      <p><b>${item.target_type === 'video' ? '视频' : '评论'} #${item.target_id}</b>
+        · ${esc(item.author || '未知作者')} · ${esc(item.reason || '待审')}</p>
+      <p>${esc(item.title || item.content || '（内容已删除）')}</p>
+      <time>${timeAgo(item.created_at)}</time>
+      <div class="form-actions">
+        <button class="primary-btn" type="button" data-action="review-approve" data-id="${item.id}">通过</button>
+        <button class="ghost-btn" type="button" data-action="review-reject" data-id="${item.id}">驳回</button>
+      </div>
+    </div></article>`).join('');
+}
+
+function adminReportsHtml() {
+  const items = state.adminReports || [];
+  if (!items.length) {
+    return emptyView('报', '暂无待处理举报', '用户举报会实时出现在这里。', '');
+  }
+  return items.map((report) => `<article class="notif" data-report-id="${report.id}">
+    <div class="notif-body">
+      <p><b>${esc(report.receipt || 'R-' + report.id)}</b> · ${esc(report.reason_label || report.reason)}
+        · ${esc(report.target_type)} #${report.target_id} · 举报人 ${esc(report.reporter)}</p>
+      <p>${esc(report.detail || '（无补充说明）')}</p>
+      <time>24h 时限：${new Date(Number(report.due_at) * 1000).toLocaleString('zh-CN')}</time>
+      <div class="form-actions">
+        <button class="primary-btn" type="button" data-action="handle-report" data-id="${report.id}" data-handle="remove">下架内容</button>
+        <button class="ghost-btn" type="button" data-action="handle-report" data-id="${report.id}" data-handle="warn">警告</button>
+        <button class="ghost-btn" type="button" data-action="handle-report" data-id="${report.id}" data-handle="dismiss">驳回举报</button>
+      </div>
+    </div></article>`).join('');
+}
+
+async function adminReviewPage() {
+  if (!AUTH.token) return loginPrompt('登录后访问审核后台');
+  const who = await api('/api/admin/whoami');
+  state.isAdmin = Boolean(who.is_admin);
+  if (!state.isAdmin) {
+    return emptyView('审', '无权限', '当前账号不是管理员（默认管理员为 user01）。', '');
+  }
+  const [queue, reports, reasons] = await Promise.all([
+    api('/api/admin/review/queue?status=pending&limit=50'),
+    api('/api/admin/reports?status=pending&limit=50'),
+    api('/api/admin/review/reasons'),
+  ]);
+  state.adminQueue = queue.items || [];
+  state.adminReports = reports.items || [];
+  state.reviewReasons = reasons.reasons || [];
+  const queueCount = state.adminQueue.length;
+  const reportCount = state.adminReports.length;
+  return `<div class="page-head"><div><h1>审核后台</h1><p>人审队列 + 举报处理（仅管理员）</p></div>
+      <span class="count">待审 ${queueCount} · 举报 ${reportCount}</span></div>
+    <div class="seg">
+      <button class="${state.adminTab === 'queue' ? 'active' : ''}" type="button" data-action="admin-tab" data-tab="queue">人审队列 ${queueCount}</button>
+      <button class="${state.adminTab === 'reports' ? 'active' : ''}" type="button" data-action="admin-tab" data-tab="reports">举报处理 ${reportCount}</button>
+    </div>
+    <div id="adminBody">${state.adminTab === 'reports' ? adminReportsHtml() : adminQueueHtml()}</div>`;
+}
+
+function openReviewReject(id) {
+  closeModal();
+  const reasons = state.reviewReasons && state.reviewReasons.length
+    ? state.reviewReasons
+    : ['色情低俗', '暴力血腥', '侵权抄袭', '垃圾广告', '违法违规', '其他'];
+  const backdrop = document.createElement('div');
+  backdrop.id = 'reviewRejectModal';
+  backdrop.style.cssText = 'position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;padding:18px';
+  backdrop.innerHTML = `<div style="width:min(420px,100%);background:#181820;border:1px solid #2e2e3a;border-radius:14px;padding:18px;color:#eee">
+    <h2 style="margin:0 0 6px;font-size:17px">驳回审核（原因模板）</h2>
+    <p class="hint" style="margin:0 0 12px">审核项 #${Number(id) || 0}</p>
+    ${reasons.map((text, index) => `<label style="display:flex;gap:8px;align-items:center;margin:8px 0">
+      <input type="radio" name="reviewReason" value="${esc(text)}" ${index === 0 ? 'checked' : ''}> ${esc(text)}</label>`).join('')}
+    <label style="display:block;margin:10px 0 4px">补充说明（≤100 字）</label>
+    <input id="reviewRejectNote" maxlength="100"
+      style="width:100%;box-sizing:border-box;background:#101018;color:#eee;border:1px solid #333;border-radius:8px;padding:8px">
+    <div style="display:flex;gap:8px;margin-top:14px">
+      <button class="primary-btn" type="button" data-action="review-reject-submit" data-id="${Number(id) || 0}">确认驳回</button>
+      <button class="ghost-btn" type="button" data-action="report-cancel">取消</button>
+    </div></div>`;
+  document.body.appendChild(backdrop);
+}
+
+async function submitReviewReject(id) {
+  const selected = document.querySelector('#reviewRejectModal input[name="reviewReason"]:checked');
+  const note = ($('#reviewRejectNote')?.value || '').trim();
+  const reason = [selected ? selected.value : '其他', note].filter(Boolean).join('：');
+  try {
+    await api(`/api/admin/review/${id}/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    });
+    state.adminQueue = (state.adminQueue || []).filter((item) => Number(item.id) !== Number(id));
+    closeModal();
+    toast('已驳回并通知作者', 'ok');
+    const body = $('#adminBody');
+    if (body) body.innerHTML = adminQueueHtml();
+  } catch (error) {
+    toast('驳回失败：' + error.message, 'err');
+  }
+}
+
+async function reviewApprove(id) {
+  try {
+    await api(`/api/admin/review/${id}/approve`, { method: 'POST' });
+    state.adminQueue = (state.adminQueue || []).filter((item) => Number(item.id) !== Number(id));
+    toast('已通过', 'ok');
+    const body = $('#adminBody');
+    if (body) body.innerHTML = adminQueueHtml();
+  } catch (error) {
+    toast('操作失败：' + error.message, 'err');
+  }
+}
+
+async function handleReport(id, action) {
+  if (action === 'remove' && !window.confirm('确认下架该内容？')) return;
+  try {
+    await api(`/api/admin/reports/${id}/handle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    });
+    state.adminReports = (state.adminReports || []).filter((item) => Number(item.id) !== Number(id));
+    toast('举报已处理，已给举报人发回执', 'ok');
+    const body = $('#adminBody');
+    if (body) body.innerHTML = adminReportsHtml();
+  } catch (error) {
+    toast('处理失败：' + error.message, 'err');
   }
 }
 
@@ -1189,12 +2223,18 @@ function parseRoute() {
   const name = segments[0] || 'feed';
   if (name === 'video' && segments[1]) return { name: 'video', id: Number(segments[1]), query };
   if (name === 'profile') return { name: 'profile', id: Number(segments[1] || meId()), query };
+  if (name === 'settings') return { name: 'settings', query };
+  if (name === 'admin' && segments[1] === 'review') return { name: 'admin-review', query };
+  if (name === 'admin') return { name: 'admin', query };
+  if (name === 'relations' && segments[1]) return { name: 'relations', id: Number(segments[1]), query };
+  if (name === 'recycle') return { name: 'recycle', query };
+  if (name === 'notify-settings') return { name: 'notify-settings', query };
   if (['feed', 'search', 'publish', 'messages', 'login'].includes(name)) return { name, query };
   return { name: 'feed', query };
 }
 
 function setActiveTab(name) {
-  const map = { feed: 'feed', video: 'feed', search: 'search', publish: 'publish', messages: 'messages', profile: 'profile' };
+  const map = { feed: 'feed', video: 'feed', search: 'search', publish: 'publish', messages: 'messages', profile: 'profile', recycle: 'profile', settings: 'profile', 'notify-settings': 'profile', 'admin-review': 'profile' };
   document.querySelectorAll('.tab').forEach((tab) => {
     tab.classList.toggle('active', tab.dataset.tab === map[name]);
   });
@@ -1210,6 +2250,8 @@ async function render() {
   state.replyVideoId = route.name === 'video' ? Number(route.id) : 0;
   setActiveTab(route.name);
   state.feedObserver?.disconnect();
+  stopDmPolling();
+  closeModal();
   const token = ++state.renderToken;
   const view = $('#view');
   view.innerHTML = loadingView(route);
@@ -1221,6 +2263,12 @@ async function render() {
     else if (route.name === 'search') html = await searchPage(route);
     else if (route.name === 'messages') html = await messagesPage();
     else if (route.name === 'publish') html = await publishPage();
+    else if (route.name === 'settings') html = await settingsPage();
+    else if (route.name === 'notify-settings') html = await notifySettingsPage();
+    else if (route.name === 'recycle') html = await recyclePage();
+    else if (route.name === 'admin-review') html = await adminReviewPage();
+    else if (route.name === 'admin') html = await adminPage(route);
+    else if (route.name === 'relations') html = await relationsPage(route);
     else if (route.name === 'login') html = authPage();
     else html = await feedPage();
     if (token !== state.renderToken) return;
@@ -1246,6 +2294,33 @@ function afterRender(route) {
       event.preventDefault();
       submitComment(event.target);
     });
+    $('#editVideoForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      saveVideoEdit(event.target);
+    });
+  }
+  if (route.name === 'messages') {
+    $('#dmForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      sendDm(event.target);
+    });
+    startDmPolling();
+  }
+  if (route.name === 'notify-settings') {
+    $('#dndForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      saveNotificationSettings();
+    });
+    $('#teenForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      saveTeenMode();
+    });
+  }
+  if (route.name === 'settings') {
+    $('#passwordForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      changePassword();
+    });
   }
   if (route.name === 'login') {
     $('#authForm')?.addEventListener('submit', (event) => {
@@ -1265,11 +2340,21 @@ function afterRender(route) {
     let timer = 0;
     input.addEventListener('input', () => {
       clearTimeout(timer);
-      timer = window.setTimeout(() => runSearch(input.value, false), 160);
+      const value = input.value.trim();
+      if (!value) {
+        const box = $('#searchSuggest');
+        if (box) box.innerHTML = '';
+        return;
+      }
+      timer = window.setTimeout(() => {
+        loadSuggestions(value);
+        runSearch(value, false);
+      }, 240);
     });
     input.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') {
         event.preventDefault();
+        clearTimeout(timer);
         runSearch(input.value, true);
       }
     });
@@ -1335,6 +2420,30 @@ document.addEventListener('click', (event) => {
     case 'more-feed':
       loadMoreFeed().then(() => setupFeedObserver());
       break;
+    case 'feed-tab':
+      state.feed.tab = trigger.dataset.tab === 'following' ? 'following' : 'recommend';
+      render();
+      break;
+    case 'reset-seen':
+      clearSeen();
+      state.feed.tab = 'recommend';
+      render();
+      break;
+    case 'search-type':
+      state.searchType = trigger.dataset.type || 'video';
+      render();
+      break;
+    case 'search-sort':
+      state.searchSort = trigger.dataset.sort || 'hot';
+      render();
+      break;
+    case 'search-suggest': {
+      const text = trigger.dataset.q || '';
+      const input = $('#searchInput');
+      if (input) input.value = text;
+      runSearch(text, true);
+      break;
+    }
     case 'search-submit': {
       const input = $('#searchInput');
       if (input) runSearch(input.value, true);
@@ -1366,6 +2475,36 @@ document.addEventListener('click', (event) => {
       break;
     case 'mark-read':
       markAllRead();
+      break;
+    case 'save-privacy':
+      savePrivacy();
+      break;
+    case 'logout-all':
+      logoutAll();
+      break;
+    case 'delete-account':
+      deleteAccount();
+      break;
+    case 'pin-video':
+      setVideoPin(Number(trigger.dataset.id), true);
+      break;
+    case 'unpin-video':
+      setVideoPin(Number(trigger.dataset.id), false);
+      break;
+    case 'remove-follower':
+      removeFollower(Number(trigger.dataset.id));
+      break;
+    case 'admin-ban':
+      adminSetBan(Number(trigger.dataset.id), true);
+      break;
+    case 'admin-unban':
+      adminSetBan(Number(trigger.dataset.id), false);
+      break;
+    case 'admin-takedown':
+      adminSetTakenDown(Number(trigger.dataset.id), true);
+      break;
+    case 'admin-restore':
+      adminSetTakenDown(Number(trigger.dataset.id), false);
       break;
     case 'edit-profile':
       state.editingProfile = true;
@@ -1406,6 +2545,67 @@ document.addEventListener('click', (event) => {
       }
       break;
     }
+    case 'msg-tab': {
+      state.msgTab = trigger.dataset.tab === 'dm' ? 'dm' : 'notif';
+      state.dmPeer = 0;
+      state.dmPeerUser = null;
+      state.conversations = null;
+      render();
+      break;
+    }
+    case 'open-dm':
+      state.msgTab = 'dm';
+      state.dmPeer = Number(trigger.dataset.id) || 0;
+      state.dmPeerUser = null;
+      state.conversations = null;
+      render();
+      break;
+    case 'dm-back':
+      state.dmPeer = 0;
+      state.dmPeerUser = null;
+      state.dmMessages = [];
+      render();
+      break;
+    case 'report':
+      openReportDialog(trigger.dataset.type || 'video', Number(trigger.dataset.id) || 0,
+        trigger.dataset.label || '');
+      break;
+    case 'report-cancel':
+      closeModal();
+      break;
+    case 'block':
+      toggleBlock(Number(trigger.dataset.id) || 0, trigger.dataset.blocked === 'true');
+      break;
+    case 'edit-video':
+      state.editVideoId = Number(trigger.dataset.id) || 0;
+      render();
+      break;
+    case 'cancel-edit-video':
+      state.editVideoId = 0;
+      render();
+      break;
+    case 'delete-video':
+      deleteVideo(Number(trigger.dataset.id) || 0);
+      break;
+    case 'restore-video':
+      restoreVideo(Number(trigger.dataset.id) || 0);
+      break;
+    case 'admin-tab':
+      state.adminTab = trigger.dataset.tab === 'reports' ? 'reports' : 'queue';
+      render();
+      break;
+    case 'review-approve':
+      reviewApprove(Number(trigger.dataset.id) || 0);
+      break;
+    case 'review-reject':
+      openReviewReject(Number(trigger.dataset.id) || 0);
+      break;
+    case 'review-reject-submit':
+      submitReviewReject(Number(trigger.dataset.id) || 0);
+      break;
+    case 'handle-report':
+      handleReport(Number(trigger.dataset.id) || 0, trigger.dataset.handle || 'dismiss');
+      break;
     default:
       break;
   }
@@ -1420,6 +2620,8 @@ async function bootstrap() {
   await render();
   refreshHealth();
   refreshUnread();
+  /* 6.5 推送降级：无 WS 推送通道时每 30 秒轮询未读数（私信页另有 30 s 轮询）。 */
+  window.setInterval(refreshUnread, 30000);
 }
 
 bootstrap();

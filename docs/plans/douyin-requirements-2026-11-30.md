@@ -352,3 +352,21 @@
   （`account_locked`）；第 6 次登录 429 `rate_limited`；上传 201 + 重试 200
   `idempotent:true`；评论重复 200 `deduplicated:true`；敏感词 422；收藏重复
   `created:false`；通知单条/全部已读后 `unread=0`；昵称重名 409；登出后旧 token 401。
+
+
+---
+
+## 本轮实现状态（B agent，2026-11-30，HEAD `e91000d`）
+
+| 需求 | 状态 | 实现 / 验收 |
+|---|---|---|
+| 2.6 编辑/删除 | ✅ **本轮实现** | `PATCH /api/videos/:id`（仅作者，标题/标签）+ `DELETE /api/videos/:id`（软删 `status='deleted'`，7 天回收站）+ `POST /api/videos/:id/restore` + `GET /api/users/me/recycle-bin`；curl 51/51 |
+| 6.3 私信 | ✅ **本轮实现** | `POST /api/messages`、`GET /api/messages/conversations`（最后一条 + 未读）、`GET /api/messages/:user_id`（分页 + 已读） |
+| 6.4 免打扰 | ✅ **本轮实现（仅存储 + 查询）** | `GET/PUT /api/users/me/notifications`；`push_channel=none`，推送接入后按设置抑制 |
+| 6.5 推送降级 | ✅ **本轮实现（轮询）** | 前端 30 s 轮询（全局未读 + 私信页）；WS 通道未接入 |
+| 9.2 人审 | ✅ **本轮实现** | `GET /api/admin/review/queue`（待审视频/评论）、`POST /api/admin/review/:id/approve\|reject`（仅管理员，驳回带原因模板，支持复审查询） |
+| 9.3 举报 | ✅ **本轮实现** | `POST /api/reports`（色情/暴力/侵权/垃圾 + 目标 id）、`GET /api/admin/reports`、`POST /api/admin/reports/:id/handle`；回执 `R-<id>` + 24h SLA |
+| 9.4 拉黑 | ✅ **本轮实现（部分范围）** | `POST/DELETE /api/users/:id/block`；拉黑后不可评论/私信、详情与评论互不可见；feed/search 过滤待 3.x/5.x 接入 |
+| 9.5 青少年 | ✅ **本轮实现（简单版）** | `GET/PUT /api/users/me/teen-mode`（开关 + 0–180 分钟）；存储 + 评论敏感词过滤占位 |
+
+验证：集成测试 `passed=51 failed=0`；Playwright headless 截图 `16-messages.png` / `17-report.png` / `18-admin-review.png`，0 console/page/5xx 错误。

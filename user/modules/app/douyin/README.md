@@ -75,7 +75,7 @@ cd /UserData/CodexWorkSpace/Go2cpp
 - 静态目录、数据目录均相对 `config.ini` 所在目录解析，可从仓库根启动；
 - `data/media/` 通过 `/media/**` 挂出，`http::StaticFiles` 支持 Range（视频拖动）。
 
-## HTTP 路由（35 条）
+## HTTP 路由（35 条，v3 新增 26 条见文末）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -106,7 +106,7 @@ cd /UserData/CodexWorkSpace/Go2cpp
 `GET /api/routes` 可直接核对 15 条路由；未命中 API 且不是静态文件时返回
 `404 {"error":"not_found"}`。
 
-## Web UI（6 个页面）
+## Web UI（6 个页面，v3 新增 6 个见文末）
 
 hash 路由，无需构建步骤；底部导航：首页 / 搜索 / 发布 / 消息 / 我。
 
@@ -422,3 +422,77 @@ cmake --build .build-douyin-asan --target douyin -j 12
 
 每个片段对应的源 id、起止时间、裁剪缩放与许可见
 `data/media/REAL-SOURCES.json`（Pexels License：免费商用、无需署名、可修改）。
+
+
+## v3 补全（B 轮）：消息 / 内容安全 / 编辑删除（2026-11-30）
+
+> 本节接口均已用 curl 集成测试 + Playwright headless 验证（证据见本节末尾）。
+
+### 编辑 / 删除 / 回收站（2.6）
+
+| 方法 | 路径 | 说明 | 约束 |
+|---|---|---|---|
+| PATCH | `/api/videos/:id` | 改标题 / 标签（`{title?, tags?: string[]}`） | 仅作者；标题 2–100；标签 1–5 |
+| DELETE | `/api/videos/:id` | 软删 → `status='deleted'`，写 `video_deletions` | 仅作者；7 天回收站（`purge_at=+604800`） |
+| POST | `/api/videos/:id/restore` | 回收站恢复（恢复删除前状态） | 仅作者；过期 409 |
+| GET | `/api/users/me/recycle-bin` | 回收站列表 | 登录 |
+
+### 私信 / 免打扰 / 降级（6.3–6.5）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/messages` | `{to_user_id, content}`；1–500 字；拉黑关系 403 |
+| GET | `/api/messages/conversations` | 会话列表（最后一条 + 未读） |
+| GET | `/api/messages/:user_id` | 对话分页（`limit`/`before_id`，默认标记已读；`mark_read=0` 关闭） |
+| POST | `/api/messages/:user_id/read` | 标记与某人的私信已读 |
+| GET/PUT | `/api/users/me/notifications` | 免打扰设置（`dnd_enabled`/`dnd_start`/`dnd_end`，HH:MM，支持跨夜） |
+
+- **6.5 降级**：当前**无 WS 推送通道**；前端已实现 **30 s 轮询**（`refreshUnread` 全局 30 s + 私信页 `startDmPolling` 30 s），WS 接入后可直接替换。结论：轮询降级已实现，WS 未接入。
+- **6.4 推送**：只有存储 + 查询（`push_channel: "none"`）；夜间抑制逻辑等推送通道接入后生效。
+
+### 内容安全（9.2–9.5）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/admin/whoami` | 管理员身份探测 |
+| GET | `/api/admin/review/queue?status=pending\|approved\|rejected\|all` | 人审队列（视频/评论统一 `review_items`） |
+| GET | `/api/admin/review/reasons` | 驳回原因模板 |
+| POST | `/api/admin/review/:id/approve` | 通过（视频→published；评论解除隐藏） |
+| POST | `/api/admin/review/:id/reject` | 驳回（`{reason}`；视频→rejected；评论→隐藏） |
+| POST | `/api/reports` | 举报（`target_type=video\|comment\|user`；`reason=porn\|violence\|infringement\|spam`），返回回执 `R-<id>` + 24h SLA |
+| GET | `/api/reports/:id` | 回执查询（举报人/管理员） |
+| GET | `/api/admin/reports?status=pending\|handled\|dismissed\|all` | 举报列表（管理员） |
+| POST | `/api/admin/reports/:id/handle` | 处理（`action=remove\|warn\|dismiss`，`note`），通知举报人 |
+| POST/DELETE | `/api/users/:id/block` | 拉黑/取消（幂等） |
+| GET | `/api/users/me/blocks` | 黑名单列表 |
+| GET/PUT | `/api/users/me/teen-mode` | 青少年模式（`enabled` + `daily_limit_minutes` 0–180） |
+
+- **9.4 拉黑生效范围**：视频详情、评论列表、发评论、私信（双向 `IsBlocked`）。**feed/search 列表过滤未接入**（3.x/5.x 由并行 agent 负责，本 agent 未改该段；接入点：`ListFeed` 用 `user_blocks` 过滤作者）。
+- **9.5 青少年模式**：只存储 + 内容过滤占位（开启后评论列表过滤敏感词评论）；未做真实时长计时/内容分级。
+- **9.2 管理员**：环境变量 `DOUYIN_ADMIN_USERS`（逗号分隔），默认 `user01`；非管理员 403。
+- **9.3 举报**：同一举报人对同一目标仅保留一条 pending（重复举报返回已有回执）；24h 由 `due_at` 记录，未做后台超时告警。
+
+### 前端（新增 6 个路由）
+
+| 路由 | 页面 | 能力 |
+|---|---|---|
+| `#/messages` | 消息 | 「通知 / 私信」双 Tab；会话列表（最后一条 + 未读）；对话页（30 s 轮询 + 发送） |
+| `#/video/:id` | 详情 | 作者操作条（编辑标题/标签、删除、恢复）；视频「举报」；评论行「举报」 |
+| `#/profile/:id` | 主页 | 「拉黑 / 取消拉黑」；自己：回收站、通知设置、审核后台入口 |
+| `#/recycle` | 回收站 | 软删视频 7 天内恢复 |
+| `#/notify-settings` | 通知设置 | 免打扰（开关 + 时间）、青少年模式（开关 + 时长）、黑名单 |
+| `#/admin/review` | 审核后台 | 人审队列（通过 / 驳回 + 原因模板）、举报处理（下架 / 警告 / 驳回）；非管理员显示无权限 |
+
+### 验证证据（2026-11-30，HEAD `e91000d` + 工作区）
+
+- 集成测试：`python3 .dsh_tmp/test_social.py` → **passed=51 failed=0**（私信 / 举报回执 / 拉黑双向 / 审核通过驳回 / 编辑删除恢复 / 免打扰 / 青少年 / 越权 403）。
+- Playwright headless：`static/screenshots/16-messages.png`、`17-report.png`、`18-admin-review.png`；**CONSOLE_ERRORS 0 / PAGE_ERRORS 0 / HTTP_5XX 0**。
+
+### 本轮未实现（如实标注）
+
+1. feed/search 的拉黑过滤（归 3.x/5.x；已提供 `Dao::IsBlocked` 接入点）。
+2. WS 推送通道（6.5 只用 30 s 轮询降级）。
+3. 免打扰的实际推送抑制（无推送通道，仅存储 + 查询）。
+4. 青少年模式的真实时长限制 / 内容分级（占位）。
+5. 管理员操作审计日志（10.5 归其他 agent；本轮审核/举报处理未写 `audit_logs`）。
+6. 举报下架的视频作者可从回收站恢复（未区分「管理员下架」与「作者删除」）。

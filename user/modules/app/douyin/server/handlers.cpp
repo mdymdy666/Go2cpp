@@ -2,10 +2,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -343,6 +348,304 @@ std::string VideoListJson(const std::vector<Video>& items) {
     return body;
 }
 
+/* ---------------- Feed / 搜索（需求 3.x / 5.x） ---------------- */
+
+/// @brief ASCII 大小写无关子串匹配；UTF-8 中文按字节原样比较。
+bool ContainsFold(std::string_view haystack, std::string_view needle) {
+    if (needle.empty()) {
+        return true;
+    }
+    if (needle.size() > haystack.size()) {
+        return false;
+    }
+    return LowerAscii(haystack).find(LowerAscii(needle)) != std::string::npos;
+}
+
+/// @brief 去掉开头的 # 与空白，兼容 `#旅行` 形式的标签搜索。
+std::string StripHash(std::string_view text) {
+    std::size_t begin = 0;
+    while (begin < text.size() &&
+           (text[begin] == '#' || text[begin] == ' ' || text[begin] == '\t')) {
+        ++begin;
+    }
+    return std::string(text.substr(begin));
+}
+
+/// @brief 解析逗号分隔 id（exclude=1,2,3）；非法项与超量项忽略。
+std::set<std::int64_t> ParseIdSet(std::string_view text) {
+    std::set<std::int64_t> ids;
+    std::size_t begin = 0;
+    while (begin < text.size() && ids.size() < 500) {
+        std::size_t end = text.find(',', begin);
+        if (end == std::string_view::npos) {
+            end = text.size();
+        }
+        const std::string token(text.substr(begin, end - begin));
+        char* stop = nullptr;
+        const long long value = std::strtoll(token.c_str(), &stop, 10);
+        if (stop != token.c_str() && *stop == '\0' && value > 0) {
+            ids.insert(static_cast<std::int64_t>(value));
+        }
+        begin = end + 1;
+    }
+    return ids;
+}
+
+/// @brief 热度 = 点赞*2 + 评论*3 + 播放/100（需求 3.2 公式）。
+double VideoHeat(const Video& video) {
+    return static_cast<double>(video.like_count) * 2.0 +
+           static_cast<double>(video.comment_count) * 3.0 +
+           static_cast<double>(video.play_count) / 100.0;
+}
+
+/// @brief 推荐排序：热度 × exp(-小时/48) × 新作者 1.5；新作 30 分钟内保底曝光。
+std::vector<Video> RankRecommendVideos(const std::vector<Video>& videos,
+                                       std::int64_t now) {
+    std::map<std::int64_t, int> author_counts;
+    for (const Video& video : videos) {
+        ++author_counts[video.author_id];
+    }
+    struct Ranked {
+        Video video;
+        double score = 0.0;
+    };
+    std::vector<Ranked> ranked;
+    ranked.reserve(videos.size());
+    for (const Video& video : videos) {
+        const double age_seconds =
+            std::max<double>(0.0, static_cast<double>(now - video.created_at));
+        const double decay = std::exp(-(age_seconds / 3600.0) / 48.0);
+        const double boost = author_counts[video.author_id] < 3 ? 1.5 : 1.0;
+        double score = VideoHeat(video) * decay * boost;
+        // 冷启动（3.4）：刚发布的作品给 30 分钟保底曝光，避免 0 热度被永久淹没。
+        if (age_seconds <= 1800.0) {
+            score = std::max(score, 5000.0 * decay);
+        }
+        ranked.push_back(Ranked{video, score});
+    }
+    std::stable_sort(ranked.begin(), ranked.end(),
+                     [](const Ranked& left, const Ranked& right) {
+                         if (left.score != right.score) {
+                             return left.score > right.score;
+                         }
+                         if (left.video.created_at != right.video.created_at) {
+                             return left.video.created_at > right.video.created_at;
+                         }
+                         return left.video.id > right.video.id;
+                     });
+    std::vector<Video> ordered;
+    ordered.reserve(ranked.size());
+    for (Ranked& item : ranked) {
+        ordered.push_back(std::move(item.video));
+    }
+    return ordered;
+}
+
+/// @brief 视频数组 JSON（不含外层 count/items，供 Feed/搜索复用）。
+std::string VideoItemsJson(const std::vector<Video>& items) {
+    std::string body = "[";
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (i != 0) {
+            body += ',';
+        }
+        body += VideoJson(items[i], false);
+    }
+    body += "]";
+    return body;
+}
+
+/// @brief Feed 分页 JSON：cursor 为候选列表绝对下标，exclude 命中的 id 跳过。
+std::string FeedPageJson(const std::vector<Video>& ordered, int limit,
+                         std::int64_t cursor, const std::set<std::int64_t>& exclude,
+                         std::string_view tab, bool degraded) {
+    std::size_t pos = cursor > 0 ? static_cast<std::size_t>(cursor) : 0;
+    if (pos > ordered.size()) {
+        pos = ordered.size();
+    }
+    std::size_t total = 0;
+    for (const Video& video : ordered) {
+        if (exclude.find(video.id) == exclude.end()) {
+            ++total;
+        }
+    }
+    std::vector<Video> page;
+    while (pos < ordered.size() && page.size() < static_cast<std::size_t>(limit)) {
+        const Video& video = ordered[pos];
+        ++pos;
+        if (exclude.find(video.id) != exclude.end()) {
+            continue;
+        }
+        page.push_back(video);
+    }
+    return "{\"count\":" + std::to_string(page.size()) +
+           ",\"items\":" + VideoItemsJson(page) +
+           ",\"tab\":\"" + JsonEscape(std::string(tab)) + "\"" +
+           ",\"cursor\":" + std::to_string(cursor) +
+           ",\"next_cursor\":" + std::to_string(pos) +
+           ",\"has_more\":" + (pos < ordered.size() ? "true" : "false") +
+           ",\"total\":" + std::to_string(total) +
+           ",\"degraded\":" + (degraded ? "true" : "false") + "}";
+}
+
+/// @brief 推荐计算异常时的降级响应：时间序 + degraded=true（需求 3.5）。
+std::string FallbackFeedJson(const std::vector<Video>& items, std::string_view tab) {
+    return "{\"count\":" + std::to_string(items.size()) +
+           ",\"items\":" + VideoItemsJson(items) +
+           ",\"tab\":\"" + JsonEscape(std::string(tab)) + "\"" +
+           ",\"cursor\":0,\"next_cursor\":0,\"has_more\":false" +
+           ",\"total\":" + std::to_string(items.size()) +
+           ",\"degraded\":true}";
+}
+
+/// @brief 搜索联想项（5.3）：type=tag|user|video，text 给前端直接展示。
+struct SearchSuggestionItem {
+    std::string type;
+    std::string text;
+    std::int64_t id = 0;
+};
+
+/// @brief 标签聚合（5.2）：只统计 published 视频的播放量与视频数。
+struct TagAggregate {
+    std::int64_t id = 0;
+    std::string name;
+    std::int64_t videos = 0;
+    std::int64_t plays = 0;
+};
+
+std::vector<TagAggregate> AggregateTagStats(const std::vector<Video>& videos,
+                                            const std::vector<Tag>& tags) {
+    std::map<std::string, TagAggregate> by_name;
+    for (const Tag& tag : tags) {
+        TagAggregate agg;
+        agg.id = tag.id;
+        agg.name = tag.name;
+        by_name[tag.name] = agg;
+    }
+    for (const Video& video : videos) {
+        for (const std::string& name : video.tags) {
+            auto found = by_name.find(name);
+            if (found == by_name.end()) {
+                TagAggregate agg;
+                agg.name = name;
+                found = by_name.emplace(name, agg).first;
+            }
+            ++found->second.videos;
+            found->second.plays += video.play_count;
+        }
+    }
+    std::vector<TagAggregate> out;
+    for (auto& pair : by_name) {
+        if (pair.second.videos > 0) {
+            out.push_back(pair.second);
+        }
+    }
+    std::sort(out.begin(), out.end(),
+              [](const TagAggregate& left, const TagAggregate& right) {
+                  if (left.plays != right.plays) {
+                      return left.plays > right.plays;
+                  }
+                  if (left.videos != right.videos) {
+                      return left.videos > right.videos;
+                  }
+                  return left.name < right.name;
+              });
+    return out;
+}
+
+/// @brief 联想候选：标签/昵称包含匹配在前，标题前缀匹配在后，最多 limit 条。
+std::vector<SearchSuggestionItem> BuildSuggestions(
+    const std::vector<Video>& videos, const std::vector<User>& users,
+    const std::vector<Tag>& tags, std::string_view query, std::size_t limit) {
+    std::vector<SearchSuggestionItem> items;
+    std::set<std::string> seen;
+    for (const Tag& tag : tags) {
+        if (items.size() >= limit) {
+            return items;
+        }
+        if (!ContainsFold(tag.name, query)) {
+            continue;
+        }
+        if (!seen.insert("tag:" + tag.name).second) {
+            continue;
+        }
+        items.push_back(SearchSuggestionItem{"tag", tag.name, tag.id});
+    }
+    for (const User& user : users) {
+        if (items.size() >= limit) {
+            return items;
+        }
+        if (!ContainsFold(user.nickname, query) && !ContainsFold(user.username, query)) {
+            continue;
+        }
+        if (!seen.insert("user:" + user.nickname).second) {
+            continue;
+        }
+        items.push_back(SearchSuggestionItem{"user", user.nickname, user.id});
+    }
+    for (const Video& video : videos) {
+        if (items.size() >= limit) {
+            return items;
+        }
+        if (video.title.size() < query.size()) {
+            continue;
+        }
+        const std::string prefix = video.title.substr(0, query.size());
+        if (LowerAscii(prefix) != LowerAscii(query)) {
+            continue;
+        }
+        if (!seen.insert("video:" + video.title).second) {
+            continue;
+        }
+        items.push_back(SearchSuggestionItem{"video", video.title, video.id});
+    }
+    return items;
+}
+
+std::string SuggestionsJson(const std::vector<SearchSuggestionItem>& items) {
+    std::string body = "[";
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (i != 0) {
+            body += ',';
+        }
+        body += "{\"type\":\"" + JsonEscape(items[i].type) + "\",\"text\":\"" +
+                JsonEscape(items[i].text) + "\",\"id\":" +
+                std::to_string(items[i].id) + "}";
+    }
+    body += "]";
+    return body;
+}
+
+/// @brief 解析 YYYY-MM-DD 为当天 00:00 UTC 的 Unix 秒（热搜 ?date= 用）。
+bool ParseDateStart(std::string_view date, std::int64_t* start) {
+    if (date.size() != 10 || date[4] != '-' || date[7] != '-') {
+        return false;
+    }
+    for (std::size_t i = 0; i < date.size(); ++i) {
+        if (i == 4 || i == 7) {
+            continue;
+        }
+        if (date[i] < '0' || date[i] > '9') {
+            return false;
+        }
+    }
+    const int year = std::stoi(std::string(date.substr(0, 4)));
+    const int month = std::stoi(std::string(date.substr(5, 2)));
+    const int day = std::stoi(std::string(date.substr(8, 2)));
+    if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31) {
+        return false;
+    }
+    std::tm tm{};
+    tm.tm_year = year - 1900;
+    tm.tm_mon = month - 1;
+    tm.tm_mday = day;
+    const std::time_t value = timegm(&tm);
+    if (value == static_cast<std::time_t>(-1)) {
+        return false;
+    }
+    *start = static_cast<std::int64_t>(value);
+    return true;
+}
+
 template <typename T>
 std::string ListJson(const std::vector<T>& items) {
     std::string body =
@@ -383,9 +686,365 @@ std::string ClientKey(const http::Request& request) {
     return AuthService::ClientKey(Header(request, "x-forwarded-for"));
 }
 
+// ---------------- 社交扩展（2.6 / 6.x / 9.x）辅助 ----------------
+
+/// @brief 管理员账号白名单：环境变量 DOUYIN_ADMIN_USERS（逗号分隔），默认 user01。
+bool IsAdminAccount(std::string_view username) {
+    const char* raw = std::getenv("DOUYIN_ADMIN_USERS");
+    const std::string list = (raw != nullptr && *raw != '\0') ? raw : "user01";
+    std::size_t begin = 0;
+    while (begin <= list.size()) {
+        const auto comma = list.find(',', begin);
+        const auto stop = comma == std::string::npos ? list.size() : comma;
+        const std::string item = Trim(list.substr(begin, stop - begin));
+        if (!item.empty() && item == username) {
+            return true;
+        }
+        if (comma == std::string::npos) {
+            break;
+        }
+        begin = comma + 1;
+    }
+    return false;
+}
+
+/// @brief 当前用户是否管理员（查 users.username 后比对白名单）。
+bool IsAdmin(Dao& dao, std::int64_t user_id) {
+    const auto user = dao.GetUser(user_id);
+    return user && IsAdminAccount(user->username);
+}
+
+/// @brief 字符串数组提取（只支持字符串数组，如 ["a","b"]）。
+std::vector<std::string> JsonStringArray(std::string_view body, std::string_view key) {
+    std::vector<std::string> out;
+    const std::string needle = "\"" + std::string(key) + "\"";
+    auto pos = body.find(needle);
+    if (pos == std::string_view::npos) {
+        return out;
+    }
+    pos = body.find('[', pos + needle.size());
+    if (pos == std::string_view::npos) {
+        return out;
+    }
+    const auto end = body.find(']', pos);
+    if (end == std::string_view::npos) {
+        return out;
+    }
+    std::size_t index = pos + 1;
+    while (index < end) {
+        if (body[index] != '"') {
+            ++index;
+            continue;
+        }
+        std::string value;
+        ++index;
+        while (index < end && body[index] != '"') {
+            if (body[index] == '\\' && index + 1 < end) {
+                ++index;
+            }
+            value.push_back(body[index]);
+            ++index;
+        }
+        if (index < end) {
+            ++index;
+        }
+        value = Trim(value);
+        while (!value.empty() && value.front() == '#') {
+            value.erase(value.begin());
+        }
+        if (!value.empty()) {
+            out.push_back(value);
+        }
+        if (out.size() >= 10) {
+            break;
+        }
+    }
+    return out;
+}
+
+bool ValidClock(std::string_view text) {
+    if (text.size() != 5 || text[2] != ':') {
+        return false;
+    }
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (i == 2) {
+            continue;
+        }
+        if (!std::isdigit(static_cast<unsigned char>(text[i]))) {
+            return false;
+        }
+    }
+    const int hour = (text[0] - '0') * 10 + (text[1] - '0');
+    const int minute = (text[3] - '0') * 10 + (text[4] - '0');
+    return hour < 24 && minute < 60;
+}
+
+const char* kReviewReasonTemplates[] = {
+    "色情低俗", "暴力血腥", "侵权抄袭", "垃圾广告", "违法违规", "其他",
+};
+
+std::string ReportReasonLabel(std::string_view reason) {
+    if (reason == "porn") return "色情低俗";
+    if (reason == "violence") return "暴力血腥";
+    if (reason == "infringement") return "侵权抄袭";
+    if (reason == "spam") return "垃圾广告";
+    return std::string(reason);
+}
+
+std::string DirectMessageJson(const DirectMessage& message) {
+    return "{\"id\":" + std::to_string(message.id) +
+           ",\"from_user_id\":" + std::to_string(message.from_user_id) +
+           ",\"to_user_id\":" + std::to_string(message.to_user_id) +
+           ",\"from\":\"" + JsonEscape(message.from_nickname) +
+           "\",\"to\":\"" + JsonEscape(message.to_nickname) +
+           "\",\"content\":\"" + JsonEscape(message.content) +
+           "\",\"is_read\":" + (message.is_read ? "true" : "false") +
+           ",\"created_at\":" + std::to_string(message.created_at) + "}";
+}
+
+std::string ConversationJson(const Conversation& conversation) {
+    return "{\"user_id\":" + std::to_string(conversation.user_id) +
+           ",\"nickname\":\"" + JsonEscape(conversation.nickname) +
+           "\",\"avatar\":\"" + JsonEscape(conversation.avatar_path) +
+           "\",\"last_message\":\"" + JsonEscape(conversation.last_message) +
+           "\",\"last_at\":" + std::to_string(conversation.last_at) +
+           ",\"unread\":" + std::to_string(conversation.unread) + "}";
+}
+
+std::string ReviewItemJson(const ReviewItem& item) {
+    return "{\"id\":" + std::to_string(item.id) +
+           ",\"target_type\":\"" + JsonEscape(item.target_type) +
+           "\",\"target_id\":" + std::to_string(item.target_id) +
+           ",\"status\":\"" + JsonEscape(item.status) +
+           "\",\"reason\":\"" + JsonEscape(item.reason) +
+           "\",\"title\":\"" + JsonEscape(item.target_title) +
+           "\",\"content\":\"" + JsonEscape(item.target_content) +
+           "\",\"author_id\":" + std::to_string(item.author_id) +
+           ",\"author\":\"" + JsonEscape(item.author_nickname) +
+           "\",\"created_at\":" + std::to_string(item.created_at) +
+           ",\"reviewed_at\":" + std::to_string(item.reviewed_at) + "}";
+}
+
+std::string ReportJson(const Report& report) {
+    return "{\"id\":" + std::to_string(report.id) +
+           ",\"receipt\":\"R-" + std::to_string(report.id) +
+           "\",\"reporter_id\":" + std::to_string(report.reporter_id) +
+           ",\"reporter\":\"" + JsonEscape(report.reporter_nickname) +
+           "\",\"target_type\":\"" + JsonEscape(report.target_type) +
+           "\",\"target_id\":" + std::to_string(report.target_id) +
+           ",\"reason\":\"" + JsonEscape(report.reason) +
+           "\",\"reason_label\":\"" + JsonEscape(ReportReasonLabel(report.reason)) +
+           "\",\"detail\":\"" + JsonEscape(report.detail) +
+           "\",\"status\":\"" + JsonEscape(report.status) +
+           "\",\"handle_note\":\"" + JsonEscape(report.handle_note) +
+           "\",\"handled_by\":" + std::to_string(report.handled_by) +
+           ",\"created_at\":" + std::to_string(report.created_at) +
+           ",\"handled_at\":" + std::to_string(report.handled_at) +
+           ",\"due_at\":" + std::to_string(report.due_at) + "}";
+}
+
+std::string NotificationSettingsJson(const NotificationSettings& settings) {
+    return "{\"dnd_enabled\":" + std::string(settings.dnd_enabled ? "true" : "false") +
+           ",\"dnd_start\":\"" + JsonEscape(settings.dnd_start) +
+           "\",\"dnd_end\":\"" + JsonEscape(settings.dnd_end) +
+           "\",\"updated_at\":" + std::to_string(settings.updated_at) +
+           ",\"push_channel\":\"none\"}";
+}
+
+std::string TeenModeJson(const TeenModeSettings& settings) {
+    return "{\"enabled\":" + std::string(settings.enabled ? "true" : "false") +
+           ",\"daily_limit_minutes\":" +
+           std::to_string(settings.daily_limit_minutes) +
+           ",\"content_filter\":\"" +
+           (settings.enabled ? "enabled" : "disabled") +
+           "\",\"filter_mode\":\"placeholder\",\"updated_at\":" +
+           std::to_string(settings.updated_at) +
+           ",\"note\":\"内容过滤为占位实现（过滤敏感词评论）\"}";
+}
+
+// ---------------- 本轮（C）：账号安全 / 隐私 / 运营 辅助 ----------------
+
+/// @brief 取 JSON 布尔字段（true/false/1/0/带引号的值），缺省返回 fallback。
+/// @note 名字带 C 前缀：与并行 agent 在匿名命名空间的 JsonBool 区分，避免重定义。
+bool CJsonBool(std::string_view body, std::string_view key, bool fallback) {
+    const std::string needle = "\"" + std::string(key) + "\"";
+    std::size_t pos = body.find(needle);
+    if (pos == std::string_view::npos) {
+        return fallback;
+    }
+    pos += needle.size();
+    while (pos < body.size() && std::isspace(static_cast<unsigned char>(body[pos]))) {
+        ++pos;
+    }
+    if (pos >= body.size() || body[pos] != ':') {
+        return fallback;
+    }
+    ++pos;
+    while (pos < body.size() && std::isspace(static_cast<unsigned char>(body[pos]))) {
+        ++pos;
+    }
+    if (body.compare(pos, 4, "true") == 0 || body.compare(pos, 1, "1") == 0) {
+        return true;
+    }
+    if (body.compare(pos, 5, "false") == 0 || body.compare(pos, 1, "0") == 0) {
+        return false;
+    }
+    if (pos < body.size() && body[pos] == '"') {
+        return body.compare(pos + 1, 4, "true") == 0;
+    }
+    return fallback;
+}
+
+/// @brief 密码长度约束（与注册一致：6–72）。
+bool ValidPassword(std::string_view password) {
+    return password.size() >= 6 && password.size() <= 72;
+}
+
+/// @brief 埋点事件白名单（10.3：曝光/点击/播放/完播/互动）。
+bool ValidEventName(std::string_view name) {
+    static const char* kEvents[] = {"expose",  "click",   "play",   "complete",
+                                    "like",    "comment", "share",  "follow",
+                                    "favorite", "search", "login",  "logout"};
+    for (const char* item : kEvents) {
+        if (name == item) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// @brief FNV-1a 稳定哈希（A/B 分桶必须跨进程一致，不能用 std::hash）。
+std::uint64_t StableHash(std::string_view text) {
+    std::uint64_t hash = 1469598103934665603ull;
+    for (const char ch : text) {
+        hash ^= static_cast<unsigned char>(ch);
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+/// @brief 读取并夹紧 limit（1..max_value）。
+int LimitOf(const http::Request& request, int fallback, int max_value) {
+    const std::int64_t value = QueryInt(request, "limit", fallback);
+    if (value <= 0) {
+        return fallback;
+    }
+    return static_cast<int>(std::min<std::int64_t>(value, max_value));
+}
+
+std::string PrivacyJson(const Dao::PrivacySettings& privacy) {
+    return std::string("{\"likes_visible\":") +
+           (privacy.likes_visible ? "true" : "false") +
+           ",\"default_visibility\":\"" + JsonEscape(privacy.default_visibility) +
+           "\"}";
+}
+
+std::string UserVideoJson(const Dao::UserVideoRow& row) {
+    std::string json = ToJson(row.video);
+    if (!json.empty() && json.back() == '}') {
+        json.pop_back();
+    }
+    json += ",\"pinned\":" + std::string(row.pinned ? "true" : "false") +
+            ",\"visibility\":\"" + JsonEscape(row.visibility) + "\"}";
+    return json;
+}
+
+std::string AdminUserJson(const Dao::AdminUserRow& row) {
+    std::string json = ToJson(row.user);
+    if (!json.empty() && json.back() == '}') {
+        json.pop_back();
+    }
+    json += ",\"video_count\":" + std::to_string(row.video_count) +
+            ",\"follower_count\":" + std::to_string(row.follower_count) + "}";
+    return json;
+}
+
+std::string AdminVideoJson(const Dao::AdminVideoRow& row) {
+    std::string json = ToJson(row.video);
+    if (!json.empty() && json.back() == '}') {
+        json.pop_back();
+    }
+    json += ",\"taken_down\":" + std::string(row.taken_down ? "true" : "false") +
+            ",\"visibility\":\"" + JsonEscape(row.visibility) + "\"}";
+    return json;
+}
+
+std::string AuditJson(const Dao::AuditLog& log) {
+    return "{\"id\":" + std::to_string(log.id) +
+           ",\"actor_id\":" + std::to_string(log.actor_id) +
+           ",\"actor\":\"" + JsonEscape(log.actor_name) +
+           "\",\"action\":\"" + JsonEscape(log.action) +
+           "\",\"target_type\":\"" + JsonEscape(log.target_type) +
+           "\",\"target_id\":" + std::to_string(log.target_id) +
+           ",\"detail\":\"" + JsonEscape(log.detail) +
+           "\",\"created_at\":" + std::to_string(log.created_at) + "}";
+}
+
+std::string StatsJson(const Dao::AdminStats& stats,
+                      const std::vector<Dao::DailyStat>& daily) {
+    std::string body = "{\"users\":{\"total\":" + std::to_string(stats.users_total) +
+                       ",\"active\":" + std::to_string(stats.users_active) +
+                       ",\"banned\":" + std::to_string(stats.users_banned) +
+                       ",\"deleted\":" + std::to_string(stats.users_deleted) + "}";
+    body += ",\"videos\":{\"total\":" + std::to_string(stats.videos_total) +
+            ",\"published\":" + std::to_string(stats.videos_published) +
+            ",\"taken_down\":" + std::to_string(stats.videos_taken_down) + "}";
+    body += ",\"plays\":" + std::to_string(stats.plays) +
+            ",\"play_events\":" + std::to_string(stats.play_events) +
+            ",\"events_total\":" + std::to_string(stats.events_total);
+    body += ",\"interactions\":" + std::to_string(stats.interactions) +
+            ",\"interaction_rate\":" + std::to_string(stats.interaction_rate);
+    body += ",\"likes\":" + std::to_string(stats.likes) +
+            ",\"comments\":" + std::to_string(stats.comments) +
+            ",\"favorites\":" + std::to_string(stats.favorites);
+    body += ",\"dau\":" + std::to_string(stats.dau) +
+            ",\"new_users_today\":" + std::to_string(stats.new_users_today) +
+            ",\"retention_d1\":" + std::to_string(stats.retention_d1);
+    body += ",\"daily\":[";
+    for (std::size_t i = 0; i < daily.size(); ++i) {
+        if (i != 0) {
+            body += ',';
+        }
+        body += "{\"date\":\"" + JsonEscape(daily[i].date) +
+                "\",\"dau\":" + std::to_string(daily[i].dau) +
+                ",\"plays\":" + std::to_string(daily[i].plays) +
+                ",\"interactions\":" + std::to_string(daily[i].interactions) + "}";
+    }
+    body += "]}";
+    return body;
+}
+
+/// @brief 管理员鉴权：未登录 401，非管理员 403（含演示态提示）。
+/// @return 通过返回 true 并写 view；失败返回 false 并写 error 响应。
+bool AdminCheck(AuthService& auth, Dao& dao, const http::Request& request,
+                std::optional<TokenView>* view, http::Response* error) {
+    const auto token = auth.Authenticate(Header(request, "authorization"));
+    if (!token) {
+        *error = Unauthorized();
+        return false;
+    }
+    if (!dao.IsAdmin(token->user_id)) {
+        *error = ErrorJson(http::Status::Forbidden, "forbidden",
+                           "需要管理员权限（演示态为 user01）");
+        return false;
+    }
+    if (view != nullptr) {
+        *view = token;
+    }
+    return true;
+}
+
 }  // namespace
 
 void Api::Register(Router& router) {
+    // 本轮（C）：幂等补齐账号安全/隐私/运营所需列与表（启动时执行一次）。
+    {
+        std::string schema_error;
+        if (!dao().EnsureAccountSchema(&schema_error)) {
+            std::fprintf(stderr, "[douyin] 账号/隐私/运营 schema 补齐失败: %s\n",
+                         schema_error.c_str());
+        }
+    }
     // ---------------- 基础/只读 ----------------
 
     router.Add(http::Method::Get, "/healthz", [](const http::Request&, const PathParams&) {
@@ -440,19 +1099,270 @@ void Api::Register(Router& router) {
         return Json(http::Status::Ok, VideoListJson(dao().ListVideos(limit, before)));
     });
 
-    router.Add(http::Method::Get, "/api/feed", [this](const http::Request& request, const PathParams&) {
-        const int limit = static_cast<int>(QueryInt(request, "limit", 20));
-        const auto before = QueryInt(request, "before_id", 0);
-        return Json(http::Status::Ok, VideoListJson(dao().ListFeed(limit, before)));
+    router.Add(http::Method::Get, "/api/feed", [this](const http::Request& request,
+                                                      const PathParams&) {
+        const std::string tab = LowerAscii(Trim(request.query_value("tab")));
+        const int limit = std::max(
+            1, static_cast<int>(std::min<std::int64_t>(QueryInt(request, "limit", 20), 100)));
+        const std::int64_t cursor = QueryInt(request, "cursor", QueryInt(request, "offset", 0));
+        const std::int64_t before_id = QueryInt(request, "before_id", 0);
+        const std::set<std::int64_t> exclude = ParseIdSet(request.query_value("exclude"));
+        const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
+
+        if (tab == "following") {
+            const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+            if (!auth) {
+                return Unauthorized();
+            }
+            const std::vector<std::int64_t> followees = dao().ListFollowingIds(auth->user_id);
+            const std::set<std::int64_t> authors(followees.begin(), followees.end());
+            std::vector<Video> following;
+            for (Video& video : dao().ListFeed(5000, 0)) {
+                if (authors.find(video.author_id) != authors.end()) {
+                    following.push_back(std::move(video));
+                }
+            }
+            return Json(http::Status::Ok,
+                        FeedPageJson(following, limit, cursor, exclude, "following", false));
+        }
+
+        try {
+            std::vector<Video> candidates = dao().ListFeed(5000, 0);
+            if (candidates.empty() && dao().Stats().videos > 0 &&
+                !dao().LastError().empty()) {
+                // 读不到已发布视频但库里仍有数据：按需求 3.5 回退时间序并标记降级。
+                const std::vector<Video> fallback = dao().ListFeed(limit, before_id);
+                return Json(http::Status::Ok, FallbackFeedJson(fallback, "recommend"));
+            }
+            const std::vector<Video> ranked = RankRecommendVideos(candidates, now);
+            return Json(http::Status::Ok,
+                        FeedPageJson(ranked, limit, cursor, exclude, "recommend", false));
+        } catch (const std::exception&) {
+            const std::vector<Video> fallback = dao().ListFeed(limit, before_id);
+            return Json(http::Status::Ok, FallbackFeedJson(fallback, "recommend"));
+        }
     });
+
+    router.Add(http::Method::Get, "/api/search", [this](const http::Request& request,
+                                                        const PathParams&) {
+        const std::string raw_q = Trim(request.query_value("q"));
+        std::string type = LowerAscii(Trim(request.query_value("type")));
+        if (type.empty()) {
+            type = "video";
+        }
+        std::string sort = LowerAscii(Trim(request.query_value("sort")));
+        if (sort != "time" && sort != "duration") {
+            sort = "hot";
+        }
+        const int limit = std::max(
+            1, static_cast<int>(std::min<std::int64_t>(QueryInt(request, "limit", 20), 50)));
+        const int offset = static_cast<int>(QueryInt(request, "offset", 0));
+        if (raw_q.empty()) {
+            return ErrorJson(http::Status::BadRequest, "missing_q", "请输入搜索关键词");
+        }
+        const std::string query = StripHash(raw_q);
+        if (query.empty()) {
+            return ErrorJson(http::Status::BadRequest, "missing_q", "请输入搜索关键词");
+        }
+        if (type != "video" && type != "user" && type != "tag") {
+            return ErrorJson(http::Status::BadRequest, "invalid_type",
+                             "type 支持 video / user / tag");
+        }
+
+        if (type == "user") {
+            std::vector<User> hits;
+            for (User& user : dao().ListUsers(5000, 0)) {
+                if (ContainsFold(user.nickname, query) ||
+                    ContainsFold(user.username, query)) {
+                    hits.push_back(std::move(user));
+                }
+            }
+            const std::size_t start =
+                std::min<std::size_t>(static_cast<std::size_t>(offset), hits.size());
+            const std::size_t stop = std::min<std::size_t>(
+                start + static_cast<std::size_t>(limit), hits.size());
+            std::string body = "{\"type\":\"user\",\"q\":\"" + JsonEscape(raw_q) +
+                               "\",\"count\":" + std::to_string(stop - start) +
+                               ",\"total\":" + std::to_string(hits.size()) + ",\"items\":[";
+            for (std::size_t i = start; i < stop; ++i) {
+                if (i != start) {
+                    body += ',';
+                }
+                body += ToJson(hits[i]);
+            }
+            body += "],\"suggestions\":[]}";
+            return Json(http::Status::Ok, body);
+        }
+
+        if (type == "tag") {
+            const std::vector<TagAggregate> aggregates = AggregateTagStats(
+                dao().ListFeed(5000, 0), dao().ListTags(5000));
+            std::vector<TagAggregate> hits;
+            for (const TagAggregate& agg : aggregates) {
+                if (ContainsFold(agg.name, query)) {
+                    hits.push_back(agg);
+                }
+            }
+            const std::size_t start =
+                std::min<std::size_t>(static_cast<std::size_t>(offset), hits.size());
+            const std::size_t stop = std::min<std::size_t>(
+                start + static_cast<std::size_t>(limit), hits.size());
+            std::string body = "{\"type\":\"tag\",\"q\":\"" + JsonEscape(raw_q) +
+                               "\",\"count\":" + std::to_string(stop - start) +
+                               ",\"total\":" + std::to_string(hits.size()) + ",\"items\":[";
+            for (std::size_t i = start; i < stop; ++i) {
+                if (i != start) {
+                    body += ',';
+                }
+                body += "{\"id\":" + std::to_string(hits[i].id) +
+                        ",\"name\":\"" + JsonEscape(hits[i].name) + "\"" +
+                        ",\"video_count\":" + std::to_string(hits[i].videos) +
+                        ",\"play_count\":" + std::to_string(hits[i].plays) + "}";
+            }
+            body += "],\"suggestions\":[]}";
+            return Json(http::Status::Ok, body);
+        }
+
+        std::vector<Video> published = dao().ListFeed(5000, 0);
+        std::vector<Video> hits;
+        for (const Video& video : published) {
+            bool matched = ContainsFold(video.title, query) ||
+                           ContainsFold(video.description, query) ||
+                           ContainsFold(video.author_nickname, query);
+            if (!matched) {
+                for (const std::string& tag : video.tags) {
+                    if (ContainsFold(tag, query)) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (matched) {
+                hits.push_back(video);
+            }
+        }
+        if (sort == "time") {
+            std::stable_sort(hits.begin(), hits.end(),
+                             [](const Video& left, const Video& right) {
+                                 if (left.created_at != right.created_at) {
+                                     return left.created_at > right.created_at;
+                                 }
+                                 return left.id > right.id;
+                             });
+        } else if (sort == "duration") {
+            std::stable_sort(hits.begin(), hits.end(),
+                             [](const Video& left, const Video& right) {
+                                 if (left.duration_ms != right.duration_ms) {
+                                     return left.duration_ms < right.duration_ms;
+                                 }
+                                 return left.id > right.id;
+                             });
+        } else {
+            std::stable_sort(hits.begin(), hits.end(),
+                             [](const Video& left, const Video& right) {
+                                 if (VideoHeat(left) != VideoHeat(right)) {
+                                     return VideoHeat(left) > VideoHeat(right);
+                                 }
+                                 return left.id > right.id;
+                             });
+        }
+        const std::size_t start =
+            std::min<std::size_t>(static_cast<std::size_t>(offset), hits.size());
+        const std::size_t stop = std::min<std::size_t>(
+            start + static_cast<std::size_t>(limit), hits.size());
+        std::vector<Video> page(hits.begin() + static_cast<std::ptrdiff_t>(start),
+                                hits.begin() + static_cast<std::ptrdiff_t>(stop));
+        std::vector<SearchSuggestionItem> suggestions;
+        if (page.empty()) {
+            suggestions = BuildSuggestions(published, dao().ListUsers(5000, 0),
+                                           dao().ListTags(5000), query, 6);
+            if (suggestions.empty()) {
+                // 需求 5.5：无结果也要给替代引导，用热搜标签兜底。
+                for (const TagAggregate& tag :
+                     AggregateTagStats(published, dao().ListTags(5000))) {
+                    if (suggestions.size() >= 6) {
+                        break;
+                    }
+                    suggestions.push_back(SearchSuggestionItem{"tag", tag.name, tag.id});
+                }
+            }
+        }
+        const std::string body = "{\"type\":\"video\",\"q\":\"" + JsonEscape(raw_q) +
+                                 "\",\"count\":" + std::to_string(page.size()) +
+                                 ",\"total\":" + std::to_string(hits.size()) +
+                                 ",\"items\":" + VideoItemsJson(page) +
+                                 ",\"suggestions\":" + SuggestionsJson(suggestions) + "}";
+        return Json(http::Status::Ok, body);
+    });
+
+    router.Add(http::Method::Get, "/api/search/hot", [this](const http::Request& request,
+                                                            const PathParams&) {
+        const std::string date = Trim(request.query_value("date"));
+        const int limit = std::max(
+            1, static_cast<int>(std::min<std::int64_t>(QueryInt(request, "limit", 10), 50)));
+        std::int64_t start = 0;
+        if (!date.empty() && !ParseDateStart(date, &start)) {
+            return ErrorJson(http::Status::BadRequest, "invalid_date", "date 需为 YYYY-MM-DD");
+        }
+        std::vector<Video> videos;
+        for (Video& video : dao().ListFeed(5000, 0)) {
+            if (start > 0 &&
+                (video.created_at < start || video.created_at >= start + 86400)) {
+                continue;
+            }
+            videos.push_back(std::move(video));
+        }
+        const std::vector<TagAggregate> aggregates =
+            AggregateTagStats(videos, dao().ListTags(5000));
+        const std::size_t take = std::min<std::size_t>(
+            static_cast<std::size_t>(limit), aggregates.size());
+        std::string body = "{\"date\":\"" + JsonEscape(date.empty() ? "all" : date) +
+                           "\",\"count\":" + std::to_string(take) + ",\"items\":[";
+        for (std::size_t i = 0; i < take; ++i) {
+            if (i != 0) {
+                body += ',';
+            }
+            body += "{\"rank\":" + std::to_string(i + 1) +
+                    ",\"id\":" + std::to_string(aggregates[i].id) +
+                    ",\"name\":\"" + JsonEscape(aggregates[i].name) + "\"" +
+                    ",\"video_count\":" + std::to_string(aggregates[i].videos) +
+                    ",\"play_count\":" + std::to_string(aggregates[i].plays) + "}";
+        }
+        body += "]}";
+        return Json(http::Status::Ok, body);
+    });
+
+    router.Add(http::Method::Get, "/api/search/suggest",
+               [this](const http::Request& request, const PathParams&) {
+                   const std::string raw_q = Trim(request.query_value("q"));
+                   const int limit = std::max(
+                       1, static_cast<int>(std::min<std::int64_t>(
+                              QueryInt(request, "limit", 10), 10)));
+                   const std::string query = StripHash(raw_q);
+                   if (query.size() < 2) {
+                       return Json(http::Status::Ok,
+                                   "{\"q\":\"" + JsonEscape(raw_q) +
+                                       "\",\"count\":0,\"items\":[]}");
+                   }
+                   const std::vector<SearchSuggestionItem> items = BuildSuggestions(
+                       dao().ListFeed(5000, 0), dao().ListUsers(5000, 0),
+                       dao().ListTags(5000), query, static_cast<std::size_t>(limit));
+                   return Json(http::Status::Ok,
+                               "{\"q\":\"" + JsonEscape(raw_q) + "\",\"count\":" +
+                                   std::to_string(items.size()) + ",\"items\":" +
+                                   SuggestionsJson(items) + "}");
+               });
 
     router.Add(http::Method::Get, "/api/videos/:id", [this](const http::Request& request, const PathParams& params) {
         const auto video = dao().GetVideo(ParamInt(params, "id"));
-        if (!video) {
+        if (!video || video->status == "deleted") {
             return ErrorJson(http::Status::NotFound, "video_not_found");
         }
         bool favorited = false;
         if (auto auth = m_auth.Authenticate(Header(request, "authorization"))) {
+            if (dao().IsBlocked(auth->user_id, video->author_id)) {
+                return ErrorJson(http::Status::NotFound, "video_not_found");
+            }
             favorited = dao().IsFavorited(auth->user_id, video->id);
         }
         return Json(http::Status::Ok, VideoJson(*video, favorited));
@@ -461,8 +1371,33 @@ void Api::Register(Router& router) {
     router.Add(http::Method::Get, "/api/videos/:id/comments",
                [this](const http::Request& request, const PathParams& params) {
                    const int limit = static_cast<int>(QueryInt(request, "limit", 50));
-                   return Json(http::Status::Ok,
-                               ListJson(dao().ListComments(ParamInt(params, "id"), limit)));
+                   const std::int64_t video_id = ParamInt(params, "id");
+                   const auto video = dao().GetVideo(video_id);
+                   if (!video || video->status == "deleted") {
+                       return ErrorJson(http::Status::NotFound, "video_not_found");
+                   }
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   bool teen_enabled = false;
+                   if (auth) {
+                       if (dao().IsBlocked(auth->user_id, video->author_id)) {
+                           return ErrorJson(http::Status::NotFound, "video_not_found");
+                       }
+                       teen_enabled = dao().GetTeenMode(auth->user_id).enabled;
+                   }
+                   std::vector<Comment> visible;
+                   for (const Comment& comment : dao().ListComments(video_id, limit)) {
+                       if (dao().IsCommentHidden(comment.id)) {
+                           continue;
+                       }
+                       if (auth && dao().IsBlocked(auth->user_id, comment.user_id)) {
+                           continue;
+                       }
+                       if (teen_enabled && !SensitiveWord(comment.content).empty()) {
+                           continue;
+                       }
+                       visible.push_back(comment);
+                   }
+                   return Json(http::Status::Ok, ListJson(visible));
                });
 
     router.Add(http::Method::Get, "/api/users/:id/stats", [this](const http::Request&, const PathParams& params) {
@@ -547,6 +1482,15 @@ void Api::Register(Router& router) {
                        return ErrorJson(http::Status::Unauthorized,
                                         "invalid_credentials", "账号或密码错误");
                    }
+                   // 1.5 注销 / 10.1 封禁：被删除/封禁账号拒绝登录。
+                   if (user.status == "deleted") {
+                       return ErrorJson(http::Status::Forbidden, "account_deleted",
+                                        "账号已注销（30 天冷静期内可联系客服恢复）");
+                   }
+                   if (user.status == "banned") {
+                       return ErrorJson(http::Status::Forbidden, "account_banned",
+                                        "账号已被封禁，如有疑问请联系管理员");
+                   }
                    int retry_after = 0;
                    if (m_auth.IsLocked(user.id, &retry_after)) {
                        return TooManyLocked(retry_after);
@@ -560,11 +1504,32 @@ void Api::Register(Router& router) {
                                         "invalid_credentials", "账号或密码错误");
                    }
                    m_auth.ResetLoginFailures(user.id);
+                   // 1.4 异常登录提示：对比上次登录 IP/时间（简化，无设备指纹）。
+                   Dao::LoginMeta meta;
+                   const bool has_meta = dao().GetLoginMeta(user.id, &meta);
+                   const std::string client_ip = ClientKey(request);
+                   const bool new_ip = has_meta && !meta.last_login_ip.empty() &&
+                                       meta.last_login_ip != client_ip;
+                   const std::int64_t gap_days =
+                       (has_meta && meta.last_login_at > 0)
+                           ? (NowSeconds() - meta.last_login_at) / 86400
+                           : 0;
+                   const std::string unusual =
+                       std::string("{\"new_ip\":") + (new_ip ? "true" : "false") +
+                       ",\"inactive_days\":" + std::to_string(gap_days) +
+                       ",\"first_login\":" +
+                       ((has_meta && meta.last_login_at > 0) ? "false" : "true") + "}";
+                   dao().TouchLogin(user.id, client_ip);
+                   dao().AddEvent(user.id, "login", "user:" + std::to_string(user.id), 0);
                    return Json(http::Status::Ok,
                                "{\"token\":\"" + m_auth.IssueToken(user.id) +
                                    "\",\"expires_in\":" +
                                    std::to_string(24 * 60 * 60) + ",\"user\":" +
-                                   ToJson(user) + "}");
+                                   ToJson(user) + ",\"last_login_at\":" +
+                                   std::to_string(meta.last_login_at) +
+                                   ",\"last_login_ip\":\"" +
+                                   JsonEscape(meta.last_login_ip) +
+                                   "\",\"unusual_login\":" + unusual + "}");
                });
 
     router.Add(http::Method::Post, "/api/auth/logout",
@@ -588,6 +1553,10 @@ void Api::Register(Router& router) {
                    const auto user = dao().GetUser(view->user_id);
                    if (!user) {
                        return ErrorJson(http::Status::NotFound, "user_not_found");
+                   }
+                   if (user->status != "active") {
+                       return ErrorJson(http::Status::Forbidden, "account_inactive",
+                                        "账号状态为 " + user->status);
                    }
                    return Json(http::Status::Ok, ToJson(*user));
                });
@@ -1194,6 +2163,17 @@ void Api::Register(Router& router) {
                    if (!dao().VideoExists(video_id)) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
                    }
+                   {
+                       const auto target = dao().GetVideo(video_id);
+                       if (target && target->status == "deleted") {
+                           return ErrorJson(http::Status::NotFound, "video_not_found");
+                       }
+                       if (target &&
+                           dao().IsBlocked(auth->user_id, target->author_id)) {
+                           return ErrorJson(http::Status::Forbidden, "blocked",
+                                            "你与该用户存在拉黑关系，无法评论");
+                       }
+                   }
                    const std::string content = Trim(JsonField(request.body, "content"));
                    const int length = Utf8Length(content);
                    if (length < 1 || length > 200) {
@@ -1450,6 +2430,1176 @@ void Api::Register(Router& router) {
                                         dao().LastError());
                    }
                    return Json(http::Status::Ok, "{\"ok\":true}");
+               });
+
+    // ================= 本轮（C）：1.4 账号安全 / 1.5 注销 =================
+
+    router.Add(http::Method::Put, "/api/auth/password",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::string old_password =
+                       JsonField(request.body, "old_password");
+                   const std::string new_password =
+                       JsonField(request.body, "new_password");
+                   if (old_password.empty() || new_password.empty()) {
+                       return ErrorJson(http::Status::BadRequest, "missing_fields",
+                                        "old_password 与 new_password 都不能为空");
+                   }
+                   if (!ValidPassword(new_password)) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_password",
+                                        "新密码需 6-72 个字符");
+                   }
+                   if (old_password == new_password) {
+                       return ErrorJson(http::Status::BadRequest, "same_password",
+                                        "新密码不能与旧密码相同");
+                   }
+                   const auto user = dao().GetUser(auth->user_id);
+                   if (!user) {
+                       return ErrorJson(http::Status::NotFound, "user_not_found");
+                   }
+                   User account;
+                   std::string hash;
+                   if (!dao().GetAccount(user->username, &account, &hash)) {
+                       return ErrorJson(http::Status::NotFound, "user_not_found");
+                   }
+                   if (!VerifyPassword(old_password, hash)) {
+                       return ErrorJson(http::Status::Forbidden, "invalid_old_password",
+                                        "旧密码不正确");
+                   }
+                   if (!dao().UpdatePassword(auth->user_id,
+                                             MakePasswordHash(new_password))) {
+                       return ErrorJson(http::Status::InternalError, "update_failed",
+                                        dao().LastError());
+                   }
+                   // 关键验收：改密后旧 token（含当前这个）全部失效，需重新登录。
+                   m_auth.RevokeUserTokens(auth->user_id);
+                   dao().AddAuditLog(auth->user_id, "change_password", "user",
+                                     auth->user_id, "self_service");
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"reauth_required\":true}");
+               });
+
+    router.Add(http::Method::Post, "/api/auth/logout-all",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   m_auth.RevokeUserTokens(auth->user_id);
+                   dao().AddAuditLog(auth->user_id, "logout_all", "user",
+                                     auth->user_id, "all_devices");
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"revoked\":\"all\","
+                               "\"reauth_required\":true}");
+               });
+
+    router.Add(http::Method::Post, "/api/auth/delete-account",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::string password = JsonField(request.body, "password");
+                   if (password.empty()) {
+                       return ErrorJson(http::Status::BadRequest, "missing_password",
+                                        "注销需要输入密码确认");
+                   }
+                   const auto user = dao().GetUser(auth->user_id);
+                   if (!user) {
+                       return ErrorJson(http::Status::NotFound, "user_not_found");
+                   }
+                   User account;
+                   std::string hash;
+                   const bool found = dao().GetAccount(user->username, &account, &hash);
+                   if (!found || !VerifyPassword(password, hash)) {
+                       return ErrorJson(http::Status::Forbidden, "invalid_password",
+                                        "密码不正确");
+                   }
+                   const std::int64_t now = NowSeconds();
+                   if (!dao().SoftDeleteUser(auth->user_id)) {
+                       return ErrorJson(http::Status::InternalError, "delete_failed",
+                                        dao().LastError());
+                   }
+                   m_auth.RevokeUserTokens(auth->user_id);
+                   dao().AddAuditLog(auth->user_id, "delete_account", "user",
+                                     auth->user_id, "soft_delete");
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"status\":\"deleted\",\"deleted_at\":" +
+                                   std::to_string(now) + ",\"grace_days\":30,"
+                                   "\"restore_before\":" +
+                                   std::to_string(now + 30 * 86400) + "}");
+               });
+
+    // ================= 本轮（C）：7.2–7.5 隐私 =================
+
+    router.Add(http::Method::Get, "/api/users/me/privacy",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   Dao::PrivacySettings privacy;
+                   if (!dao().GetPrivacy(auth->user_id, &privacy)) {
+                       return ErrorJson(http::Status::NotFound, "user_not_found");
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"privacy\":" + PrivacyJson(privacy) + "}");
+               });
+
+    router.Add(http::Method::Put, "/api/users/me/privacy",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   bool changed = false;
+                   if (JsonHasKey(request.body, "likes_visible")) {
+                       const bool visible = CJsonBool(request.body, "likes_visible", true);
+                       if (!dao().SetLikesVisible(auth->user_id, visible)) {
+                           return ErrorJson(http::Status::InternalError, "update_failed",
+                                            dao().LastError());
+                       }
+                       changed = true;
+                   }
+                   if (JsonHasKey(request.body, "default_visibility")) {
+                       const std::string visibility =
+                           Trim(JsonField(request.body, "default_visibility"));
+                       if (visibility != "public" && visibility != "followers" &&
+                           visibility != "private") {
+                           return ErrorJson(http::Status::BadRequest,
+                                            "invalid_visibility",
+                                            "可见性只支持 public/followers/private");
+                       }
+                       if (!dao().SetDefaultVisibility(auth->user_id, visibility)) {
+                           return ErrorJson(http::Status::InternalError, "update_failed",
+                                            dao().LastError());
+                       }
+                       changed = true;
+                   }
+                   if (!changed) {
+                       return ErrorJson(http::Status::BadRequest, "no_changes",
+                                        "没有可更新的隐私字段");
+                   }
+                   Dao::PrivacySettings privacy;
+                   if (!dao().GetPrivacy(auth->user_id, &privacy)) {
+                       return ErrorJson(http::Status::NotFound, "user_not_found");
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"privacy\":" + PrivacyJson(privacy) + "}");
+               });
+
+    router.Add(http::Method::Put, "/api/videos/:id/pin",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const auto video_id = ParamInt(params, "id");
+                   const bool pinned = CJsonBool(request.body, "pinned", true);
+                   std::string error;
+                   if (!dao().SetVideoPinned(video_id, auth->user_id, pinned, &error)) {
+                       if (error == "forbidden") {
+                           return ErrorJson(http::Status::Forbidden, "forbidden",
+                                            "只能置顶自己的作品");
+                       }
+                       if (error == "pin_limit") {
+                           return ErrorJson(http::Status::Conflict, "pin_limit",
+                                            "最多置顶 3 个作品，请先取消一个");
+                       }
+                       return ErrorJson(http::Status::NotFound, "video_not_found");
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"video_id\":" +
+                                   std::to_string(video_id) + ",\"pinned\":" +
+                                   (pinned ? "true" : "false") + "}");
+               });
+
+    router.Add(http::Method::Put, "/api/videos/:id/visibility",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const auto video_id = ParamInt(params, "id");
+                   const std::string visibility =
+                       Trim(JsonField(request.body, "visibility"));
+                   if (visibility != "public" && visibility != "followers" &&
+                       visibility != "private") {
+                       return ErrorJson(http::Status::BadRequest, "invalid_visibility",
+                                        "可见性只支持 public/followers/private");
+                   }
+                   std::string error;
+                   if (!dao().SetVideoVisibility(video_id, auth->user_id, visibility,
+                                                 &error)) {
+                       if (error == "forbidden") {
+                           return ErrorJson(http::Status::Forbidden, "forbidden",
+                                            "只能修改自己作品的可见性");
+                       }
+                       return ErrorJson(http::Status::NotFound, "video_not_found");
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"video_id\":" +
+                                   std::to_string(video_id) + ",\"visibility\":\"" +
+                                   JsonEscape(visibility) + "\"}");
+               });
+
+    router.Add(http::Method::Get, "/api/users/:id/videos",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto user_id = ParamInt(params, "id");
+                   if (!dao().GetUser(user_id)) {
+                       return ErrorJson(http::Status::NotFound, "user_not_found");
+                   }
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   const bool is_self = auth && auth->user_id == user_id;
+                   const auto rows = dao().ListUserVideos(
+                       user_id, auth ? auth->user_id : 0, is_self,
+                       LimitOf(request, 60, 200));
+                   std::string body = "{\"count\":" + std::to_string(rows.size()) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < rows.size(); ++i) {
+                       if (i != 0) {
+                           body += ',';
+                       }
+                       body += UserVideoJson(rows[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, std::move(body));
+               });
+
+    router.Add(http::Method::Get, "/api/users/:id/likes",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto user_id = ParamInt(params, "id");
+                   Dao::PrivacySettings privacy;
+                   if (!dao().GetPrivacy(user_id, &privacy)) {
+                       return ErrorJson(http::Status::NotFound, "user_not_found");
+                   }
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   const bool is_self = auth && auth->user_id == user_id;
+                   if (!is_self && !privacy.likes_visible) {
+                       return ErrorJson(http::Status::Forbidden, "likes_private",
+                                        "该用户设置了「喜欢」列表仅自己可见");
+                   }
+                   const auto items = dao().ListUserLikes(user_id, LimitOf(request, 60, 200));
+                   std::string body = "{\"likes_visible\":" +
+                                      std::string(privacy.likes_visible ? "true" : "false") +
+                                      ",\"count\":" + std::to_string(items.size()) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < items.size(); ++i) {
+                       if (i != 0) {
+                           body += ',';
+                       }
+                       body += VideoJson(items[i], false);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, std::move(body));
+               });
+
+    router.Add(http::Method::Get, "/api/users/:id/followers",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto user_id = ParamInt(params, "id");
+                   if (!dao().GetUser(user_id)) {
+                       return ErrorJson(http::Status::NotFound, "user_not_found");
+                   }
+                   const auto users = dao().ListFollowers(
+                       user_id, LimitOf(request, 30, 100),
+                       QueryInt(request, "before_id", 0));
+                   return Json(http::Status::Ok, ListJson(users));
+               });
+
+    router.Add(http::Method::Get, "/api/users/:id/following",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto user_id = ParamInt(params, "id");
+                   if (!dao().GetUser(user_id)) {
+                       return ErrorJson(http::Status::NotFound, "user_not_found");
+                   }
+                   const auto users = dao().ListFollowing(
+                       user_id, LimitOf(request, 30, 100),
+                       QueryInt(request, "before_id", 0));
+                   return Json(http::Status::Ok, ListJson(users));
+               });
+
+    router.Add(http::Method::Delete, "/api/users/me/followers/:id",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const auto follower_id = ParamInt(params, "id");
+                   if (follower_id <= 0 || follower_id == auth->user_id) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_follower");
+                   }
+                   bool removed = false;
+                   if (!dao().RemoveFollower(auth->user_id, follower_id, &removed)) {
+                       return ErrorJson(http::Status::InternalError, "remove_failed",
+                                        dao().LastError());
+                   }
+                   if (!removed) {
+                       return ErrorJson(http::Status::NotFound, "follower_not_found",
+                                        "该用户不在你的粉丝列表中");
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"removed_follower_id\":" +
+                                   std::to_string(follower_id) + "}");
+               });
+
+    // ================= 本轮（C）：10.1–10.5 运营后台 =================
+
+    router.Add(http::Method::Get, "/api/admin/users",
+               [this](const http::Request& request, const PathParams&) {
+                   std::optional<TokenView> admin;
+                   http::Response denied;
+                   if (!AdminCheck(m_auth, dao(), request, &admin, &denied)) {
+                       return denied;
+                   }
+                   const int limit = LimitOf(request, 20, 100);
+                   const std::int64_t offset = QueryInt(request, "offset", 0);
+                   const std::string query = Trim(request.query_value("q"));
+                   std::int64_t total = 0;
+                   const auto rows = dao().ListUsersForAdmin(
+                       limit, static_cast<int>(offset), query, &total);
+                   std::string body = "{\"total\":" + std::to_string(total) +
+                                      ",\"count\":" + std::to_string(rows.size()) +
+                                      ",\"offset\":" + std::to_string(offset) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < rows.size(); ++i) {
+                       if (i != 0) {
+                           body += ',';
+                       }
+                       body += AdminUserJson(rows[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, std::move(body));
+               });
+
+    router.Add(http::Method::Post, "/api/admin/users/:id/ban",
+               [this](const http::Request& request, const PathParams& params) {
+                   std::optional<TokenView> admin;
+                   http::Response denied;
+                   if (!AdminCheck(m_auth, dao(), request, &admin, &denied)) {
+                       return denied;
+                   }
+                   const auto target = ParamInt(params, "id");
+                   if (target == admin->user_id) {
+                       return ErrorJson(http::Status::BadRequest, "cannot_ban_self",
+                                        "不能封禁自己");
+                   }
+                   const auto user = dao().GetUser(target);
+                   if (!user) {
+                       return ErrorJson(http::Status::NotFound, "user_not_found");
+                   }
+                   if (user->status == "deleted") {
+                       return ErrorJson(http::Status::Conflict, "account_deleted",
+                                        "已注销账号不能封禁/解封");
+                   }
+                   const bool banned = CJsonBool(request.body, "banned", true);
+                   const std::string reason = Trim(JsonField(request.body, "reason"));
+                   std::string error;
+                   if (!dao().SetUserStatus(target, banned ? "banned" : "active",
+                                            &error)) {
+                       return ErrorJson(http::Status::InternalError, "ban_failed", error);
+                   }
+                   dao().AddAuditLog(admin->user_id,
+                                     banned ? "ban_user" : "unban_user", "user",
+                                     target, reason);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"user_id\":" + std::to_string(target) +
+                                   ",\"status\":\"" +
+                                   (banned ? "banned" : "active") + "\"}");
+               });
+
+    router.Add(http::Method::Get, "/api/admin/videos",
+               [this](const http::Request& request, const PathParams&) {
+                   std::optional<TokenView> admin;
+                   http::Response denied;
+                   if (!AdminCheck(m_auth, dao(), request, &admin, &denied)) {
+                       return denied;
+                   }
+                   const int limit = LimitOf(request, 20, 100);
+                   const std::int64_t offset = QueryInt(request, "offset", 0);
+                   std::string filter = Trim(request.query_value("filter"));
+                   if (filter != "taken_down" && filter != "published") {
+                       filter.clear();
+                   }
+                   std::int64_t total = 0;
+                   const auto rows = dao().ListVideosForAdmin(
+                       limit, static_cast<int>(offset), filter, &total);
+                   std::string body = "{\"total\":" + std::to_string(total) +
+                                      ",\"count\":" + std::to_string(rows.size()) +
+                                      ",\"offset\":" + std::to_string(offset) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < rows.size(); ++i) {
+                       if (i != 0) {
+                           body += ',';
+                       }
+                       body += AdminVideoJson(rows[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, std::move(body));
+               });
+
+    router.Add(http::Method::Post, "/api/admin/videos/:id/take-down",
+               [this](const http::Request& request, const PathParams& params) {
+                   std::optional<TokenView> admin;
+                   http::Response denied;
+                   if (!AdminCheck(m_auth, dao(), request, &admin, &denied)) {
+                       return denied;
+                   }
+                   const auto video_id = ParamInt(params, "id");
+                   const bool down = CJsonBool(request.body, "taken_down", true);
+                   const std::string reason = Trim(JsonField(request.body, "reason"));
+                   std::string error;
+                   if (!dao().SetVideoTakenDown(video_id, down, &error)) {
+                       return ErrorJson(http::Status::NotFound, "video_not_found",
+                                        error);
+                   }
+                   dao().AddAuditLog(admin->user_id,
+                                     down ? "take_down_video" : "restore_video",
+                                     "video", video_id, reason);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"video_id\":" +
+                                   std::to_string(video_id) + ",\"taken_down\":" +
+                                   (down ? "true" : "false") + "}");
+               });
+
+    router.Add(http::Method::Get, "/api/admin/stats",
+               [this](const http::Request& request, const PathParams&) {
+                   std::optional<TokenView> admin;
+                   http::Response denied;
+                   if (!AdminCheck(m_auth, dao(), request, &admin, &denied)) {
+                       return denied;
+                   }
+                   const auto stats = dao().GetAdminStats();
+                   const auto daily = dao().GetDailyStats(7);
+                   return Json(http::Status::Ok, StatsJson(stats, daily));
+               });
+
+    router.Add(http::Method::Get, "/api/admin/audit",
+               [this](const http::Request& request, const PathParams&) {
+                   std::optional<TokenView> admin;
+                   http::Response denied;
+                   if (!AdminCheck(m_auth, dao(), request, &admin, &denied)) {
+                       return denied;
+                   }
+                   const int limit = LimitOf(request, 20, 100);
+                   const std::int64_t offset = QueryInt(request, "offset", 0);
+                   std::int64_t total = 0;
+                   const auto logs = dao().ListAuditLogs(
+                       limit, static_cast<int>(offset), &total);
+                   std::string body = "{\"total\":" + std::to_string(total) +
+                                      ",\"count\":" + std::to_string(logs.size()) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < logs.size(); ++i) {
+                       if (i != 0) {
+                           body += ',';
+                       }
+                       body += AuditJson(logs[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, std::move(body));
+               });
+
+    router.Add(http::Method::Post, "/api/events",
+               [this](const http::Request& request, const PathParams&) {
+                   const std::string event = Trim(JsonField(request.body, "event"));
+                   const std::string target = Trim(JsonField(request.body, "target"));
+                   if (!ValidEventName(event)) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_event",
+                                        "event 需为 expose/click/play/complete/"
+                                        "like/comment/share/follow/favorite 等");
+                   }
+                   if (target.size() > 200) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_target",
+                                        "target 最多 200 个字符");
+                   }
+                   std::int64_t user_id = 0;
+                   if (const auto auth =
+                           m_auth.Authenticate(Header(request, "authorization"))) {
+                       user_id = auth->user_id;
+                   }
+                   const std::int64_t ts = JsonInt(request.body, "ts", 0);
+                   if (!dao().AddEvent(user_id, event, target, ts)) {
+                       return ErrorJson(http::Status::InternalError, "event_failed",
+                                        dao().LastError());
+                   }
+                   return Json(http::Status::Created,
+                               "{\"ok\":true,\"event\":\"" + JsonEscape(event) +
+                                   "\",\"user_id\":" + std::to_string(user_id) + "}");
+               });
+
+    router.Add(http::Method::Get, "/api/ab/variant",
+               [this](const http::Request& request, const PathParams&) {
+                   std::string key;
+                   if (const auto auth =
+                           m_auth.Authenticate(Header(request, "authorization"))) {
+                       key = "u" + std::to_string(auth->user_id);
+                   } else {
+                       const std::int64_t explicit_id = QueryInt(request, "user_id", 0);
+                       key = explicit_id > 0
+                                 ? "u" + std::to_string(explicit_id)
+                                 : "anon-" + ClientKey(request);
+                   }
+                   const std::uint64_t bucket =
+                       StableHash("douyin_feed_rank_v1:" + key) % 100;
+                   const bool treatment = bucket >= 50;
+                   return Json(http::Status::Ok,
+                               "{\"experiment\":\"feed_rank_v1\",\"bucket\":" +
+                                   std::to_string(bucket) + ",\"variant\":\"" +
+                                   (treatment ? "treatment" : "control") +
+                                   "\",\"user_key\":\"" + JsonEscape(key) + "\"}");
+               });
+
+
+    // ================= 本轮：2.6 编辑/删除/回收站 =================
+
+    router.Add(http::Method::Patch, "/api/videos/:id",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t video_id = ParamInt(params, "id");
+                   const auto video = dao().GetVideo(video_id);
+                   if (!video) {
+                       return ErrorJson(http::Status::NotFound, "video_not_found");
+                   }
+                   if (video->author_id != auth->user_id) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden",
+                                        "只能编辑自己的视频");
+                   }
+                   if (video->status == "deleted") {
+                       return ErrorJson(http::Status::Conflict, "video_deleted",
+                                        "视频已在回收站，请先恢复");
+                   }
+                   const bool has_title = JsonHasKey(request.body, "title");
+                   const bool has_tags = JsonHasKey(request.body, "tags");
+                   if (!has_title && !has_tags) {
+                       return ErrorJson(http::Status::BadRequest, "no_fields",
+                                        "请提供 title 或 tags");
+                   }
+                   std::string title = video->title;
+                   if (has_title) {
+                       title = Trim(JsonField(request.body, "title"));
+                       if (!ValidTitle(title)) {
+                           return ErrorJson(http::Status::BadRequest, "invalid_title",
+                                            "标题需 2-100 个字符");
+                       }
+                   }
+                   std::vector<std::string> tags = video->tags;
+                   if (has_tags) {
+                       tags = JsonStringArray(request.body, "tags");
+                       if (tags.empty()) {
+                           tags = ParseTags(JsonField(request.body, "tags"));
+                       }
+                       if (tags.empty() || tags.size() > 5) {
+                           return ErrorJson(http::Status::BadRequest, "invalid_tags",
+                                            "标签需 1-5 个");
+                       }
+                       for (const std::string& tag : tags) {
+                           const int length = Utf8Length(tag);
+                           if (length < 1 || length > 20) {
+                               return ErrorJson(http::Status::BadRequest,
+                                                "invalid_tag_length",
+                                                "单个标签需 1-20 个字符");
+                           }
+                       }
+                   }
+                   std::string error;
+                   if (!dao().UpdateVideoMeta(video_id, auth->user_id, title, tags,
+                                              &error)) {
+                       const http::Status status =
+                           error == "forbidden" ? http::Status::Forbidden
+                           : error == "video_not_found" ? http::Status::NotFound
+                                                        : http::Status::InternalError;
+                       return ErrorJson(status, error.empty() ? "update_failed" : error,
+                                        "编辑失败");
+                   }
+                   const auto updated = dao().GetVideo(video_id);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"video\":" +
+                                   (updated ? VideoJson(*updated, false)
+                                            : std::string("null")) + "}");
+               });
+
+    router.Add(http::Method::Delete, "/api/videos/:id",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t video_id = ParamInt(params, "id");
+                   std::string prev_status;
+                   std::string error;
+                   if (!dao().SoftDeleteVideo(video_id, auth->user_id, &prev_status,
+                                              &error)) {
+                       const http::Status status =
+                           error == "forbidden" ? http::Status::Forbidden
+                           : error == "video_not_found" ? http::Status::NotFound
+                           : error == "already_deleted"
+                               ? http::Status::Conflict
+                               : http::Status::InternalError;
+                       return ErrorJson(status, error.empty() ? "delete_failed" : error,
+                                        "删除失败");
+                   }
+                   const VideoDeletionInfo deletion = dao().GetVideoDeletion(video_id);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"status\":\"deleted\",\"prev_status\":\"" +
+                                   JsonEscape(prev_status) +
+                                   "\",\"deleted_at\":" +
+                                   std::to_string(deletion.deleted_at) +
+                                   ",\"purge_at\":" + std::to_string(deletion.purge_at) +
+                                   ",\"recycle_days\":7}");
+               });
+
+    router.Add(http::Method::Post, "/api/videos/:id/restore",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t video_id = ParamInt(params, "id");
+                   std::string error;
+                   if (!dao().RestoreVideo(video_id, auth->user_id, &error)) {
+                       const http::Status status =
+                           error == "forbidden" ? http::Status::Forbidden
+                           : error == "not_in_recycle_bin" ? http::Status::NotFound
+                           : error == "recycle_expired"
+                               ? http::Status::Conflict
+                               : http::Status::InternalError;
+                       return ErrorJson(status,
+                                        error.empty() ? "restore_failed" : error,
+                                        "恢复失败");
+                   }
+                   const auto video = dao().GetVideo(video_id);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"video\":" +
+                                   (video ? VideoJson(*video, false)
+                                          : std::string("null")) + "}");
+               });
+
+    router.Add(http::Method::Get, "/api/users/me/recycle-bin",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const int limit = static_cast<int>(QueryInt(request, "limit", 20));
+                   return Json(http::Status::Ok,
+                               VideoListJson(dao().ListRecycleBin(auth->user_id, limit)));
+               });
+
+    // ================= 6.3 私信 =================
+
+    router.Add(http::Method::Post, "/api/messages",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t to_user_id = JsonInt(request.body, "to_user_id", 0);
+                   if (to_user_id <= 0) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_to_user",
+                                        "请提供 to_user_id");
+                   }
+                   const std::string content = Trim(JsonField(request.body, "content"));
+                   const int length = Utf8Length(content);
+                   if (length < 1 || length > 500) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_content",
+                                        "私信需 1-500 个字符");
+                   }
+                   std::string error;
+                   const auto message = dao().SendMessage(auth->user_id, to_user_id,
+                                                          content, &error);
+                   if (!message) {
+                       const http::Status status =
+                           error == "user_not_found" ? http::Status::NotFound
+                           : error == "blocked" ? http::Status::Forbidden
+                           : error == "cannot_message_self"
+                               ? http::Status::BadRequest
+                               : http::Status::InternalError;
+                       return ErrorJson(status,
+                                        error.empty() ? "send_failed" : error,
+                                        "发送失败");
+                   }
+                   return Json(http::Status::Created,
+                               "{\"ok\":true,\"message\":" +
+                                   DirectMessageJson(*message) + "}");
+               });
+
+    router.Add(http::Method::Get, "/api/messages/conversations",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const int limit = static_cast<int>(QueryInt(request, "limit", 30));
+                   const auto conversations =
+                       dao().ListConversations(auth->user_id, limit);
+                   std::string body = "{\"count\":" +
+                                      std::to_string(conversations.size()) +
+                                      ",\"unread\":" +
+                                      std::to_string(dao().UnreadMessages(auth->user_id)) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < conversations.size(); ++i) {
+                       if (i != 0) body += ',';
+                       body += ConversationJson(conversations[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, body);
+               });
+
+    router.Add(http::Method::Get, "/api/messages/:user_id",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t peer_id = ParamInt(params, "user_id");
+                   const auto peer = dao().GetUser(peer_id);
+                   if (!peer) {
+                       return ErrorJson(http::Status::NotFound, "user_not_found");
+                   }
+                   if (dao().IsBlocked(auth->user_id, peer_id)) {
+                       return ErrorJson(http::Status::Forbidden, "blocked",
+                                        "你们之间存在拉黑关系，无法查看私信");
+                   }
+                   const int limit = static_cast<int>(QueryInt(request, "limit", 30));
+                   const auto before_id = QueryInt(request, "before_id", 0);
+                   const bool mark_read = QueryInt(request, "mark_read", 1) != 0;
+                   auto messages = dao().ListMessages(auth->user_id, peer_id, limit,
+                                                      before_id, mark_read);
+                   std::reverse(messages.begin(), messages.end());
+                   std::string body =
+                       "{\"peer\":{\"id\":" + std::to_string(peer->id) +
+                       ",\"nickname\":\"" + JsonEscape(peer->nickname) +
+                       "\",\"avatar\":\"" + JsonEscape(peer->avatar_path) +
+                       "\"},\"count\":" + std::to_string(messages.size()) +
+                       ",\"unread\":" +
+                       std::to_string(dao().UnreadMessages(auth->user_id)) +
+                       ",\"items\":[";
+                   for (std::size_t i = 0; i < messages.size(); ++i) {
+                       if (i != 0) body += ',';
+                       body += DirectMessageJson(messages[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, body);
+               });
+
+    router.Add(http::Method::Post, "/api/messages/:user_id/read",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t peer_id = ParamInt(params, "user_id");
+                   dao().ListMessages(auth->user_id, peer_id, 1, 0, true);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"unread\":" +
+                                   std::to_string(dao().UnreadMessages(auth->user_id)) +
+                                   "}");
+               });
+
+    // ================= 6.4 免打扰（只存储 + 查询） =================
+
+    router.Add(http::Method::Get, "/api/users/me/notifications",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   return Json(http::Status::Ok,
+                               NotificationSettingsJson(
+                                   dao().GetNotificationSettings(auth->user_id)));
+               });
+
+    router.Add(http::Method::Put, "/api/users/me/notifications",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const NotificationSettings current =
+                       dao().GetNotificationSettings(auth->user_id);
+                   const bool enabled = CJsonBool(request.body, "dnd_enabled",
+                                                 current.dnd_enabled);
+                   std::string start = Trim(JsonField(request.body, "dnd_start"));
+                   std::string end = Trim(JsonField(request.body, "dnd_end"));
+                   if (start.empty()) start = current.dnd_start;
+                   if (end.empty()) end = current.dnd_end;
+                   if (!ValidClock(start) || !ValidClock(end)) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_dnd",
+                                        "dnd_start/dnd_end 需为 HH:MM");
+                   }
+                   if (start == end) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_dnd",
+                                        "免打扰起止时间不能相同");
+                   }
+                   std::string error;
+                   if (!dao().SaveNotificationSettings(auth->user_id, enabled, start,
+                                                       end, &error)) {
+                       return ErrorJson(http::Status::InternalError, "save_failed",
+                                        error);
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"settings\":" +
+                                   NotificationSettingsJson(
+                                       dao().GetNotificationSettings(auth->user_id)) +
+                                   "}");
+               });
+
+    // ================= 9.2 人审队列（仅管理员） =================
+
+    router.Add(http::Method::Get, "/api/admin/whoami",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const auto user = dao().GetUser(auth->user_id);
+                   const bool admin = user && IsAdminAccount(user->username);
+                   return Json(http::Status::Ok,
+                               "{\"is_admin\":" +
+                                   std::string(admin ? "true" : "false") +
+                                   ",\"user_id\":" + std::to_string(auth->user_id) +
+                                   ",\"username\":\"" +
+                                   JsonEscape(user ? user->username : std::string()) +
+                                   "\"}");
+               });
+
+    router.Add(http::Method::Get, "/api/admin/review/queue",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   if (!IsAdmin(dao(), auth->user_id)) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden_admin",
+                                        "仅管理员可访问");
+                   }
+                   dao().SyncReviewQueue();
+                   std::string status = request.query_value("status");
+                   if (status.empty()) {
+                       status = "pending";
+                   }
+                   if (status == "all") {
+                       status.clear();
+                   }
+                   const int limit = static_cast<int>(QueryInt(request, "limit", 50));
+                   const auto items = dao().ListReviewQueue(status, limit);
+                   std::string body = "{\"count\":" + std::to_string(items.size()) +
+                                      ",\"status\":\"" + JsonEscape(status) +
+                                      "\",\"items\":[";
+                   for (std::size_t i = 0; i < items.size(); ++i) {
+                       if (i != 0) body += ',';
+                       body += ReviewItemJson(items[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, body);
+               });
+
+    router.Add(http::Method::Get, "/api/admin/review/reasons",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   if (!IsAdmin(dao(), auth->user_id)) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden_admin",
+                                        "仅管理员可访问");
+                   }
+                   std::string body = "{\"reasons\":[";
+                   for (std::size_t i = 0;
+                        i < sizeof(kReviewReasonTemplates) /
+                                sizeof(kReviewReasonTemplates[0]);
+                        ++i) {
+                       if (i != 0) body += ',';
+                       body += "\"" +
+                               JsonEscape(kReviewReasonTemplates[i]) + "\"";
+                   }
+                   body +=
+                       "],\"report_reasons\":[\"porn\",\"violence\",\"infringement\","
+                       "\"spam\"]}";
+                   return Json(http::Status::Ok, body);
+               });
+
+    router.Add(http::Method::Post, "/api/admin/review/:id/approve",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   if (!IsAdmin(dao(), auth->user_id)) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden_admin",
+                                        "仅管理员可访问");
+                   }
+                   const std::int64_t review_id = ParamInt(params, "id");
+                   std::string error;
+                   if (!dao().ReviewAction(review_id, auth->user_id, true, "", &error)) {
+                       const http::Status status =
+                           error == "review_not_found" ? http::Status::NotFound
+                                                       : http::Status::InternalError;
+                       return ErrorJson(status, error, "审核失败");
+                   }
+                   const auto item = dao().GetReviewItem(review_id);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"review\":" +
+                                   (item ? ReviewItemJson(*item)
+                                         : std::string("null")) + "}");
+               });
+
+    router.Add(http::Method::Post, "/api/admin/review/:id/reject",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   if (!IsAdmin(dao(), auth->user_id)) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden_admin",
+                                        "仅管理员可访问");
+                   }
+                   std::string reason = Trim(JsonField(request.body, "reason"));
+                   if (reason.empty()) {
+                       reason = "不符合社区规范";
+                   }
+                   if (Utf8Length(reason) > 100) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_reason",
+                                        "驳回原因最多 100 字");
+                   }
+                   const std::int64_t review_id = ParamInt(params, "id");
+                   std::string error;
+                   if (!dao().ReviewAction(review_id, auth->user_id, false, reason,
+                                           &error)) {
+                       const http::Status status =
+                           error == "review_not_found" ? http::Status::NotFound
+                                                       : http::Status::InternalError;
+                       return ErrorJson(status, error, "审核失败");
+                   }
+                   const auto item = dao().GetReviewItem(review_id);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"review\":" +
+                                   (item ? ReviewItemJson(*item)
+                                         : std::string("null")) + "}");
+               });
+
+    // ================= 9.3 举报 + 回执 =================
+
+    router.Add(http::Method::Post, "/api/reports",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::string target_type =
+                       Trim(JsonField(request.body, "target_type"));
+                   const std::int64_t target_id = JsonInt(request.body, "target_id", 0);
+                   const std::string reason = Trim(JsonField(request.body, "reason"));
+                   const std::string detail = Trim(JsonField(request.body, "detail"));
+                   if (Utf8Length(detail) > 200) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_detail",
+                                        "补充说明最多 200 字");
+                   }
+                   std::string error;
+                   const auto report = dao().CreateReport(
+                       auth->user_id, target_type, target_id, reason, detail, &error);
+                   if (!report) {
+                       const http::Status status =
+                           error == "target_not_found" ? http::Status::NotFound
+                           : error == "invalid_target_type" || error == "invalid_reason"
+                               ? http::Status::BadRequest
+                               : http::Status::InternalError;
+                       return ErrorJson(status,
+                                        error.empty() ? "report_failed" : error,
+                                        "举报失败");
+                   }
+                   return Json(http::Status::Created,
+                               "{\"ok\":true,\"report\":" + ReportJson(*report) +
+                                   ",\"receipt\":\"R-" +
+                                   std::to_string(report->id) +
+                                   "\",\"sla_hours\":24}");
+               });
+
+    router.Add(http::Method::Get, "/api/reports/:id",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const auto report = dao().GetReport(ParamInt(params, "id"));
+                   if (!report) {
+                       return ErrorJson(http::Status::NotFound, "report_not_found");
+                   }
+                   if (report->reporter_id != auth->user_id &&
+                       !IsAdmin(dao(), auth->user_id)) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden",
+                                        "只能查看自己的举报回执");
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"report\":" + ReportJson(*report) + "}");
+               });
+
+    router.Add(http::Method::Get, "/api/admin/reports",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   if (!IsAdmin(dao(), auth->user_id)) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden_admin",
+                                        "仅管理员可访问");
+                   }
+                   std::string status = request.query_value("status");
+                   if (status.empty()) {
+                       status = "pending";
+                   }
+                   if (status == "all") {
+                       status.clear();
+                   }
+                   const int limit = static_cast<int>(QueryInt(request, "limit", 50));
+                   const auto reports = dao().ListReports(status, limit);
+                   std::string body = "{\"count\":" +
+                                      std::to_string(reports.size()) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < reports.size(); ++i) {
+                       if (i != 0) body += ',';
+                       body += ReportJson(reports[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, body);
+               });
+
+    router.Add(http::Method::Post, "/api/admin/reports/:id/handle",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   if (!IsAdmin(dao(), auth->user_id)) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden_admin",
+                                        "仅管理员可访问");
+                   }
+                   std::string action = Trim(JsonField(request.body, "action"));
+                   if (action.empty()) {
+                       action = "dismiss";
+                   }
+                   std::string note = Trim(JsonField(request.body, "note"));
+                   if (note.empty()) {
+                       note = action == "remove" ? "内容违规，已下架" : "已核实处理";
+                   }
+                   if (Utf8Length(note) > 200) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_note",
+                                        "处理说明最多 200 字");
+                   }
+                   const std::int64_t report_id = ParamInt(params, "id");
+                   std::string error;
+                   if (!dao().HandleReport(report_id, auth->user_id, action, note,
+                                           &error)) {
+                       const http::Status status =
+                           error == "report_not_found" ? http::Status::NotFound
+                           : error == "already_handled" ? http::Status::Conflict
+                           : error == "invalid_action" ? http::Status::BadRequest
+                                                       : http::Status::InternalError;
+                       return ErrorJson(status, error, "处理失败");
+                   }
+                   const auto report = dao().GetReport(report_id);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"report\":" +
+                                   (report ? ReportJson(*report)
+                                           : std::string("null")) + "}");
+               });
+
+    // ================= 9.4 拉黑 =================
+
+    router.Add(http::Method::Post, "/api/users/:id/block",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   bool created = false;
+                   std::string error;
+                   if (!dao().BlockUser(auth->user_id, ParamInt(params, "id"), &created,
+                                        &error)) {
+                       const http::Status status =
+                           error == "user_not_found" ? http::Status::NotFound
+                           : error == "cannot_block_self" ? http::Status::BadRequest
+                                                          : http::Status::InternalError;
+                       return ErrorJson(status, error, "拉黑失败");
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"blocked\":true,\"created\":" +
+                                   std::string(created ? "true" : "false") + "}");
+               });
+
+    router.Add(http::Method::Delete, "/api/users/:id/block",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   bool removed = false;
+                   if (!dao().UnblockUser(auth->user_id, ParamInt(params, "id"),
+                                          &removed)) {
+                       return ErrorJson(http::Status::InternalError, "unblock_failed",
+                                        dao().LastError());
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"blocked\":false,\"removed\":" +
+                                   std::string(removed ? "true" : "false") + "}");
+               });
+
+    router.Add(http::Method::Get, "/api/users/me/blocks",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   return Json(http::Status::Ok,
+                               ListJson(dao().ListBlockedUsers(auth->user_id)));
+               });
+
+    // ================= 9.5 青少年模式（简单版） =================
+
+    router.Add(http::Method::Get, "/api/users/me/teen-mode",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   return Json(http::Status::Ok,
+                               TeenModeJson(dao().GetTeenMode(auth->user_id)));
+               });
+
+    router.Add(http::Method::Put, "/api/users/me/teen-mode",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const TeenModeSettings current = dao().GetTeenMode(auth->user_id);
+                   const bool enabled =
+                       CJsonBool(request.body, "enabled", current.enabled);
+                   std::int64_t minutes =
+                       JsonInt(request.body, "daily_limit_minutes",
+                               current.daily_limit_minutes);
+                   if (minutes < 0 || minutes > 180) {
+                       return ErrorJson(http::Status::BadRequest,
+                                        "invalid_daily_limit",
+                                        "每日时长限制需在 0-180 分钟");
+                   }
+                   std::string error;
+                   if (!dao().SaveTeenMode(auth->user_id, enabled,
+                                           static_cast<int>(minutes), &error)) {
+                       return ErrorJson(http::Status::InternalError, "save_failed",
+                                        error);
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"teen_mode\":" +
+                                   TeenModeJson(dao().GetTeenMode(auth->user_id)) +
+                                   "}");
                });
 
     router.Add(http::Method::Get, "/api/routes", [&router](const http::Request&, const PathParams&) {
