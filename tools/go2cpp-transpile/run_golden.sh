@@ -197,6 +197,57 @@ if grep -q "http::Status::OK" "$HT/main.cpp" 2>/dev/null; then pass "http status
 if grep -q "server.Start()" "$HT/main.cpp" 2>/dev/null; then pass "http start"; else fail "http start"; fi
 if grep -q "server.Stop()" "$HT/main.cpp" 2>/dev/null; then pass "http stop"; else fail "http stop"; fi
 
+# Phase D：真实起 C++ HTTP server（端口 30010）-> curl 两个路由 -> 清理。
+HTTP_BIN="$HT/httpbin"
+HTTP_PID=""
+cleanup_http() {
+  if [ -n "$HTTP_PID" ] && kill -0 "$HTTP_PID" 2>/dev/null; then
+    kill -TERM "$HTTP_PID" 2>/dev/null
+    sleep 0.3
+    kill -KILL "$HTTP_PID" 2>/dev/null
+  fi
+}
+trap cleanup_http EXIT
+HTTP_LINK_DIR="${GO2CPP_BUILD_DIR:-$ROOT/.build-p204}"
+if [ -f "$HTTP_LINK_DIR/libgo2cpp_bento_http.a" ]; then
+  if "$CXX" -std=c++20 -I"$ROOT/include" "$HT/main.cpp" \
+      -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+      -lgo2cpp_bento_http -lgo2cpp_bento -lgo2cpp_bento_error \
+      -lgo2cpp_network -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+      -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+      -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+      -lpthread -o "$HTTP_BIN" 2>"$HT/link.log"; then
+    pass "http link"
+    "$HTTP_BIN" >"$HT/server.log" 2>&1 &
+    HTTP_PID=$!
+    READY=0
+    for _ in $(seq 1 50); do
+      if curl -s -m 1 -o /dev/null "http://127.0.0.1:30010/ping" 2>/dev/null; then
+        READY=1
+        break
+      fi
+      sleep 0.1
+    done
+    if [ "$READY" -eq 1 ]; then pass "http ready"; else fail "http ready"; fi
+    H=$(curl -s -m 5 "http://127.0.0.1:30010/hello" 2>/dev/null)
+    PONG=$(curl -s -m 5 "http://127.0.0.1:30010/ping" 2>/dev/null)
+    CODE=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:30010/hello" 2>/dev/null)
+    CT=$(curl -s -m 5 -o /dev/null -w '%{content_type}' "http://127.0.0.1:30010/hello" 2>/dev/null)
+    cleanup_http
+    HTTP_PID=""
+    if [ "$H" = "hello from go2cpp" ]; then pass "http /hello body"; else fail "http /hello body"; fi
+    if [ "$PONG" = "pong" ]; then pass "http /ping body"; else fail "http /ping body"; fi
+    if [ "$CODE" = "200" ]; then pass "http status 200"; else fail "http status 200"; fi
+    case "$CT" in
+      text/plain*) pass "http content-type" ;;
+      *) fail "http content-type" ;;
+    esac
+  else
+    fail "http link"
+    head -5 "$HT/link.log" 2>/dev/null || true
+  fi
+fi
+
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then
   exit 1
