@@ -24,6 +24,7 @@ type listPackage struct {
 	Name       string
 	GoFiles    []string
 	CgoFiles   []string
+	SFiles     []string
 	Imports    []string
 	Standard   bool
 	Module     *struct {
@@ -88,6 +89,10 @@ func LoadProject(srcDir string) (*Project, error) {
 	if len(pkg.CgoFiles) > 0 {
 		at := relPos(absSrc, filepath.Join(pkg.Dir, pkg.CgoFiles[0]))
 		return nil, unsupported(at, "cgo（%s 使用了 CgoFiles）", pkg.ImportPath)
+	}
+	if len(pkg.SFiles) > 0 {
+		at := relPos(absSrc, filepath.Join(pkg.Dir, pkg.SFiles[0]))
+		return nil, unsupported(at, "汇编文件（%s 含 %d 个 .s，平台相关机器码，无法静态转译）", pkg.ImportPath, len(pkg.SFiles))
 	}
 	if len(pkg.GoFiles) == 0 {
 		return nil, fmt.Errorf("包 %s 没有可编译的 .go 文件", pkg.ImportPath)

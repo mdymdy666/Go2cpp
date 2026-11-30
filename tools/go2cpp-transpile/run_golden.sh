@@ -113,6 +113,7 @@ negative neg_reflect "main.go:3"
 negative neg_cgo "main.go:1"
 negative neg_select "main.go:4"
 negative neg_time_after 'import "time"'
+negative neg_asm "main.s:1"
 
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then
