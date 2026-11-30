@@ -33,7 +33,7 @@ func TranspileTCPPackage(project *Project, module, outDir string) (int, error) {
 		return 0, err
 	}
 	files := map[string]string{
-		"main.cpp":      buildTCPMain(project, port),
+		"main.cpp":       buildTCPMain(project, port),
 		"CMakeLists.txt": buildTCPCMake(module),
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
@@ -122,7 +122,8 @@ func buildTCPMain(project *Project, port int) string {
 	b.WriteString("    std::thread([conn]() {\n      char buf[128];\n")
 	b.WriteString("      auto r = conn->recv(buf, sizeof(buf) - 1);\n")
 	b.WriteString("      if (r.ok() && r.transferred > 0) {\n        conn->send(buf, static_cast<std::size_t>(r.transferred));\n      }\n")
-	b.WriteString("      conn->close();\n    }).detach();\n  }\n}\n")
+	b.WriteString("      // 不主动 close：由客户端关闭，避免服务端监听端口进入 TIME_WAIT。\n")
+	b.WriteString("    }).detach();\n  }\n}\n")
 	return b.String()
 }
 

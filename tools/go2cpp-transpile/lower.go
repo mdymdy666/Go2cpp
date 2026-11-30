@@ -25,17 +25,18 @@ type CppFunc struct {
 
 // CppPackage 是 emit.go 的输入。
 type CppPackage struct {
-	Name       string
-	Namespace  string
-	FileBase   string
-	ImportPath string
-	SrcDir     string
-	Module     string
-	Deps       []string
-	StdImports []string
-	Funcs      []*CppFunc
-	HasMain    bool
-	HasGo      bool
+	Name        string
+	Namespace   string
+	FileBase    string
+	ImportPath  string
+	SrcDir      string
+	Module      string
+	Deps        []string
+	StdImports  []string
+	NeedsStdlib bool
+	Funcs       []*CppFunc
+	HasMain     bool
+	HasGo       bool
 }
 
 // LowerPackage 把 Typed IR 转成 C++ 函数体。本轮包含两条 lowering：
@@ -43,12 +44,13 @@ type CppPackage struct {
 //  2. make/close/send/recv/range-over-chan -> go::Chan<T> 的 Make/Close/Send/Recv。
 func LowerPackage(pkg *Package, namespaces map[string]string) (*CppPackage, error) {
 	cpp := &CppPackage{
-		Name:       pkg.Name,
-		Namespace:  chooseNamespace(pkg, namespaces),
-		FileBase:   pkg.Name,
-		ImportPath: pkg.ImportPath,
-		HasMain:    pkg.HasMain,
-		HasGo:      pkg.HasGo,
+		Name:        pkg.Name,
+		Namespace:   chooseNamespace(pkg, namespaces),
+		FileBase:    pkg.Name,
+		ImportPath:  pkg.ImportPath,
+		HasMain:     pkg.HasMain,
+		HasGo:       pkg.HasGo,
+		NeedsStdlib: pkg.NeedsStdlib,
 	}
 	if cpp.FileBase == "" {
 		cpp.FileBase = "go2cpp_pkg"
@@ -63,6 +65,7 @@ func LowerPackage(pkg *Package, namespaces map[string]string) (*CppPackage, erro
 		}
 		cpp.Funcs = append(cpp.Funcs, f)
 	}
+	cpp.NeedsStdlib = pkg.NeedsStdlib
 	return cpp, nil
 }
 
@@ -225,6 +228,11 @@ func (l *lowerer) stmt(s Stmt) error {
 
 func (l *lowerer) exprStmt(s *ExprStmt) error {
 	if call, ok := s.X.(*CallExpr); ok {
+		if sel, ok := call.Fun.(*SelectorExpr); ok && sel.X == nil && sel.PkgPath == "fmt" {
+			if sel.Sel == "Println" || sel.Sel == "Printf" {
+				return l.printCallTo(call, sel.Sel)
+			}
+		}
 		// once.Do(func(){...}) -> once.DoNoThrow([&captures]() {...})，贴近 Go 的 panic 语义。
 		if sel, ok := call.Fun.(*SelectorExpr); ok && sel.X != nil && len(call.Args) == 1 {
 			if key, ok := stdMethodKey(sel.X.Type(), sel.Sel); ok && key == "sync.Once.Do" {
@@ -955,6 +963,12 @@ func (l *lowerer) expr(e Expr) (string, error) {
 }
 
 func (l *lowerer) call(c *CallExpr) (string, error) {
+	// P2：fmt/strings/strconv/errors 的已登记函数直接生成等价 C++ 表达式。
+	if sel, ok := c.Fun.(*SelectorExpr); ok && sel.X == nil {
+		if expr, handled, err := l.stdlibCall(sel.PkgPath, sel.Sel, c); handled {
+			return expr, err
+		}
+	}
 	// ctx.Done()/ctx.Err() 映射为 go::Done(ctx)/go::Err(ctx)，不能再拼一层调用括号。
 	if sel, ok := c.Fun.(*SelectorExpr); ok && sel.X != nil {
 		if key, ok := stdMethodKey(sel.X.Type(), sel.Sel); ok {
@@ -1043,6 +1057,10 @@ func cppType(t types.Type, at Pos) (string, error) {
 	switch tt := t.(type) {
 	case *types.Named:
 		obj := tt.Obj()
+		// Go 的 error 接口在生成侧退化为消息字符串（差异见 deviations）。
+		if obj.Pkg() == nil && obj.Name() == "error" {
+			return "std::string", nil
+		}
 		if obj.Pkg() != nil {
 			if cpp, ok := stdTypeName(obj.Pkg().Path(), obj.Name()); ok {
 				return cpp, nil

@@ -118,6 +118,7 @@ positive http_client
 positive tcp_client
 positive http_post
 positive select_nil
+positive stdlib
 negative neg_reflect "main.go:3"
 negative neg_cgo "main.go:1"
 negative neg_select "main.go:4"
@@ -405,6 +406,27 @@ if [ -f "$HTTP_LINK_DIR/libgo2cpp_channel.so" ]; then
 done" ]; then pass "select_nil run"; else fail "select_nil run"; fi
   else
     fail "select_nil link"
+  fi
+fi
+
+
+SD="$OUT/stdlib/gen"
+if grep -q "go2cpp_transpile_stdlib::trim_space" "$SD/main.cpp" 2>/dev/null; then pass "stdlib strings.TrimSpace"; else fail "stdlib strings.TrimSpace"; fi
+if grep -q "go2cpp_transpile_stdlib::go_sprintf" "$SD/main.cpp" 2>/dev/null; then pass "stdlib fmt.Sprintf/Printf"; else fail "stdlib fmt.Sprintf/Printf"; fi
+if grep -q "std::to_string" "$SD/main.cpp" 2>/dev/null; then pass "stdlib strconv.Itoa"; else fail "stdlib strconv.Itoa"; fi
+if [ -f "$HTTP_LINK_DIR/libgo2cpp_sync.so" ]; then
+  if "$CXX" -std=c++20 -I"$ROOT/include" "$SD/main.cpp" \
+      -L"$HTTP_LINK_DIR" -Wl,-rpath,"$HTTP_LINK_DIR" \
+      -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_io -lgo2cpp_channel \
+      -lgo2cpp_context -lgo2cpp_error -lgo2cpp_log -lgo2cpp_config -lgo2cpp_hash \
+      -lgo2cpp_sync -lgo2cpp_platform -lgo2cpp_net_addr -lgo2cpp_hook \
+      -lpthread -o "$SD/stdlibbin" 2>"$SD/link.log"; then
+    pass "stdlib link"
+    CPPOUT=$("$SD/stdlibbin" 2>&1)
+    GOOUT=$(cd "$HERE/testdata/stdlib" && /usr/local/go/bin/go run . 2>&1)
+    if [ "$CPPOUT" = "$GOOUT" ]; then pass "stdlib output match"; else fail "stdlib output match"; fi
+  else
+    fail "stdlib link"
   fi
 fi
 

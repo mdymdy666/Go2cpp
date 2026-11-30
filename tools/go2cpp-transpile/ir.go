@@ -54,12 +54,13 @@ func posOf(fset *token.FileSet, srcDir string, p token.Pos) Pos {
 // ---------------------------------------------------------------------------
 
 type Package struct {
-	Name       string
-	SrcDir     string
-	ImportPath string
-	Funcs      []*Func
-	HasMain    bool
-	HasGo      bool
+	Name        string
+	SrcDir      string
+	ImportPath  string
+	Funcs       []*Func
+	HasMain     bool
+	HasGo       bool
+	NeedsStdlib bool // lowering 用到了内联标准库 helper
 }
 
 type Func struct {
