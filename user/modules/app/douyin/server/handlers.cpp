@@ -362,6 +362,28 @@ bool ContainsFold(std::string_view haystack, std::string_view needle) {
     return LowerAscii(haystack).find(LowerAscii(needle)) != std::string::npos;
 }
 
+/// @brief 去掉正文里的 #话题 片段（保留其余文字），供简介匹配使用（BUG-7）。
+std::string StripHashtags(std::string_view text) {
+    std::string out;
+    bool in_tag = false;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char ch = text[i];
+        if (in_tag) {
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+                in_tag = false;
+                out.push_back(' ');
+            }
+            continue;
+        }
+        if (ch == '#') {
+            in_tag = true;
+            continue;
+        }
+        out.push_back(ch);
+    }
+    return out;
+}
+
 /// @brief 去掉开头的 # 与空白，兼容 `#旅行` 形式的标签搜索。
 std::string StripHash(std::string_view text) {
     std::size_t begin = 0;
@@ -1288,8 +1310,9 @@ void Api::Register(Router& router) {
         std::vector<Video> published = dao().ListFeed(5000, 0, viewer_id);
         std::vector<Video> hits;
         for (const Video& video : published) {
+            // 标题 / 作者 / 标签是强关联；简介先剥离 #话题 再匹配，
+            // 否则 seed 里随机的「#美食 #日常」会让无关视频命中（BUG-7）。
             bool matched = ContainsFold(video.title, query) ||
-                           ContainsFold(video.description, query) ||
                            ContainsFold(video.author_nickname, query);
             if (!matched) {
                 for (const std::string& tag : video.tags) {
@@ -1298,6 +1321,9 @@ void Api::Register(Router& router) {
                         break;
                     }
                 }
+            }
+            if (!matched) {
+                matched = ContainsFold(StripHashtags(video.description), query);
             }
             if (matched) {
                 hits.push_back(video);
