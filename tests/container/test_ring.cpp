@@ -380,6 +380,33 @@ void TestDeleteRingNull() {
 }
 
 /**
+ * @brief D6 回归：Move 的超大 n 先按环长取模，不得执行 2^63 次迭代。
+ * @details 旧实现 `for (; n < 0; ++n)` 在 `n == INT64_MIN` 时循环 2^63 次，
+ *          无 UB 但 CPU 挂死。修复后步数先 `n %= Len()`，等价于短步长。
+ */
+void TestMoveLargeN() {
+    go2cpp_container_test::Announce("ring: Move(INT64_MIN) bounded (D6)");
+    constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+    constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+    IntRing* ring = MakeN(10);  // 1..10
+    CONTAINER_REQUIRE(ring != nullptr);
+
+    // INT64_MIN % 10 == -8（C++ 取模符号随被除数）：1 后退 8 步到 3。
+    CONTAINER_CHECK(ring->Move(kMin) == ring->Move(kMin % 10));
+    CONTAINER_CHECK(ring->Move(kMin)->Value == 3);
+    // INT64_MAX % 10 == 7：1 前进 7 步到 8。
+    CONTAINER_CHECK(ring->Move(kMax) == ring->Move(kMax % 10));
+    CONTAINER_CHECK(ring->Move(kMax)->Value == 8);
+
+    // 单元素环：任何步长都回到自身。
+    IntRing single;
+    CONTAINER_CHECK(single.Move(kMin) == &single);
+    CONTAINER_CHECK(single.Move(kMax) == &single);
+
+    IntRing::DeleteRing(ring);
+}
+
+/**
  * @brief 覆盖 const 重载 Next()/Prev()：在 const Ring* 上直接调用。
  * @details 非 const 版本贯穿全部用例；const 版本此前无直接调用点。
  */
@@ -414,6 +441,7 @@ void RunRingTests() {
     TestDoOrder();
     TestUnlinkSubring();
     TestUnlinkLargeN();
+    TestMoveLargeN();
     TestSingleNodeDestructor();
     TestDeleteRingNull();
     TestConstAccessors();

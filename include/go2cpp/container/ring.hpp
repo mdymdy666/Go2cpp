@@ -191,10 +191,18 @@ class Ring {
     /**
      * @brief 沿环移动 n 步：n > 0 前进，n < 0 后退（对应 Go `Move`）。
      * @return 目标节点；`n == 0` 返回 `this`。
-     * @note 复杂度 O(|n|)（与 Go 实现一致；`Unlink` 内部依赖这一点）。
+     * @note 复杂度 O(Len() + |n mod Len|)。先把步数对环长取模，因此
+     *       `n == INT64_MIN` 不会尝试 2^63 次迭代（旧实现的挂死点，D6）。
      */
     Ring* Move(std::int64_t n) noexcept {
         Ring* node = this;
+        if (n == 0) {
+            return node;
+        }
+        // 环节点数受内存限制，实际远小于 INT64_MAX；取模把步数压到
+        // (-Len, Len)，`INT64_MIN % Len` 在 C++ 中也不会溢出。
+        const std::int64_t len = static_cast<std::int64_t>(Len());
+        n %= len;
         if (n < 0) {
             for (; n < 0; ++n) {
                 node = node->m_prev;
