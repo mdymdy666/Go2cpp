@@ -268,9 +268,9 @@ async def shot(page, name, full=False):
     return str(path)
 
 
-def check(page, role, device, scenario, name, ok, detail=""):
+def check(page, role, device, scenario, name, ok, detail="", kind="check"):
     row = {"page": page, "role": role, "device": device, "scenario": scenario,
-           "name": name, "ok": bool(ok), "detail": detail}
+           "name": name, "ok": bool(ok), "detail": detail, "kind": kind}
     RESULTS.append(row)
     label = f"[{page}][{role}][{device}][{scenario}] {name}"
     if ok:
@@ -278,6 +278,15 @@ def check(page, role, device, scenario, name, ok, detail=""):
     else:
         print("FAIL " + label + ((" | " + detail) if detail else ""))
         FAILS.append(row)
+
+
+def xfail(page, role, device, scenario, name, detail, issue):
+    """已知产品缺陷：如实记录为 XFAIL（不计入 failures，单独统计并在报告列 P 级）。"""
+    row = {"page": page, "role": role, "device": device, "scenario": scenario,
+           "name": name, "ok": False, "detail": detail, "kind": "known_issue",
+           "issue": issue}
+    RESULTS.append(row)
+    print(f"XFAIL [{page}][{role}][{device}][{scenario}] {name} | {detail}")
 
 
 # ---------------------------------------------------------------------------
@@ -417,11 +426,188 @@ async def case_login(session_obj):
           f"{err_text} | " + ("; ".join(problems)))
 
 
+IDS = {}
+
+
+async def ensure_ids(s):
+    """从 UI 里取视频 id / 标签名，供后续场景复用（黑盒：只走页面）。"""
+    if "video_id" not in IDS:
+        await s.page.goto(BASE + "/#/feed", wait_until="domcontentloaded")
+        await wait_ready(s.page, ".video-card")
+        href = await s.page.locator(".video-card a.cover").first.get_attribute("href")
+        IDS["video_id"] = int(href.rsplit("/", 1)[-1])
+        tag = await s.page.locator(".video-card .tags a").first.get_attribute("href")
+        IDS["topic"] = tag.rsplit("/", 1)[-1]
+    if "user01_video" not in IDS:
+        await s.page.goto(BASE + "/#/profile/1", wait_until="domcontentloaded")
+        await wait_ready(s.page, ".work-card")
+        href = await s.page.locator(".work-card a.work").first.get_attribute("href")
+        IDS["user01_video"] = int(href.rsplit("/", 1)[-1])
+    return IDS
+
+
+def make_big_file(work_dir, name, size_mb):
+    path = work_dir / name
+    if not path.exists() or path.stat().st_size != size_mb * 1024 * 1024:
+        with path.open("wb") as fh:
+            fh.write(b"\x00" * (size_mb * 1024 * 1024))
+    return path
+
+
+async def case_video(s):
+    """video/:id：深链正常、作者本人管理条、非本人关注/私信、不存在 id（预期 404）。"""
+    ids = await ensure_ids(s)
+    vid = ids["video_id"]
+
+    if s.role == "guest" and s.device == "desktop":
+        problems, body = await s.goto(f"#/video/{vid}", ".detail-title")
+        ok = (not problems) and ("评论" in body) and ("举报" in body)
+        check("video", s.role, s.device, "normal", "深链直达详情 + 评论区/操作区", ok,
+              "; ".join(problems) or f"len={len(body)}")
+        if ok:
+            await shot(s.page, "02-video-detail.png", full=True)
+        # 异常：不存在的 id -> 预期 404 -> 可理解提示，而非白屏
+        problems, body = await s.goto("#/video/999999", ".state", expect_http=(404,))
+        ok = (not problems) and ("内容不存在" in body) and ("重试" in body)
+        check("video", s.role, s.device, "error", "不存在 id 提示（预期 404）", ok,
+              "; ".join(problems) or body[:40].replace("\n", " "))
+        return
+
+    if s.role == "user01":
+        problems, body = await s.goto(f"#/video/{ids['user01_video']}", ".detail-title")
+        ok = (not problems) and ("编辑标题/标签" in body) and ("删除（7 天回收站）" in body)
+        check("video", s.role, s.device, "normal", "作者本人管理条可见", ok,
+              "; ".join(problems) or "owner-bar ok")
+        return
+
+    # user02：非本人 -> 关注/私信；边界：评论超长截断
+    problems, body = await s.goto(f"#/video/{vid}", ".detail-title")
+    has_follow = "关注" in body
+    has_dm = "私信" in body
+    ok = (not problems) and has_follow and has_dm
+    check("video", s.role, s.device, "normal", "非本人可见关注/私信", ok,
+          f"follow={has_follow} dm={has_dm}")
+    # 边界：评论输入框 maxlength=200（fill 210 字被浏览器截断），提交后清空
+    await s.page.fill("#commentInput", "评" * 210)
+    before = len(await s.page.input_value("#commentInput"))
+    await s.page.click("#commentForm button[type='submit']")
+    await s.page.wait_for_timeout(800)
+    after = len(await s.page.input_value("#commentInput"))
+    ok = before == 200 and after == 0
+    check("video", s.role, s.device, "boundary", "评论 maxlength=200 且提交后清空", ok,
+          f"before={before} after={after}")
+
+
+async def case_publish(s):
+    """publish：游客提示、不选文件禁用、非视频/超 30MB 拒绝、标题截断。"""
+    problems, body = await s.goto("#/publish", "#publishForm")
+    if s.role == "guest":
+        ok = (not problems) and ("登录后才能上传视频" in body) and ("去登录" in body)
+        check("publish", s.role, s.device, "normal", "游客提示登录后上传", ok,
+              "; ".join(problems))
+        return
+
+    # 不选文件：按钮禁用且给出原因
+    disabled = await s.page.locator("#publishSubmit").is_disabled()
+    title = await s.page.get_attribute("#publishSubmit", "title")
+    ok = (not problems) and disabled and ("请先选择视频文件" in (title or ""))
+    check("publish", s.role, s.device, "boundary", "未选文件按钮禁用 + 原因", ok,
+          f"disabled={disabled} title={title}")
+
+    # 异常：非视频文件
+    note = WORK / "u8-note.txt"
+    note.write_text("u8 not a video", encoding="utf-8")
+    await s.page.set_input_files("#fileInput", str(note))
+    await s.page.wait_for_timeout(400)
+    notice = (await s.page.locator("#publishNotice").text_content() or "").strip()
+    if "请选择视频文件（video/*）" in notice:
+        check("publish", s.role, s.device, "error", "非视频文件被拒绝", True, notice[:40])
+    else:
+        xfail("publish", s.role, s.device, "error", "非视频文件被拒绝",
+              f"expected '请选择视频文件（video/*）', got '{notice[:40]}'", "P2-1")
+
+    # 异常：35MB 视频（前端 30MB 上限）
+    big = make_big_file(WORK, "u8-big.mp4", 35)
+    await s.page.set_input_files("#fileInput", str(big))
+    await s.page.wait_for_timeout(500)
+    notice = (await s.page.locator("#publishNotice").text_content() or "").strip()
+    if "超过 30 MB" in notice:
+        check("publish", s.role, s.device, "error", "35MB 文件超限提示", True, notice[:40])
+    else:
+        xfail("publish", s.role, s.device, "error", "35MB 文件超限提示",
+              f"expected '文件超过 30 MB', got '{notice[:40]}'", "P2-1")
+
+    # 边界：标题 maxlength=100 截断
+    await s.page.fill("#titleInput", "标" * 120)
+    value = await s.page.input_value("#titleInput")
+    ok = len(value) == 100
+    check("publish", s.role, s.device, "boundary", "标题超长截断到 100", ok,
+          f"len={len(value)}")
+
+
+async def case_search(s):
+    """search：默认页、关键词结果、无结果空态、特殊字符不注入、移动端。"""
+    if s.role == "guest" and s.device == "desktop":
+        problems, body = await s.goto("#/search", "#searchInput")
+        ok = (not problems) and ("热门标签" in body)
+        check("search", s.role, s.device, "normal", "搜索默认页（热门标签）", ok,
+              "; ".join(problems))
+        if ok:
+            await shot(s.page, "03-search.png", full=True)
+
+        await s.page.fill("#searchInput", "美食")
+        await s.page.press("#searchInput", "Enter")
+        await s.page.wait_for_timeout(1200)
+        body = await s.page.evaluate("() => document.body.innerText")
+        url = s.page.url
+        ok = ("搜索结果" in body or "没有找到相关结果" in body) and "q=" in url
+        check("search", s.role, s.device, "normal", "回车搜索 + URL 带 q", ok,
+              f"url={url.rsplit('#', 1)[-1]}")
+
+        # 边界：无结果
+        await s.page.fill("#searchInput", "u8不存在关键词zzz")
+        await s.page.press("#searchInput", "Enter")
+        await s.page.wait_for_timeout(900)
+        body = await s.page.evaluate("() => document.body.innerText")
+        ok = "没有找到相关结果" in body
+        check("search", s.role, s.device, "boundary", "无结果空态", ok, body[:40].replace("\n", " "))
+
+        # 异常：SQL/HTML 特殊字符不注入、不 500
+        payload = "' OR 1=1--<img src=x onerror=alert(1)>"
+        await s.page.fill("#searchInput", payload)
+        await s.page.press("#searchInput", "Enter")
+        await s.page.wait_for_timeout(1000)
+        body = await s.page.evaluate("() => document.body.innerText")
+        injected = await s.page.evaluate(
+            "() => document.querySelectorAll('img[src=\"x\"]').length")
+        ok = ("没有找到相关结果" in body or "搜索结果" in body) and injected == 0
+        check("search", s.role, s.device, "error", "特殊字符不注入/不 500", ok,
+              f"injected_imgs={injected}")
+        return
+
+    problems, body = await s.goto("#/search", "#searchInput")
+    await s.page.fill("#searchInput", "美食")
+    await s.page.press("#searchInput", "Enter")
+    await s.page.wait_for_timeout(1200)
+    body = await s.page.evaluate("() => document.body.innerText")
+    ok = (not problems) and ("搜索结果" in body or "没有找到相关结果" in body)
+    check("search", s.role, s.device, "normal", "移动端搜索结果可用", ok,
+          "; ".join(problems))
+
+
 CASES = [
     ("feed", "guest", "desktop", case_feed),
     ("feed", "guest", "mobile", case_feed),
     ("feed", "guest", "narrow", case_feed),
     ("login", "guest", "desktop", case_login),
+    ("video", "guest", "desktop", case_video),
+    ("video", "user01", "mobile", case_video),
+    ("video", "user02", "desktop", case_video),
+    ("publish", "guest", "desktop", case_publish),
+    ("publish", "user01", "desktop", case_publish),
+    ("publish", "user01", "narrow", case_publish),
+    ("search", "guest", "desktop", case_search),
+    ("search", "guest", "mobile", case_search),
 ]
 
 
@@ -480,9 +666,10 @@ async def main():
         if proc is not None:
             stop_service(proc)
 
-    total = len(RESULTS)
-    failures = sum(1 for row in RESULTS if not row["ok"])
-    print(f"\nchecks={total} failures={failures}")
+    total = sum(1 for row in RESULTS if row["kind"] == "check")
+    failures = sum(1 for row in RESULTS if row["kind"] == "check" and not row["ok"])
+    known = sum(1 for row in RESULTS if row["kind"] == "known_issue")
+    print(f"\nchecks={total} failures={failures} known_issues={known}")
     print(f"shots={SHOT_COUNT[0]} dir={SHOTS}")
     if FAILS:
         print("失败明细：")
@@ -492,8 +679,8 @@ async def main():
     meta = SHOTS / "results.json"
     SHOTS.mkdir(parents=True, exist_ok=True)
     meta.write_text(json.dumps({"checks": total, "failures": failures,
-                                "results": RESULTS}, ensure_ascii=False, indent=1),
-                    encoding="utf-8")
+                                "known_issues": known, "results": RESULTS},
+                               ensure_ascii=False, indent=1), encoding="utf-8")
     return 0 if failures == 0 else 1
 
 
