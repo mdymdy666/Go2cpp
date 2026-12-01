@@ -24,12 +24,14 @@
 | `sdl_render` | 真实 SDL 窗口 + vsync 渲染延迟 | 独立 CMake + 主构建 | [README](sdl_render/README.md) |
 | `bounded_queue` | 有界队列背压与 RSS 稳定性 | `build_and_run.sh` 直编（链接主构建库） | [README](bounded_queue/README.md) |
 
-## 单文件直编（config / reflect / distributed）
+## 单文件直编（config / reflect / distributed / hash / encoding）
 
 | 示例 | 验证什么 | 源文件（含模块实现） | README |
 | --- | --- | --- | --- |
 | `config/config_hot_reload.cpp` | `ConfigVar<T>` + 校验器 + INI 加载 + `StartWatcher` 热更新 | 示例 + `src/config/config.cpp` + 4 个 reflect 源文件 | [README](config/README.md) |
 | `reflect/reflect_json_demo.cpp` | `GO2CPP_REFLECT_FIELD` 字段枚举 + JSON 文本编解码往返 | 示例 + `src/reflect/{type,json,compress,codec}.cpp` | [README](reflect/README.md) |
+| `hash/sha256_demo.cpp` | SHA-256 一次性摘要 + 流式摘要，与 FIPS 向量对拍 | 示例 + `src/hash/{sha256,hash}.cpp` | [README](hash/README.md) |
+| `encoding/hex_base64_demo.cpp` | hex 大小写兼容往返 + std/raw-url base64 往返 | 示例 + `src/encoding/{hex,base64}.cpp` | [README](encoding/README.md) |
 | `distributed/metadata_store_demo.cpp` | 内存 `MetadataStore` 的 Put/Get/List/Watch/Delete | 示例 + `src/distributed/metadata_store.cpp` | [README](distributed/README.md) |
 
 三条命令均从仓库根目录执行，**不需要 CMake**；输出目录 `.build-example-*` 已被 `.gitignore` 忽略：
@@ -51,6 +53,19 @@ mkdir -p .build-example-reflect && g++ -std=c++17 -O2 -Iinclude \
   src/reflect/codec.cpp -pthread \
   -o .build-example-reflect/reflect_json_demo
 ./.build-example-reflect/reflect_json_demo
+
+# hash：SHA-256 一次性 + 流式摘要（与 FIPS 向量对拍）
+mkdir -p .build-example-hash && g++ -std=c++17 -O2 -Iinclude \
+  examples/hash/sha256_demo.cpp src/hash/sha256.cpp src/hash/hash.cpp \
+  -pthread -o .build-example-hash/sha256_demo
+./.build-example-hash/sha256_demo
+
+# encoding：hex / base64 编解码往返
+mkdir -p .build-example-encoding && g++ -std=c++17 -O2 -Iinclude \
+  examples/encoding/hex_base64_demo.cpp src/encoding/hex.cpp \
+  src/encoding/base64.cpp src/error/legacy.cpp -pthread \
+  -o .build-example-encoding/hex_base64_demo
+./.build-example-encoding/hex_base64_demo
 
 # distributed：MetadataStore KV + Watch（内存模式，无协调者进程）
 mkdir -p .build-example-distributed && g++ -std=c++17 -O2 -Iinclude \
