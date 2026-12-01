@@ -766,6 +766,24 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .toast[data-kind="ok"] { border-color: rgba(61, 220, 132, 0.45); }
 .toast[data-kind="err"] { border-color: rgba(254, 44, 85, 0.5); }
 
+/* ---------- 青少年模式提示条（F6：仅视觉与状态，不做时长限制） ---------- */
+.teen-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 10px 16px 0;
+  padding: 9px 12px;
+  border: 1px solid rgba(254, 204, 0, 0.45);
+  border-left: 3px solid #fecc00;
+  border-radius: 10px;
+  background: rgba(254, 204, 0, 0.12);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.teen-banner span { color: var(--muted); font-size: 12px; font-weight: 400; }
+
 /* ---------- 响应式 ---------- */
 @media (min-width: 700px) {
   .feed-grid { grid-template-columns: repeat(2, 1fr); }

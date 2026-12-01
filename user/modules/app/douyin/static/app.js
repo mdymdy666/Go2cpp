@@ -111,6 +111,8 @@ const state = {
   dmTimer: 0,
   // F5：详情页分享需要作者 id / 标题，视频页加载时缓存，避免分享弹窗再查一次。
   lastVideo: null,
+  // F6：青少年模式状态缓存（仅状态 + 视觉提示，不做真实时长限制）。
+  teenMode: null,
   blockedIds: [],
   isAdmin: false,
   adminTab: 'queue',
@@ -141,6 +143,8 @@ function meId() {
 function setAuth(token, user) {
   AUTH.token = token || '';
   AUTH.user = user || null;
+  // F6：切换账号后青少年模式缓存必须失效，避免把上一个账号的开关带到新会话。
+  state.teenMode = null;
   if (token) localStorage.setItem('douyin_token', token);
   else localStorage.removeItem('douyin_token');
   updateAuthEntry();
@@ -295,6 +299,30 @@ async function ensureAllVideos() {
 
 function userOf(video) {
   return state.users ? state.users.get(video.author_id) : null;
+}
+
+/* ---------------- F6：青少年模式（仅状态 + 视觉提示） ---------------- */
+
+/// 读取当前账号的青少年模式设置并缓存；未登录/旧 token 一律按关闭处理。
+async function ensureTeenMode() {
+  if (!AUTH.token) {
+    state.teenMode = { enabled: false };
+    return state.teenMode;
+  }
+  if (state.teenMode) return state.teenMode;
+  try {
+    state.teenMode = await api('/api/users/me/teen-mode', { allow401: true });
+  } catch (error) {
+    state.teenMode = { enabled: false };
+  }
+  return state.teenMode;
+}
+
+/// 只做视觉提示：如实说明本演示不按每日时长拦截播放。
+function teenBannerHtml() {
+  if (!state.teenMode || !state.teenMode.enabled) return '';
+  return `<div class="teen-banner" role="note">青少年模式 · 已开启
+    <span>本演示仅展示状态与提示，不限制实际观看时长</span></div>`;
 }
 
 /* ---------------- 三态视图 ---------------- */
@@ -463,13 +491,15 @@ function feedCard(video) {
 
 async function feedPage() {
   const tab = state.feed.tab === 'following' ? 'following' : 'recommend';
+  await ensureTeenMode();
   // BUG-9：从详情页后退时复用已加载列表与滚动位置，不重新生成推荐流。
   const cached = state.feedRestore && state.feed.tab === tab && state.feed.items.length > 0;
   if (cached) {
     const subtitle = tab === 'following'
       ? '关注作者的最新作品 · 时间倒序'
       : '热度 × 48h 时效衰减 · 新作者加权';
-    return pageHead(tab === 'following' ? '关注' : '推荐', subtitle, `共 ${state.feed.total} 条`) +
+    return teenBannerHtml() +
+      pageHead(tab === 'following' ? '关注' : '推荐', subtitle, `共 ${state.feed.total} 条`) +
       feedTabsHtml(tab) +
       `<div class="feed-grid" id="feedList">${state.feed.items.map(feedCard).join('')}</div>
        <div class="feed-more" id="feedSentinel">${state.feed.done ? `已经到底了 · 共 ${state.feed.count} 条` : '上滑加载更多'}</div>`;
@@ -516,7 +546,8 @@ async function feedPage() {
         tab === 'following'
           ? '<button class="primary-btn" type="button" data-action="feed-tab" data-tab="recommend">去看推荐</button>'
           : '<button class="primary-btn" type="button" data-action="reset-seen">换一批 / 清空已看</button>');
-  return pageHead(tab === 'following' ? '关注' : '推荐', subtitle, `共 ${state.feed.total} 条`) +
+  return teenBannerHtml() +
+    pageHead(tab === 'following' ? '关注' : '推荐', subtitle, `共 ${state.feed.total} 条`) +
     feedTabsHtml(tab) + note + body;
 }
 
@@ -658,6 +689,7 @@ async function videoPage(route) {
     api(`/api/videos/${id}/comments?limit=50`),
     ensureUsers().catch(() => null),
     api(`/api/videos/${id}/watch-state`).catch(() => ({})),
+    ensureTeenMode(),
   ]);
   const watched = watchState || {};
   const watchLater = Boolean(watched.watch_later);
@@ -675,7 +707,7 @@ async function videoPage(route) {
   const authorUser = isMine ? null : await api(`/api/users/${video.author_id}`).catch(() => null);
   const following = Boolean(authorUser && authorUser.is_following);
 
-  return `<div class="detail">
+  return teenBannerHtml() + `<div class="detail">
     <button class="detail-back" type="button" data-action="back" aria-label="返回" title="返回">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg>
     </button>
@@ -1214,6 +1246,13 @@ async function settingsPage() {
   } catch (error) {
     /* 未登录/旧 token 时保持默认值，页面其余功能仍可用 */
   }
+  let teen = { enabled: false };
+  try {
+    teen = await api('/api/users/me/teen-mode', { allow401: true });
+  } catch (error) {
+    teen = state.teenMode || { enabled: false };
+  }
+  state.teenMode = teen;
   let isAdmin = false;
   try {
     const who = await api('/api/admin/whoami');
@@ -1232,6 +1271,14 @@ async function settingsPage() {
         <button class="theme-btn${theme === 'dark' ? ' active' : ''}" type="button" data-action="theme" data-theme="dark">🌙 夜间</button>
         <button class="theme-btn${theme === 'light' ? ' active' : ''}" type="button" data-action="theme" data-theme="light">☀️ 日间</button>
       </div>
+    </section>
+    <section style="${panelStyle()}" id="teenSection">
+      <h2 style="font-size:15px;margin:0 0 10px">青少年模式</h2>
+      <label style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;cursor:pointer">
+        <span>开启青少年模式<small style="display:block;color:#999;font-size:12px">开启后首页 / 视频详情页顶部显示提示条</small></span>
+        <input type="checkbox" id="teenEnabled" role="switch" ${teen.enabled ? 'checked' : ''}>
+      </label>
+      <p class="hint">本演示只保存开关状态并显示提示条，不按每日时长限制播放（真实时长拦截未实现）；服务端已记录 daily_limit_minutes 字段，当前不参与播放控制。</p>
     </section>
     <section style="${panelStyle()}">
       <h2 style="font-size:15px;margin:0 0 10px">观看</h2>
@@ -2545,6 +2592,7 @@ async function notifySettingsPage() {
     api('/api/users/me/teen-mode'),
     api('/api/users/me/blocks'),
   ]);
+  state.teenMode = teen;
   const blockItems = blocks.items || [];
   return `<div class="page-head"><div><h1>设置</h1><p>免打扰 / 青少年模式 / 黑名单</p></div></div>
     <form class="edit-form" id="dndForm">
@@ -2589,15 +2637,22 @@ async function saveNotificationSettings() {
 
 async function saveTeenMode() {
   const enabled = Boolean($('#teenEnabled')?.checked);
-  const minutes = Number($('#teenLimit')?.value || 40);
+  const limitInput = $('#teenLimit');
+  // 设置页只有开关，没有时长输入；沿用接口里的现值，避免把已有分钟数重置成默认值。
+  const minutes = limitInput
+    ? Number(limitInput.value || 40)
+    : Number((state.teenMode && state.teenMode.daily_limit_minutes) || 40);
   try {
-    await api('/api/users/me/teen-mode', {
+    const data = await api('/api/users/me/teen-mode', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled, daily_limit_minutes: minutes }),
     });
-    toast('青少年模式已保存', 'ok');
+    state.teenMode = (data && data.teen_mode) || { enabled, daily_limit_minutes: minutes };
+    toast(enabled ? '青少年模式已开启' : '青少年模式已关闭', 'ok');
   } catch (error) {
+    const box = $('#teenEnabled');
+    if (box) box.checked = Boolean(state.teenMode && state.teenMode.enabled);
     toast('保存失败：' + error.message, 'err');
   }
 }
@@ -3282,6 +3337,8 @@ function afterRender(route) {
       event.preventDefault();
       changePassword();
     });
+    // F6：青少年模式是开关，勾选即保存（无需再点保存按钮）。
+    $('#teenEnabled')?.addEventListener('change', () => { saveTeenMode(); });
   }
   if (route.name === 'login') {
     $('#authForm')?.addEventListener('submit', (event) => {
