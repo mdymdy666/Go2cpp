@@ -66,7 +66,8 @@
 | 2026-12-01 | 直播第二阶段（真实推流）暂缓，先记录环境约束 | 直接上 MediaMTX | 实测：无 mediamtx/srs、无免密 sudo、WSL GitHub 不可达、Windows 侧 API 240s 超时；ffmpeg HLS 切片本地可用 | 文档 `douyin-live-phase2-2026-12-01.md`；路线 A 需 Windows 导入二进制 + 按需启停；路线 B 可先验 HLS 播放 |
 | 2026-12-02 | 所有阶段性任务验收统一按「大任务 1」口径 | 各任务各自定标准 | 用户明确要求：验收证据密度/可复跑/变异/性能五轮/未做项理由必须齐全；子 agent 验证要能直接支撑验收 | 标准文档 `docs/longrun/acceptance-standard-2026-12-02.md`；子 agent 汇报须附自检表 |
 | 2026-12-02 | UI 部分按「全功能多场景覆盖」标准验收 | 只跑主流程 e2e | 用户明确要求：全部功能多场景覆盖、尽量全面模拟用户行为、几乎零问题 | 标准 `docs/longrun/ui-coverage-standard-2026-12-02.md`（四维：页面/角色/设备/场景 + 断言基线）；U8 专项执行 |
-| U8 | UI 全功能多场景覆盖矩阵 | 子 agent `87da0f3d` | `scripts/ui_matrix.py`、`docs/reports/ui-coverage-*` | `ui_matrix.py` → checks≥40/0 + 变异 + e2e | running | `6ec47af9`/`5b448ee7`/`0304013d`/`246e4fe2` | 00:41 检查：4 笔已提交（页面/交互/拉黑角色） |
+| U8 | UI 全功能多场景覆盖矩阵 | 子 agent `87da0f3d` | `scripts/ui_matrix.py`、`docs/reports/ui-coverage-2026-12-02.md` | `ui_matrix.py` → 105/0/5 + 变异 + e2e | 完成（已验收） | `042af114` 等 10 笔 | 我复跑 105/0（shots=11）；18 页×4 角色×3 设备×3 场景 |
+| F9 | 修 U8 P2/P3（上传提示/举报 toast/在线单位） | 子 agent `bd3ee121` | `static/app.js`、`scripts/ui_matrix.py`、`scripts/verify_u8_fix.py` | `verify_u8_fix.py` → checks≥3/0 + ui_matrix 105/0/≤2 | 派单中 | - | 00:55 派单；30093 隔离 |
 
 ## 风险登记
 
