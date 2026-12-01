@@ -3009,15 +3009,20 @@ async function reviewApprove(id) {
 }
 
 async function handleReport(id, action) {
-  if (action === 'remove' && !window.confirm('确认下架该内容？')) return;
+  const report = (state.adminReports || []).find((item) => Number(item.id) === Number(id));
+  const hidesLiveMessage = action === 'remove' && report && report.target_type === 'live_message';
+  if (action === 'remove' && !window.confirm(hidesLiveMessage ? '确认下架并隐藏该直播弹幕？' : '确认下架该内容？')) return;
   try {
-    await api(`/api/admin/reports/${id}/handle`, {
+    const data = await api(`/api/admin/reports/${id}/handle`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action }),
     });
     state.adminReports = (state.adminReports || []).filter((item) => Number(item.id) !== Number(id));
-    toast('举报已处理，已给举报人发回执', 'ok');
+    // L6：直播弹幕下架 = 隐藏；文案明确「已隐藏」，与视频/评论的「已处理」区分。
+    toast(hidesLiveMessage && data && data.hidden
+      ? '直播弹幕已隐藏，举报人回执已发送'
+      : '举报已处理，已给举报人发回执', 'ok');
     const body = $('#adminBody');
     if (body) body.innerHTML = adminReportsHtml();
   } catch (error) {
