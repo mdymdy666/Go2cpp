@@ -1069,4 +1069,56 @@ html[data-theme="light"] .edit-form {
 .live-input { display: flex; gap: 8px; margin: 0 16px 18px; }
 .live-input input { flex: 1; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--card-2); color: var(--text); }
 .live-viewers { font-size: 12px; font-weight: 600; color: var(--cyan); background: rgba(37, 244, 238, 0.1); border: 1px solid rgba(37, 244, 238, 0.35); border-radius: 999px; padding: 2px 8px; width: fit-content; white-space: nowrap; }
-.live-head-actions { display: flex; align-items: center; gap: 8px; }
+.live-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+
+
+/* ---------- L4：在线列表（房间页前 5 头像/昵称 + 「查看全部」弹层） ---------- */
+.live-viewer-strip { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+.live-viewer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 92px;
+  padding: 1px 6px 1px 1px;
+  border-radius: 999px;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+}
+.live-viewer-chip .live-viewer-avatar { width: 18px; height: 18px; }
+.live-viewer-chip .live-viewer-avatar .avatar-fallback { font-size: 10px; }
+.live-viewer-name { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-viewers-more { padding: 3px 8px; font-size: 11px; color: var(--muted); }
+.live-msg.live-sys { color: var(--muted); font-size: 12px; }
+.live-msg.live-sys::before { content: '› '; color: var(--cyan); }
+.live-viewers-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 99;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(0, 0, 0, 0.65);
+}
+.live-viewers-panel {
+  width: min(420px, 100%);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--line-strong);
+  color: var(--text);
+}
+.live-viewers-panel header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.live-viewers-panel h2 { margin: 0; font-size: 16px; display: flex; flex-direction: column; gap: 2px; }
+.live-viewers-panel .ghost-btn { padding: 6px 12px; font-size: 12px; }
+.live-viewers-sub { font-size: 11px; font-weight: 400; color: var(--muted); }
+.live-viewer-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; display: grid; gap: 6px; }
+.live-viewer-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 10px; background: var(--bg-soft); }
+.live-viewer-row .live-viewer-avatar { width: 26px; height: 26px; }
+.live-viewer-row-name { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-viewer-row-seen { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.live-viewer-empty { padding: 18px 8px; text-align: center; color: var(--muted); font-size: 12px; }

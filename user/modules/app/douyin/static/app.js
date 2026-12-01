@@ -119,6 +119,11 @@ const state = {
   adminQueue: [],
   adminReports: [],
   reviewReasons: [],
+  // L4：在线列表（60s 活跃近似）——前 5 展示 + 弹层前 20，known 用于进场提示去重。
+  liveViewers: [],
+  liveViewerCount: 0,
+  liveKnownViewers: new Set(),
+  liveViewersInit: false,
   editVideoId: 0,
   // 应用内 hash 跳转计数：详情页「返回」据此判断能否 history.back()。
   internalNav: 0,
@@ -2126,11 +2131,86 @@ function liveViewerText(count) {
   return `在线 ${Math.max(0, Number(count) || 0)}`;
 }
 
+/* L4：在线列表沿用同一条 60s 活跃窗口（后端 ListLiveViewers），
+   前 5 个头像/昵称直出，hover 用 title 显示完整昵称，点击「查看全部」弹层看前 20。 */
+const LIVE_VIEWERS_PREVIEW = 5;
+const LIVE_VIEWERS_LIMIT = 20;
+
+function liveViewerName(viewer) {
+  return String((viewer && viewer.nickname) || ('用户' + ((viewer && viewer.user_id) || 0)));
+}
+
+function liveViewerChipHtml(viewer) {
+  const name = liveViewerName(viewer);
+  return `<span class="live-viewer-chip" title="${esc(name)}（最近 60s 活跃）">${
+    avatar(name, asset(viewer && viewer.avatar), 'live-viewer-avatar')}<span class="live-viewer-name">${esc(name)}</span></span>`;
+}
+
+function liveViewerStripHtml(items) {
+  const top = (items || []).slice(0, LIVE_VIEWERS_PREVIEW);
+  return `${top.map(liveViewerChipHtml).join('')}
+    <button class="ghost-btn live-viewers-more" type="button" data-action="live-viewers-all">查看全部</button>`;
+}
+
 /* 只更新当前仍挂着的那个房间，避免慢响应把旧房间的数字写到新页面。 */
 function updateLiveViewerCount(id, count) {
   if (!state.route || state.route.name !== 'live' || Number(state.route.id) !== Number(id)) return;
+  state.liveViewerCount = Math.max(0, Number(count) || 0);
   const el = $('#liveViewers');
-  if (el) el.textContent = liveViewerText(count);
+  if (el) el.textContent = liveViewerText(state.liveViewerCount);
+}
+
+/* L4：把 viewers 接口结果落到房间页（在线数 + 前 5 头像条 + 新观众进场提示）。
+   announce=false 只用于首次快照：只建立 known 集合，不把已在线观众逐条播报，
+   否则刚进房间会一次性刷出十几条「XX 进入直播间」。 */
+function applyLiveViewers(id, payload, announce) {
+  if (!state.route || state.route.name !== 'live' || Number(state.route.id) !== Number(id)) return;
+  const items = (payload && payload.items) || [];
+  state.liveViewers = items;
+  if (payload && payload.viewer_count != null) updateLiveViewerCount(id, payload.viewer_count);
+  else updateLiveViewerCount(id, items.length);
+  const strip = $('#liveViewerStrip');
+  if (strip) strip.innerHTML = liveViewerStripHtml(items);
+  const known = state.liveKnownViewers;
+  const fresh = items.filter((viewer) => !known.has(Number(viewer.user_id)));
+  items.forEach((viewer) => known.add(Number(viewer.user_id)));
+  if (!announce || !state.liveViewersInit) {
+    state.liveViewersInit = true;
+    return;
+  }
+  if (!fresh.length) return;
+  const chat = $('#liveChat');
+  if (!chat) return;
+  // 进场提示只本地生成、不写库：它属于「这一刻的界面反馈」，写库只会给弹幕/消息表制造噪音。
+  chat.insertAdjacentHTML('beforeend', fresh.map((viewer) =>
+    `<div class="live-msg live-sys">${esc(liveViewerName(viewer))} 进入直播间</div>`).join(''));
+  chat.scrollTop = chat.scrollHeight;
+}
+
+/* 「查看全部」弹层：实时再拉一次前 20，避免拿 2s 前的旧快照。 */
+function openLiveViewersDialog(id) {
+  api(`/api/live/${id}/viewers?limit=${LIVE_VIEWERS_LIMIT}`)
+    .then((data) => {
+      if (!state.route || state.route.name !== 'live' || Number(state.route.id) !== Number(id)) return;
+      const items = (data && data.items) || [];
+      state.liveViewers = items;
+      const rows = items.map((viewer) => {
+        const name = liveViewerName(viewer);
+        return `<li class="live-viewer-row">${avatar(name, asset(viewer.avatar), 'live-viewer-avatar')}
+          <span class="live-viewer-row-name">${esc(name)}</span>
+          <span class="live-viewer-row-seen">${viewer.last_seen ? timeAgo(viewer.last_seen) + '活跃' : ''}</span></li>`;
+      }).join('') || '<li class="live-viewer-empty">暂无观众</li>';
+      closeModal();
+      const backdrop = document.createElement('div');
+      backdrop.id = 'liveViewersModal';
+      backdrop.className = 'live-viewers-modal';
+      backdrop.innerHTML = `<section class="live-viewers-panel" role="dialog" aria-label="在线观众">
+        <header><h2>在线观众<span class="live-viewers-sub">最近 60s 活跃 · 最多 20 人</span></h2>
+          <button class="ghost-btn" type="button" data-action="live-viewers-close">关闭</button></header>
+        <ul class="live-viewer-list">${rows}</ul></section>`;
+      document.body.appendChild(backdrop);
+    })
+    .catch((error) => toast('观众列表加载失败：' + error.message, 'err'));
 }
 
 async function liveListPage() {
@@ -2163,21 +2243,61 @@ async function liveRoomPage(id) {
   const live = room.status === 'live';
   state.liveLastId = 0;
   state.liveActive = live;
+  state.liveViewers = [];
+  state.liveViewerCount = Number(room.viewer_count) || 0;
+  state.liveKnownViewers = new Set();
+  state.liveViewersInit = false;
   let items = [];
   if (live) {
-    const data = await api(`/api/live/${id}/messages?after_id=0&limit=50`);
-    items = data.items || [];
+    // L4：弹幕与在线列表并行拉取；viewers 失败不阻塞看播（列表退化为空，2s 轮询会重试）。
+    const [messageData, viewerData] = await Promise.all([
+      api(`/api/live/${id}/messages?after_id=0&limit=50`),
+      api(`/api/live/${id}/viewers?limit=${LIVE_VIEWERS_LIMIT}`).catch(() => null),
+    ]);
+    items = messageData.items || [];
     if (items.length) state.liveLastId = items[items.length - 1].id;
-    // L3：进入直播间打一次 join 心跳。失败静默：join 只影响计数，
+    if (viewerData) {
+      state.liveViewers = viewerData.items || [];
+      state.liveViewerCount = Math.max(0, Number(viewerData.viewer_count) || 0);
+      state.liveKnownViewers = new Set(state.liveViewers.map((viewer) => Number(viewer.user_id)));
+      state.liveViewersInit = true;
+    }
+    // L3/L4：进入直播间打一次 join 心跳。失败静默：join 只影响计数与在线列表，
     // 404/409（刚好结束）/网络抖动都不该阻塞看播或弹错。
     if (AUTH.token) {
       api(`/api/live/${id}/join`, { method: 'POST' })
-        .then((data) => updateLiveViewerCount(id, data && data.viewer_count))
+        .then((data) => {
+          if (!state.route || state.route.name !== 'live' || Number(state.route.id) !== Number(id)) return;
+          if (data && data.viewer_count != null) updateLiveViewerCount(id, data.viewer_count);
+          const me = meId();
+          if (!me || !AUTH.user) return;
+          const alreadyKnown = state.liveKnownViewers.has(me);
+          state.liveKnownViewers.add(me);
+          if (!state.liveViewers.some((viewer) => Number(viewer.user_id) === me)) {
+            state.liveViewers = [{
+              user_id: me,
+              nickname: AUTH.user.nickname,
+              avatar: AUTH.user.avatar,
+              last_seen: Math.floor(Date.now() / 1000),
+            }, ...state.liveViewers].slice(0, LIVE_VIEWERS_LIMIT);
+            const stripNow = $('#liveViewerStrip');
+            if (stripNow) stripNow.innerHTML = liveViewerStripHtml(state.liveViewers);
+          }
+          // 自己进场提示只本地生成、不写库；主播进入自己的房间不播报，避免刷屏噪音。
+          if (isHost || alreadyKnown) return;
+          const chat = $('#liveChat');
+          if (chat) {
+            chat.insertAdjacentHTML('beforeend',
+              `<div class="live-msg live-sys">${esc(AUTH.user.nickname || ('用户' + me))} 进入直播间</div>`);
+            chat.scrollTop = chat.scrollHeight;
+          }
+        })
         .catch(() => {});
     }
   }
   const viewers = live
-    ? `<span class="live-viewers" id="liveViewers">${liveViewerText(room.viewer_count)}</span>` : '';
+    ? `<span class="live-viewers" id="liveViewers">${liveViewerText(state.liveViewerCount)}</span>
+      <div class="live-viewer-strip" id="liveViewerStrip">${liveViewerStripHtml(state.liveViewers)}</div>` : '';
   const endBtn = live && isHost
     ? `<button class="ghost-btn" type="button" data-action="live-end" data-id="${id}">结束直播</button>` : '';
   const input = live
@@ -2215,6 +2335,10 @@ function startLivePolling(id) {
       const chat = $('#liveChat');
       if (chat) chat.insertAdjacentHTML('beforeend', liveMessagesHtml(items));
     }).catch(() => {});
+    // L4：在线列表与 viewer_count 同源（viewers 接口同时返回两者），复用同一条 2s tick。
+    api(`/api/live/${id}/viewers?limit=${LIVE_VIEWERS_LIMIT}`)
+      .then((data) => applyLiveViewers(id, data, true))
+      .catch(() => {});
     refreshLiveRoom(id).catch(() => {});
   }, 2000);
 }
@@ -2544,6 +2668,7 @@ function stopDmPolling() {
 function closeModal() {
   document.getElementById('reportModal')?.remove();
   document.getElementById('reviewRejectModal')?.remove();
+  document.getElementById('liveViewersModal')?.remove();
 }
 
 function openReportDialog(type, id, label) {
@@ -3333,6 +3458,10 @@ async function render() {
   stopMessagesPolling();
   stopLivePolling();
   state.liveActive = false;
+  state.liveViewers = [];
+  state.liveViewerCount = 0;
+  state.liveKnownViewers = new Set();
+  state.liveViewersInit = false;
   closeModal();
   const token = ++state.renderToken;
   const view = $('#view');
@@ -3749,6 +3878,14 @@ document.addEventListener('click', (event) => {
         .catch((error) => toast('发送失败：' + error.message, 'err'));
       break;
     }
+    case 'live-viewers-all': {
+      const id = Number(state.route && state.route.id) || 0;
+      if (id) openLiveViewersDialog(id);
+      break;
+    }
+    case 'live-viewers-close':
+      closeModal();
+      break;
     case 'dm-open': {
       const peer = Number(trigger.dataset.id) || 0;
       if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; break; }
