@@ -169,12 +169,13 @@ async def main():
         unread_before = await page.locator(".notif.unread").count()
         assert unread_before > 0, "新用户应有评论/审核通知"
         await page.locator(".notif.unread").first.click()
-        await page.wait_for_function(
-            "(n) => document.querySelectorAll('.notif.unread').length < n",
-            arg=unread_before,
-            timeout=10000,
-        )
+        # P2-1：通知点击会跳转详情/作者主页；单条已读后回到消息页再验证「全部已读」。
+        await page.wait_for_timeout(800)
+        if "#/messages" not in (page.url or ""):
+            await page.goto(BASE + "/#/messages", wait_until="domcontentloaded")
+            await page.wait_for_selector(".notif", timeout=15000)
         unread_after_one = await page.locator(".notif.unread").count()
+        assert unread_after_one < unread_before, f"{unread_before} -> {unread_after_one}"
         await page.click("[data-action='mark-read']")
         await page.wait_for_function(
             "() => document.querySelectorAll('.notif.unread').length === 0",
