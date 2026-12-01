@@ -61,6 +61,7 @@
 | L3 在线人数前端展示 + join | ✅ 已实现 | `8b637335` + `2c2e56ed` | `verify_live_viewers_ui.py` → `checks=14 failures=0` |
 | L4 在线观众列表 + 进场提示 | ✅ 已实现 | `78eb2447` + `59f664ab` | `verify_live_list.py` → `checks=17 failures=0` |
 | L5 弹幕举报闭环 | ✅ 已实现 | `289e2413` + `41316f8a` | `verify_live_report.py` → `checks=17 failures=0`（含后台展示） |
+| L6 弹幕下架（hidden 表 + 过滤） | ✅ 已实现 | `0be1247e` + `72c1ea06` | `verify_live_hide.py` → `checks=21 failures=0` |
 | 真实推流（RTMP/HLS） | ⛔ 环境阻塞 | - | 见 `douyin-live-phase2-2026-12-01.md`：无 MediaMTX/SRS、无免密 sudo、WSL GitHub 不可达 |
 
 > 注：在线人数是「近 60s 活跃 distinct user_id」的近似值，不是真实并发；页面文案为「在线 N」。
