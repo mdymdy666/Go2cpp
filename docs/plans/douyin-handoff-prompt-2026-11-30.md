@@ -7,19 +7,19 @@
 
 你是 **Go2Cpp 抖音应用的第三轮收尾负责人**。任务：修完第三轮用户黑盒测试剩余的 8 个 bug，并做最终验证。**每轮必须至少有 1 个 commit 或文件改动，禁止只汇报状态。**
 
-## 一、项目与可真树
+## 一、项目与真树
 
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（WSL2，**唯一真树**；`git rev-parse --show-toplevel` 核对；**不是 `E:\CodexWorkspace\Go2Cpp` 旧副本**）
 - **分支**：`feat/isolated`
-- **HEAD**：应 ≥ **`e14f7d3a`**（开工先 `cd /UserData/CodexWorkSpace/Go2cpp && git log -1 --oneline && git status --short`）
-- **公网**：`http://8.148.80.173:30001/`（服务器 `/opt/douyin/`，PID 由 `pgrep -x douyin` 查；**30001 是抖音，30000 是 coturn，30080 是本地**）
+- **HEAD**：应 ≥ **`62c60fb3`**（开工先 `cd /UserData/CodexWorkSpace/Go2cpp && git log -1 --oneline && git status --short`）
+- **公网**：`8.148.80.173`，**抖音服务当前已停**（2026-11-30 按用户要求关闭，30001 空闲；**30000 是 coturn，未动**）。需要时按 §五 的「重启公网」命令拉起，再验证。
 
 ## 二、已完成（**不要重做**）
 
 1. **转译器 P5**：`1d9b08d2`（`interface{}`/类型断言/`errors.Is`，**205 checks/0**，已推送）；
 2. **第三轮改动**：`e14f7d3a`（13 文件，265+/59−，已推送）；
-3. **公网部署**：PID 22303、API 94 条、**ffmpeg 6.1.1 已装**（`/usr/bin/ffprobe`）；
-4. **P0 上传闭环已验证**：
+3. **公网曾部署验证**：API 94 条、**ffmpeg 6.1.1 已装**（`/usr/bin/ffprobe`）、`/opt/douyin/` 文件保留；
+4. **P0 上传闭环已验证**（`e14f7d3a` 之后、服务关闭前）：
    - `POST /api/videos`（**必须带 `Idempotency-Key` 头**，≤128 字符）→ **202**、`video_id 78`、`kind=short`、`duration_ms 8366`、`1280×720`；
    - 轮询 `GET /api/videos/78/status` → **`done`**；
    - `POST /api/videos/78/publish` → **`{"ok":true}`**；
@@ -75,7 +75,7 @@ cd /UserData/CodexWorkSpace/Go2cpp/tools/go2cpp-transpile && bash run_golden.sh
 python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\push_all.py
 # 408/502 重试
 
-# 部署公网
+# 部署 / 重启公网
 tar czf /tmp/douyin-deploy.tar.gz \
   .build-p204/user/modules/app/douyin/douyin \
   user/modules/app/douyin/static/{app.js,styles.css,index.html} \
@@ -89,6 +89,9 @@ ssh root@8.148.80.173 "pkill -x douyin; sleep 2; cd /opt/douyin && tar xzf /tmp/
   LD_LIBRARY_PATH=/opt/douyin/.build-p204 setsid -f \
   /opt/douyin/.build-p204/user/modules/app/douyin/douyin --serve --config config.ini >/tmp/douyin.log 2>&1; \
   sleep 3; pgrep -x douyin; curl -s -o /dev/null -w 'local=%{http_code}\n' http://127.0.0.1:30001/"
+
+# 用完关掉公网（用户要求）
+ssh root@8.148.80.173 "pkill -x douyin; sleep 2; pgrep -x douyin || echo no_douyin; ss -lntp | grep 30001 || echo port_free"
 ```
 
 **注意**：
@@ -96,7 +99,8 @@ ssh root@8.148.80.173 "pkill -x douyin; sleep 2; cd /opt/douyin && tar xzf /tmp/
 - **上传必须带 `Idempotency-Key`**（否则 400）；
 - **服务器 DB 损坏**：用 `data/backup-*/douyin.db` 恢复 + **删 `-wal`/`-shm`**；
 - **UI 测试 headless**（Playwright `headless=True`）——不弹窗不抢焦点；
-- **端口只用 30010–30019**（避开 30000/30001/30080）。
+- **端口只用 30010–30019**（避开 30000/30001/30080）；
+- **公网验证完记得关**（用户明确要求，别让它常驻）。
 
 ## 六、验收命令
 
@@ -108,7 +112,7 @@ cd /UserData/CodexWorkSpace/Go2cpp/user/modules/app/douyin && python3 scripts/e2
 # 3. 转译器
 cd /UserData/CodexWorkSpace/Go2cpp/tools/go2cpp-transpile && bash run_golden.sh
 #   期望：checks=205 failures=0
-# 4. 上传闭环（复用 id 78 或重新上传）
+# 4. 上传闭环（本地或公网；复用 id 78 或重新上传）
 #   期望：202 → status done → publish {"ok":true} → feed 第一条
 ```
 
@@ -149,5 +153,5 @@ cd /UserData/CodexWorkSpace/Go2cpp/tools/go2cpp-transpile && bash run_golden.sh
 
 - **转译器 P5 已完成**（`1d9b08d2`，205 checks/0）——**无需再推进**，除非想继续 P6（接口方法/encoding/json）；
 - **抖音第三轮 9 bug**：**P0 上传已闭环验证**，剩 8 项（上表）——**这是本提示词的范围**；
-- **公网**：`http://8.148.80.173:30001/`（PID 22303、ffmpeg 已装）——**可直接用**；
-- **本地 HEAD**：`e14f7d3a`（= 远端 `main`）。
+- **公网服务已关闭**（2026-11-30，30001 空闲，coturn 未动）——**需要时按 §五 重启，验证完再关**；
+- **本地 HEAD**：`62c60fb3`（= 远端 `main`）。
