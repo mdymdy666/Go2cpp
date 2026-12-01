@@ -176,7 +176,13 @@ void TestAllocator() {
   CHECK(first != nullptr && second != nullptr && first != second);
   CHECK(arena.Allocate(16) == nullptr);  // 32 B 已用尽
   CHECK(arena.AllocationCount() == 2);
-  CHECK(arena.UsedBytes() == 32);
+  // ArenaAllocator rounds requests up to alignof(std::max_align_t): 16 on
+  // Linux x86_64 but 8 on MSVC x64, so 8 + 16 consumes 32 or 24 bytes.
+  constexpr std::size_t kArenaAlign = alignof(std::max_align_t);
+  const std::size_t expected_used =
+      ((8 + kArenaAlign - 1) & ~(kArenaAlign - 1)) +
+      ((16 + kArenaAlign - 1) & ~(kArenaAlign - 1));
+  CHECK(arena.UsedBytes() == expected_used);
   arena.Deallocate(first);
   CHECK(arena.DeallocationCount() == 1);
   arena.Reset();
