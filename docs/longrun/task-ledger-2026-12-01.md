@@ -67,7 +67,7 @@
 | 2026-12-02 | 所有阶段性任务验收统一按「大任务 1」口径 | 各任务各自定标准 | 用户明确要求：验收证据密度/可复跑/变异/性能五轮/未做项理由必须齐全；子 agent 验证要能直接支撑验收 | 标准文档 `docs/longrun/acceptance-standard-2026-12-02.md`；子 agent 汇报须附自检表 |
 | 2026-12-02 | UI 部分按「全功能多场景覆盖」标准验收 | 只跑主流程 e2e | 用户明确要求：全部功能多场景覆盖、尽量全面模拟用户行为、几乎零问题 | 标准 `docs/longrun/ui-coverage-standard-2026-12-02.md`（四维：页面/角色/设备/场景 + 断言基线）；U8 专项执行 |
 | U8 | UI 全功能多场景覆盖矩阵 | 子 agent `87da0f3d` | `scripts/ui_matrix.py`、`docs/reports/ui-coverage-2026-12-02.md` | `ui_matrix.py` → 105/0/5 + 变异 + e2e | 完成（已验收） | `042af114` 等 10 笔 | 我复跑 105/0（shots=11）；18 页×4 角色×3 设备×3 场景 |
-| F9 | 修 U8 P2/P3（上传提示/举报 toast/在线单位） | 子 agent `bd3ee121` | `static/app.js`、`scripts/ui_matrix.py`、`scripts/verify_u8_fix.py` | `verify_u8_fix.py` → checks≥3/0 + ui_matrix 105/0/≤2 | running | `1dbb15c6`/`3c0e5164`/`401dfc19`/`fdb2128a` | 01:00 检查：3 修 + 脚本已提交，验证中 |
+| F9 | 修 U8 P2/P3（上传提示/举报 toast/在线单位） | 子 agent `bd3ee121` | `static/app.js`、`scripts/ui_matrix.py`、`scripts/verify_u8_fix.py` | `verify_u8_fix.py` → 4/0 + ui_matrix 109/0/0 | 完成（已验收） | `1dbb15c6`/`3c0e5164`/`401dfc19`/`fdb2128a` | 我复跑 4/0 与 109/0/0（known_issues 5→0） |
 
 ## 风险登记
 

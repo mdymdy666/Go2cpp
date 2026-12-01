@@ -118,3 +118,11 @@ cd /UserData/CodexWorkSpace/Go2cpp/user/modules/app/douyin && python3 scripts/e2
 # 期望：CONSOLE_ERRORS 0 / PAGE_ERRORS 0 / HTTP_ERRORS 0
 ```
 
+
+## 八、修复状态（2026-12-02 01:05 复核）
+
+| 问题 | 状态 | 提交 | 验证 |
+|---|---|---|---|
+| P2-1 上传校验原因被覆盖 | ✅ 已修 | `1dbb15c6` | `verify_u8_fix.py` A（「请选择视频文件（video/*）」）/ B（「文件超过 30 MB」）；`ui_matrix` 109/0/0 |
+| P3-1 未登录举报 toast 不可见 | ✅ 已修 | `3c0e5164` | C：登录页 body 含「请先登录」；`loginNotice` 消费一次即清 |
+| P3-2 在线数缺单位 | ✅ 已修 | `401dfc19` | D：「在线 1 人」；`ui_matrix.py` 同步加「人」断言 |
