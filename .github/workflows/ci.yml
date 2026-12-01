@@ -344,56 +344,95 @@ jobs:
             build-cxx${{ matrix.cxx_std }}/Testing/Temporary/LastTestsFailed.log
           if-no-files-found: ignore
 
-  # Windows 实构建（rd_net Winsock 后端）：
+  # Windows 实构建（MSVC + Ninja，默认全量配置，C++17）：
   # 仓库历史构建链只有 Linux/WSL（README、docs/testing.md、原有 CI 全部
   # ubuntu）。REQ-006/007 的 _WIN32 分支无法在 WSL 里交叉编译验证
   # （无 mingw-w64、无 wine），只能靠 windows-latest 的 MSVC 真实构建。
-  # 本 job 只构建 go2cpp_rd_net 静态库，**不跑 ctest**：tests/rd_net/*.cpp
-  # 依赖 dirent/poll/fork，是 POSIX 专用用例，Windows 上不可编译
-  # （见 docs/reports/platform-diff.md 第 7 节）。
-  # continue-on-error 暂时保留：首次 Windows 实测通过后再改成门禁。
-  windows-configure:
-    name: windows rd_net build (Winsock backend, non-blocking)
+  #
+  # 2026-12-02 C13/C14 已在 Windows 11 + VS2022 BuildTools 实测
+  # （docs/plans/cpp20-windows-msvc-2026-12-02.md:30-45）：
+  #   build20 211/211 目标、0 error；5 个测试 exe 合计 1,287,393 checks /
+  #   0 failures。本 job 把这套命令搬进 CI：configure → build → 逐个跑
+  #   5 个测试 exe（原 windows-configure 只 configure、不 build）。
+  #
+  # 为什么直接跑 exe 而不是 ctest：Ninja 构建未注册 CTestTestfile.cmake，
+  #   `ctest -N` 报 Total Tests: 0（同文档 :48-52）——是未注册，不是测试失败。
+  # 为什么仍要 vcvars64：`-G Ninja` 不会自动初始化 MSVC 环境（cl/INCLUDE/LIB），
+  #   托管 runner 默认 PATH 里没有 cl；用托管镜像自带的 VS2022 的
+  #   vcvars64.bat（Enterprise，回退 BuildTools/Professional）显式加载，
+  #   不引入第三方 action。
+  # 为什么只跑 C++17：GO2CPP_CXX_STD 默认 17，Windows 门禁先覆盖默认标准；
+  #   C++20 已由 Linux 的 cxx-matrix 覆盖（ci.yml:295），MSVC 双标准构建
+  #   会让本 job 时间翻倍，首跑绿后再按 matrix 扩展。
+  # continue-on-error 暂时保留：远程 Actions 首次运行未验证，先观察一轮，
+  #   全绿后再去掉做门禁。
+  windows-build:
+    name: windows MSVC build + 5 tests (non-blocking)
     runs-on: windows-latest
     continue-on-error: true
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Configure minimal skeleton
+      - name: Configure (Ninja, MSVC x64, C++17)
+        shell: cmd
+        run: |
+          set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if not exist "%VCVARS%" set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+          if not exist "%VCVARS%" set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat"
+          if not exist "%VCVARS%" exit /b 1
+          call "%VCVARS%"
+          if errorlevel 1 exit /b 1
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_CXX_STD=17
+          if errorlevel 1 exit /b 1
+
+      - name: Build
+        shell: cmd
+        run: |
+          set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if not exist "%VCVARS%" set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+          if not exist "%VCVARS%" set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat"
+          if not exist "%VCVARS%" exit /b 1
+          call "%VCVARS%"
+          if errorlevel 1 exit /b 1
+          cmake --build build -j2
+          if errorlevel 1 exit /b 1
+
+      - name: Run 5 test executables (serial)
         shell: pwsh
         run: |
-          cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64 `
-            -DGO2CPP_BUILD_TESTS=OFF `
-            -DGO2CPP_BUILD_EXAMPLES=OFF `
-            -DGO2CPP_WITH_BENTO=OFF `
-            -DGO2CPP_WITH_MCP=OFF `
-            -DGO2CPP_WITH_APP=OFF `
-            -DGO2CPP_WITH_P2P=OFF `
-            -DGO2CPP_WITH_SQLITE=OFF `
-            -DGO2CPP_WITH_TLS=OFF `
-            -DGO2CPP_WITH_RPC=OFF `
-            -DGO2CPP_WITH_TUNNEL=OFF `
-            -DGO2CPP_WITH_RELAY=OFF `
-            -DGO2CPP_WITH_FRAME=OFF `
-            -DGO2CPP_BUILD_HOOK=OFF `
-            -DGO2CPP_ENABLE_EBPF=OFF `
-            -DGO2CPP_WITH_RD_NET=ON
-
-      - name: Build rd_net (Winsock backend)
-        shell: pwsh
-        run: cmake --build build-win --config Release --target go2cpp_rd_net --parallel 4
-
-      - name: Build full skeleton (probe)
-        shell: pwsh
-        continue-on-error: true
-        run: cmake --build build-win --config Release --parallel 4
+          $ErrorActionPreference = "Stop"
+          $tests = @(
+            "go2cpp_bufio_api_cover_test",
+            "go2cpp_bufio_stress",
+            "go2cpp_bufio_test",
+            "go2cpp_p2p_cross_test",
+            "go2cpp_rpc_api_test"
+          )
+          $failed = @()
+          foreach ($t in $tests) {
+            $exe = ".\build\$t.exe"
+            if (-not (Test-Path $exe)) { throw "missing $exe" }
+            Write-Host "::group::RUN $t"
+            & $exe
+            $rc = $LASTEXITCODE
+            Write-Host "::endgroup::"
+            Write-Host "$t rc=$rc"
+            if ($rc -ne 0) { $failed += "$t(rc=$rc)" }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Host "FAILED: $($failed -join ', ')"
+            exit 1
+          }
+          Write-Host "all 5 test executables passed"
 
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: windows-build-log
-          path: build-win/CMakeFiles/CMakeOutput.log
+          path: |
+            build/CMakeFiles/CMakeOutput.log
+            build/CMakeFiles/CMakeError.log
           if-no-files-found: ignore
