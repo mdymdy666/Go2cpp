@@ -14,7 +14,7 @@
 | A1 | 抖音 e2e 基线复核 | 子 agent `f001fb0b` | `user/modules/app/douyin/**` | `e2e_flow.py` → 0/0/0 + `regression_social` 70/0 | 完成（已验收） | - | 纯复核无代码改动；我复跑 CONSOLE/PAGE/HTTP=0；服务已停 |
 | E2 | 六类分类 PoC（M1/M2/M3/M4/M5/M9） | 子 agent `5ec8a168` | `gc_model.go`、`main.go`、`testdata/mem_*` | `run_golden` 259/0 + `gc_classified` 19/0 | 完成（已验收） | `5d91f60c` | 我复跑 259/0、19/0；M1/M2=0、M3=2、M4=2、M5=1、M9 拒绝 |
 | E3 | M4 只读闭包/双闭包回归 | 子 agent `17df526b` | `gc_model.go`、`run_golden.sh`、`testdata/mem_m4_*` | `run_golden` 278/0 + 只读 0 分配 + 变异 | 完成（已验收） | `4ec88440` | 我复跑 278/0；只读 0 分配、双写 new=4 |
-| R2 | 转译器退役归档（3 文件） | 子 agent `6fcc1743` | `docs/plans/transpiler-retired-*`、`tools/go2cpp-transpile/README.md`、根 `README.md` | 文档 ≥50 行五节 + git show 仅 3 文件 | 派单中 | - | 按 retire-prompt 执行；不删代码 |
+| R2 | 转译器退役归档（3 文件） | 子 agent `6fcc1743` | `docs/plans/transpiler-retired-*`、`tools/go2cpp-transpile/README.md`、根 `README.md` | 文档 59 行 + git show 仅 3 文件 + 代码零改动 | 完成（已验收） | `95620f97` | 根 README 已降级「历史实验（已退役）」；278 checks 保留不扩展 |
 | R1 | 工业级 Go 转译器/非 GC 生态调研 | 子 agent `6500d11d` | `docs/plans/gc-industry-survey-2026-12-01.md` | 200 行 + 16 项目 + 20 URL | 完成（已验收） | `1cdae820` | 结论：无现成替代；TinyGo leaking / xyproto go2cpp 均不满足 |
 | D1 | GC 分配计数 + ASan/LSan + 吞吐 | 子 agent `36def7c6` | `testdata/gc_alloc/**`、`scripts/gc_perf.sh`、`docs/plans/gc-perf-evidence-*` | `bash gc_perf.sh` → new 次数 + LSan 0 + 5 轮中位 | 完成（已验收） | `0b01501d` | `checks=9 failures=0`；3 vs 0 次 new；B 组 27.6×；cycle_leak 80B 如实报 |
 | A1 | 抖音第三轮 8 bug 复核 | 待派 | `user/modules/app/douyin/**` | `python3 scripts/e2e_flow.py` → 0 错误 | 待派 | `4bb301f9`/`98add0bf` | 8 bug 已修并本地+公网验证，差 e2e 基线复核 |
