@@ -38,7 +38,7 @@
 | L5 | 直播弹幕举报闭环 | 子 agent `7385a485` | `store/dao_social.cpp`、`static/app.js`、`scripts/verify_live_report.py` | `verify_live_report.py` → 17/0 + e2e 0/0/0 + verify_live 10/0 | 完成（已验收） | `289e2413`/`41316f8a` | 我复跑 17/0；reports 表 CHECK 幂等迁移 |
 | L6 | 直播弹幕下架（hidden 表 + 过滤 + 审核接线） | 子 agent `419c13b3` | `store/dao_social.cpp`、`store/dao.h`、`schema.sql`、`server/handlers.cpp`、`scripts/verify_live_hide.py` | `verify_live_hide.py` → 21/0 + L1/L5/e2e 全绿 | 完成（已验收） | `0be1247e`/`72c1ea06` | 我复跑 21/0；EnsureLiveHideSchema 三处幂等 |
 | U7 | 抖音第七轮直播全链路黑盒复测 | 子 agent `619f6c08` | `docs/reports/douyin-user-bugs-7-2026-12-01.md` | 21 操作 + 报告 67 行 + 截图 14 | 完成（已验收） | - | A6/6 + B1/1 + C3.5/4 + D/E 全过；P2×1/P3×4 交 F8 |
-| F8 | 修第七轮 P2/P3（通知跳转/弹幕重复/计数/播放数） | 子 agent `b69ad52a` | `static/app.js`、`server/handlers.cpp`（如需）、`scripts/verify_u7_fix.py` | `verify_u7_fix.py` → checks≥5/0 + L1/L5/e2e 回归 | 派单中 | - | 23:43 派单；30091 隔离实例 |
+| F8 | 修第七轮 P2/P3（通知跳转/弹幕重复/计数/播放数） | 子 agent `b69ad52a` | `static/app.js`、`scripts/e2e_flow.py`（适配 6 行）、`scripts/verify_u7_fix.py` | `verify_u7_fix.py` → 14/0 + L1/L5/e2e 回归 | 完成（已验收） | `1a9e82a5`/`1e379486`/`88fea3d6`/`43330337`/`32360e7c`/`3d9e7d7a` | 我复跑 14/0；P2-1 根因=前端映射 |
 | L2 | 直播在线人数（后端计数） | 子 agent `b72f076c` | `server/handlers.cpp`、`store/dao*`、`schema.sql`、`scripts/verify_live_viewers.py` | `verify_live_viewers.py` → 15/0 + e2e 0/0/0 | 完成（已验收） | `5def9452` | 我在 30012 独立副本复跑 15/0；60s 窗口与 join 幂等已覆盖 |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
 
