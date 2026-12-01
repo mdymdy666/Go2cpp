@@ -30,6 +30,7 @@
 | --- | --- | --- | --- |
 | `config/config_hot_reload.cpp` | `ConfigVar<T>` + 校验器 + INI 加载 + `StartWatcher` 热更新 | 示例 + `src/config/config.cpp` + 4 个 reflect 源文件 | [README](config/README.md) |
 | `reflect/reflect_json_demo.cpp` | `GO2CPP_REFLECT_FIELD` 字段枚举 + JSON 文本编解码往返 | 示例 + `src/reflect/{type,json,compress,codec}.cpp` | [README](reflect/README.md) |
+| `bufio/reader_demo.cpp` | Reader.ReadLine + Scanner 逐行读，CRLF/空行边界 | 示例 + `src/bufio/bufio.cpp` | [README](bufio/README.md) |
 | `hash/sha256_demo.cpp` | SHA-256 一次性摘要 + 流式摘要，与 FIPS 向量对拍 | 示例 + `src/hash/{sha256,hash}.cpp` | [README](hash/README.md) |
 | `encoding/hex_base64_demo.cpp` | hex 大小写兼容往返 + std/raw-url base64 往返 | 示例 + `src/encoding/{hex,base64}.cpp` | [README](encoding/README.md) |
 | `distributed/metadata_store_demo.cpp` | 内存 `MetadataStore` 的 Put/Get/List/Watch/Delete | 示例 + `src/distributed/metadata_store.cpp` | [README](distributed/README.md) |
@@ -53,6 +54,12 @@ mkdir -p .build-example-reflect && g++ -std=c++17 -O2 -Iinclude \
   src/reflect/codec.cpp -pthread \
   -o .build-example-reflect/reflect_json_demo
 ./.build-example-reflect/reflect_json_demo
+
+# bufio：Reader.ReadLine + Scanner 逐行读
+mkdir -p .build-example-bufio && g++ -std=c++17 -O2 -Iinclude \
+  examples/bufio/reader_demo.cpp src/bufio/bufio.cpp src/error/legacy.cpp -pthread \
+  -o .build-example-bufio/reader_demo
+./.build-example-bufio/reader_demo
 
 # hash：SHA-256 一次性 + 流式摘要（与 FIPS 向量对拍）
 mkdir -p .build-example-hash && g++ -std=c++17 -O2 -Iinclude \
