@@ -728,6 +728,41 @@ if grep -q 'std::shared_ptr<Counter> newCounter' "$GCP/gc_model.cpp" 2>/dev/null
 if grep -q 'return (c)->N' "$GCP/gc_model.cpp" 2>/dev/null; then pass "gc field deref"; else fail "gc field deref"; fi
 if grep -q ' new Counter' "$GCP/gc_model.cpp" 2>/dev/null; then fail "gc no raw new"; else pass "gc no raw new"; fi
 
+# ---------- 分类内存模型六类最小场景（M1/M2/M3/M4/M5/M9） ----------
+# 每个 mem_* 用例都走「生成 -> 编译 -> 运行 -> 与 go run 逐字节 diff」；
+# 再按类断言生成形态（值/shared_ptr/unique_ptr/arena），防止策略被偷换回全量 shared_ptr。
+gc_positive mem_m1
+gc_positive mem_m2
+gc_positive mem_m3
+gc_positive mem_m4
+gc_positive mem_m5
+gc_negative mem_m9 "循环引用 M9"
+
+M1G="$OUT/mem_m1/gen/gc_model.cpp"
+if grep -q 'std::int64_t x = 42' "$M1G" 2>/dev/null && ! grep -qE 'make_shared|make_unique|monotonic_buffer_resource arena' "$M1G" 2>/dev/null; then
+  pass "gc M1 stack value no alloc"; else fail "gc M1 stack value no alloc"; fi
+M2G="$OUT/mem_m2/gen/gc_model.cpp"
+if grep -q 'Point p = Point{1, 2}' "$M2G" 2>/dev/null && ! grep -qE 'make_shared|make_unique|monotonic_buffer_resource arena' "$M2G" 2>/dev/null; then
+  pass "gc M2 composite value no alloc"; else fail "gc M2 composite value no alloc"; fi
+M3G="$OUT/mem_m3/gen/gc_model.cpp"
+if grep -q 'std::unique_ptr<Point> p = std::make_unique<Point>' "$M3G" 2>/dev/null; then
+  pass "gc M3 unique_ptr local"; else fail "gc M3 unique_ptr local"; fi
+if grep -q 'std::unique_ptr<Point> P;' "$M3G" 2>/dev/null && grep -q 'std::move(p)' "$M3G" 2>/dev/null; then
+  pass "gc M3 move into field"; else fail "gc M3 move into field"; fi
+if grep -q 'std::unique_ptr<Point> mkPoint' "$M3G" 2>/dev/null; then
+  pass "gc M3 unique_ptr return"; else fail "gc M3 unique_ptr return"; fi
+M4G="$OUT/mem_m4/gen/gc_model.cpp"
+if grep -q 'std::make_shared<std::int64_t>(0)' "$M4G" 2>/dev/null; then
+  pass "gc M4 write-capture shared"; else fail "gc M4 write-capture shared"; fi
+if grep -q 'return \[base\](std::int64_t d)' "$M4G" 2>/dev/null && ! grep -q 'make_shared<std::int64_t>(base)' "$M4G" 2>/dev/null; then
+  pass "gc M4 read-capture by value"; else fail "gc M4 read-capture by value"; fi
+M5G="$OUT/mem_m5/gen/gc_model.cpp"
+if grep -q 'std::pmr::monotonic_buffer_resource arena' "$M5G" 2>/dev/null && grep -q 'polymorphic_allocator<Point>(&arena).new_object<Point>' "$M5G" 2>/dev/null; then
+  pass "gc M5 arena batch"; else fail "gc M5 arena batch"; fi
+M9L="$OUT/mem_m9/transpile.log"
+if grep -q 'unsupported' "$M9L" 2>/dev/null && grep -q '循环引用 M9' "$M9L" 2>/dev/null; then
+  pass "gc M9 cycle rejected"; else fail "gc M9 cycle rejected"; fi
+
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then
   exit 1

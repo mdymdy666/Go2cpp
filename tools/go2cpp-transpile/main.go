@@ -34,7 +34,7 @@ func run(args []string) error {
 			}
 			outDir = args[i]
 		case a == "-gc-model":
-			gcModel = GCModelSharedPtr
+			gcModel = GCModelClassified
 		case strings.HasPrefix(a, "-gc-model="):
 			gcModel = strings.TrimPrefix(a, "-gc-model=")
 			if gcModel == "" {
