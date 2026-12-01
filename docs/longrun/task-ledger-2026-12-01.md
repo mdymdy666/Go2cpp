@@ -31,6 +31,7 @@
 | F4 | 修第五轮 P3：搜索内联关注 + 通知延迟 | 子 agent `b70b9d3b` | `static/app.js`、`styles.css`、`scripts/verify_r6.py` | `verify_r6.py` → 13/0 + e2e 0/0/0 | 完成（已验收） | `595521a8` | 我复跑 13/0 + e2e；根因=前端只在 render 拉取 |
 | U6 | 抖音第六轮新场景（私信/举报/长视频/移动端/分享） | 子 agent `dd047c0e` | `docs/reports/douyin-user-bugs-6-2026-12-01.md` | 23 操作 + 报告 90 行 + 截图 12 | 完成（已验收） | - | P2×4/P3×4；测试 media 残留已清理 |
 | F5 | 修 P2：私信最小闭环 + 站内转发 | 子 agent `7a077002` | `static/app.js`、`styles.css`、`scripts/verify_dm.py` | `verify_dm.py` → 16/0 + e2e 0/0/0 | 完成（已验收） | `1aad8e3b` | 后端已够用、C++ 0 行；我复跑 16/0 + e2e |
+| L1 | 直播 MVP：房间/弹幕/开播状态/占位流 | 子 agent `64f19001` | `user/modules/app/douyin/**`（server/store/model/static/scripts） | `verify_live.py` → A–E + e2e 0 错误 + 变异 | 派单中 | - | 20:56 派单；不做真实推流 |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
 
 ## 决策记录
