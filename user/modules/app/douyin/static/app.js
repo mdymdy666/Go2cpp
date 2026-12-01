@@ -126,6 +126,8 @@ const state = {
   liveViewersInit: false,
   // P3-1：已渲染弹幕的 message id 集合，本地发送与轮询共用，防止同一条渲染两次。
   liveSeenIds: new Set(),
+  // P3-2：header「弹幕 N」的当前值，发送/轮询时同步更新，不用等页面刷新。
+  liveMessageCount: 0,
   editVideoId: 0,
   // 应用内 hash 跳转计数：详情页「返回」据此判断能否 history.back()。
   internalNav: 0,
@@ -2146,6 +2148,15 @@ function liveMessagesHtml(items) {
   }).join('');
 }
 
+/* P3-2：header「弹幕 N」实时同步。后端 message_count 是累计真值，本地追加先 +1，
+   2s 轮询再用真值校正；取 max 避免慢响应把数字拉回旧值。 */
+function updateLiveMessageCount(count) {
+  const next = Math.max(0, Number(count) || 0);
+  state.liveMessageCount = Math.max(state.liveMessageCount, next);
+  const el = $('#liveMsgCount');
+  if (el) el.textContent = String(state.liveMessageCount);
+}
+
 /* P3-1：弹幕按 message id 去重后追加。发送回调与 2s 轮询共用同一入口：
    本地插入先把 id 记入 liveSeenIds，轮询再次拉到同一条时被过滤，避免一条弹幕渲染两行。 */
 function appendLiveMessages(items) {
@@ -2163,6 +2174,7 @@ function appendLiveMessages(items) {
   if (!chat) return 0;
   chat.insertAdjacentHTML('beforeend', liveMessagesHtml(fresh));
   chat.scrollTop = chat.scrollHeight;
+  updateLiveMessageCount(state.liveMessageCount + fresh.length);
   return fresh.length;
 }
 
@@ -2283,6 +2295,7 @@ async function liveRoomPage(id) {
   const live = room.status === 'live';
   state.liveLastId = 0;
   state.liveActive = live;
+  state.liveMessageCount = Math.max(0, Number(room.message_count) || 0);
   state.liveViewers = [];
   state.liveViewerCount = Number(room.viewer_count) || 0;
   state.liveKnownViewers = new Set();
@@ -2349,7 +2362,7 @@ async function liveRoomPage(id) {
         <button class="primary-btn" type="button" data-action="live-send" data-id="${id}">发送</button></div>`
     : '';
   return `<div class="page-head"><div><h1>${esc(room.title)}</h1>
-      <p>@${esc(room.host)} · ${live ? '直播中' : '直播已结束'} · 弹幕 ${room.message_count}</p></div>
+      <p>@${esc(room.host)} · ${live ? '直播中' : '直播已结束'} · 弹幕 <span id="liveMsgCount">${state.liveMessageCount}</span></p></div>
       <div class="live-head-actions">${viewers}${endBtn}</div></div>
     <div class="live-stage">
       <video class="live-video" src="${esc(asset('media/videos/v001.mp4'))}" autoplay loop muted playsinline></video>
@@ -2398,6 +2411,8 @@ async function refreshLiveRoom(id) {
       return;
     }
     updateLiveViewerCount(id, room.viewer_count);
+    // P3-2：同一条 2s tick 用后端真值校正 header 弹幕数。
+    updateLiveMessageCount(room.message_count);
   } finally {
     state.liveRefreshing = false;
   }
