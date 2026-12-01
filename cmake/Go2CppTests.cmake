@@ -341,11 +341,16 @@ if (GO2CPP_BUILD_TESTS)
     # 默认测试构建永不运行；且缺 demo 时脚本 exit 77 被当成 SKIP。现在默认
     # 测试构建也注册，--ctest 下缺 demo 由脚本按失败上报（见 C5 修复）。
     # 本用例使默认测试构建的 ctest 用例数 +1（审计记录原为 130）。
+    # Windows：脚本依赖 POSIX shell，C19 实测 Git Bash 无法打开 E:/... 的
+    # .sh 路径；且被测 demo 目标本身已在 WIN32 下不构建。按 WIN32 在 CMake
+    # 层不注册（不是「注册了再 SKIP」），Linux/POSIX 注册不变。
+    if (NOT WIN32)
     add_test(NAME scenario-channel-deadlock
              COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/scenarios/channel_deadlock/run_channel_deadlock.sh --ctest)
     set_tests_properties(scenario-channel-deadlock PROPERTIES
         SKIP_RETURN_CODE 77
         TIMEOUT 300)
+    endif()
 
     # 回放 v5 压力/一致性测试（独立入口）：合成场景默认构建可跑；真实原语
     # 场景需要 GO2CPP_REPLAY=ON（否则测试内部自动 skip 并记为 PASS）。
