@@ -150,6 +150,17 @@ CREATE TABLE IF NOT EXISTS live_messages (
 
 CREATE INDEX IF NOT EXISTS idx_live_msg ON live_messages(session_id, id);
 
+-- 在线观众（L2）：last_seen 为最近一次 join 心跳的秒级时间戳；
+-- viewer_count 只统计 last_seen > now-60 的 distinct user_id，不依赖内存 map。
+CREATE TABLE IF NOT EXISTS live_viewers (
+    session_id INTEGER NOT NULL REFERENCES live_sessions(id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    last_seen  INTEGER NOT NULL,
+    PRIMARY KEY (session_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_live_viewers_seen ON live_viewers(session_id, last_seen);
+
 PRAGMA user_version = 2;
 
 -- ---- 本轮新增（v2：上传幂等键 + 转码状态） ----

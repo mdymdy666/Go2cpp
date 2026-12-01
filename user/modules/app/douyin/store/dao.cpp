@@ -742,7 +742,14 @@ bool Dao::EnsureLiveSchema(std::string* error) {
         "  user_id INTEGER NOT NULL,"
         "  content TEXT NOT NULL,"
         "  created_at INTEGER NOT NULL);"
-        "CREATE INDEX IF NOT EXISTS idx_live_msg ON live_messages(session_id, id);";
+        "CREATE INDEX IF NOT EXISTS idx_live_msg ON live_messages(session_id, id);"
+        "CREATE TABLE IF NOT EXISTS live_viewers ("
+        "  session_id INTEGER NOT NULL,"
+        "  user_id INTEGER NOT NULL,"
+        "  last_seen INTEGER NOT NULL,"
+        "  PRIMARY KEY(session_id, user_id));"
+        "CREATE INDEX IF NOT EXISTS idx_live_viewers_seen "
+        "ON live_viewers(session_id, last_seen);";
     auto created = m_db.raw()->Exec(tables);
     if (!created) {
         if (error != nullptr) {

@@ -264,6 +264,9 @@ public:
                                                std::int64_t user_id,
                                                const std::string& content,
                                                std::string* error);
+    /// @brief 观众心跳（L2）：upsert last_seen；房间不存在/已结束写 error 并返回 false。
+    bool JoinLiveViewer(std::int64_t session_id, std::int64_t user_id,
+                        std::string* error);
 
 
     /// @brief 上次登录快照（1.4 异常登录提示用）。

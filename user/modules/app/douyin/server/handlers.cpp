@@ -3580,6 +3580,33 @@ void Api::Register(Router& router) {
                                             : std::string("null")) + "}");
                });
 
+    // 观众心跳（L2）：同用户重复 join 只刷新 last_seen，不增计数。
+    router.Add(http::Method::Post, "/api/live/:id/join",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t session_id = ParamInt(params, "id");
+                   std::string error;
+                   if (!dao().JoinLiveViewer(session_id, auth->user_id, &error)) {
+                       const http::Status status =
+                           error == "session_not_found"
+                               ? http::Status::NotFound
+                               : (error == "live_ended" ? http::Status::Conflict
+                                                        : http::Status::InternalError);
+                       return ErrorJson(status, error.empty() ? "join_failed" : error,
+                                        error == "live_ended" ? "直播已结束"
+                                                              : "加入直播失败");
+                   }
+                   const auto session = dao().GetLiveSession(session_id);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"viewer_count\":" +
+                                   std::to_string(session ? session->viewer_count : 0) +
+                                   "}");
+               });
+
     router.Add(http::Method::Get, "/api/live/:id",
                [this](const http::Request&, const PathParams& params) {
                    const auto session = dao().GetLiveSession(ParamInt(params, "id"));

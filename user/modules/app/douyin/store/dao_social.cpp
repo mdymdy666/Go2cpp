@@ -2271,11 +2271,20 @@ std::optional<LiveSession> Dao::CreateLiveSession(std::int64_t host_id,
 
 bool Dao::EndLiveSession(std::int64_t session_id, std::int64_t host_id,
                          std::string* error) {
+    storage::Transaction transaction(*m_db.raw());
+    if (auto begin = transaction.Begin()) {
+        m_last_error = begin.ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
     auto updated = m_db.raw()->Exec(
         "UPDATE live_sessions SET status = 'ended', ended_at = strftime('%s','now') "
         "WHERE id = ? AND host_id = ? AND status = 'live'",
         session_id, host_id);
     if (!updated) {
+        transaction.Rollback();
         m_last_error = updated.Err().ToString();
         if (error != nullptr) {
             *error = m_last_error;
@@ -2283,8 +2292,67 @@ bool Dao::EndLiveSession(std::int64_t session_id, std::int64_t host_id,
         return false;
     }
     if (updated.Value().changes == 0) {
+        transaction.Rollback();
         if (error != nullptr) {
             *error = "not_live_or_not_host";
+        }
+        return false;
+    }
+    // 结束即清空观众行：不保留历史在线，保证结束后 viewer_count 立即归零。
+    auto cleared =
+        m_db.raw()->Exec("DELETE FROM live_viewers WHERE session_id = ?", session_id);
+    if (!cleared) {
+        transaction.Rollback();
+        m_last_error = cleared.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    if (auto commit = transaction.Commit()) {
+        m_last_error = commit.ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    return true;
+}
+
+bool Dao::JoinLiveViewer(std::int64_t session_id, std::int64_t user_id,
+                         std::string* error) {
+    auto result =
+        m_db.raw()->Query("SELECT status FROM live_sessions WHERE id = ?", session_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        if (error != nullptr) {
+            *error = "session_not_found";
+        }
+        return false;
+    }
+    if (rows.Text(0) != "live") {
+        if (error != nullptr) {
+            *error = "live_ended";
+        }
+        return false;
+    }
+    // 单条原子 upsert：并发 join 同一 (session,user) 由主键兜底，不会写出两行。
+    auto upsert = m_db.raw()->Exec(
+        "INSERT INTO live_viewers(session_id, user_id, last_seen) "
+        "VALUES(?, ?, CAST(strftime('%s','now') AS INTEGER)) "
+        "ON CONFLICT(session_id, user_id) DO UPDATE SET last_seen = excluded.last_seen",
+        session_id, user_id);
+    if (!upsert) {
+        m_last_error = upsert.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
         }
         return false;
     }
@@ -2295,7 +2363,9 @@ std::vector<LiveSession> Dao::ListLiveRooms(int limit) {
     std::vector<LiveSession> rooms;
     auto result = m_db.raw()->Query(
         "SELECT s.id, s.host_id, s.title, s.status, s.started_at, s.ended_at, "
-        "s.viewer_count, u.nickname, u.avatar_path, "
+        "(SELECT COUNT(*) FROM live_viewers v WHERE v.session_id = s.id AND "
+        "v.last_seen > CAST(strftime('%s','now') AS INTEGER) - 60), "
+        "u.nickname, u.avatar_path, "
         "(SELECT COUNT(*) FROM live_messages m WHERE m.session_id = s.id) "
         "FROM live_sessions s JOIN users u ON u.id = s.host_id "
         "WHERE s.status = 'live' ORDER BY s.started_at DESC LIMIT ?",
@@ -2325,7 +2395,9 @@ std::vector<LiveSession> Dao::ListLiveRooms(int limit) {
 std::optional<LiveSession> Dao::GetLiveSession(std::int64_t session_id) {
     auto result = m_db.raw()->Query(
         "SELECT s.id, s.host_id, s.title, s.status, s.started_at, s.ended_at, "
-        "s.viewer_count, u.nickname, u.avatar_path, "
+        "(SELECT COUNT(*) FROM live_viewers v WHERE v.session_id = s.id AND "
+        "v.last_seen > CAST(strftime('%s','now') AS INTEGER) - 60), "
+        "u.nickname, u.avatar_path, "
         "(SELECT COUNT(*) FROM live_messages m WHERE m.session_id = s.id) "
         "FROM live_sessions s JOIN users u ON u.id = s.host_id WHERE s.id = ?",
         session_id);
