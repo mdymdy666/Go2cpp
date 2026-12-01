@@ -2121,6 +2121,18 @@ function liveMessagesHtml(items) {
   return (items || []).map((m) => `<div class="live-msg"><b>${esc(m.user)}</b> ${esc(m.content)}</div>`).join('');
 }
 
+/* L3：在线数 = 后端 60s 内活跃 distinct user_id 数，是近似值，不是真实并发观众。 */
+function liveViewerText(count) {
+  return `在线 ${Math.max(0, Number(count) || 0)}`;
+}
+
+/* 只更新当前仍挂着的那个房间，避免慢响应把旧房间的数字写到新页面。 */
+function updateLiveViewerCount(id, count) {
+  if (!state.route || state.route.name !== 'live' || Number(state.route.id) !== Number(id)) return;
+  const el = $('#liveViewers');
+  if (el) el.textContent = liveViewerText(count);
+}
+
 async function liveListPage() {
   const data = await api('/api/live/rooms?limit=30');
   const rooms = data.items || [];
@@ -2129,6 +2141,7 @@ async function liveListPage() {
       <span class="live-badge">LIVE</span>
       <b>${esc(room.title)}</b>
       <span class="live-meta">@${esc(room.host)} · 弹幕 ${room.message_count}</span>
+      <span class="live-viewers">${liveViewerText(room.viewer_count)}</span>
     </a>`).join('') || emptyView('📺', '暂无直播', '当前没有正在直播的房间，登录后可开播。', '');
   const start = AUTH.token
     ? `<section style="${panelStyle()}">
@@ -2149,12 +2162,22 @@ async function liveRoomPage(id) {
   const isHost = AUTH.user && Number(room.host_id) === Number(AUTH.user.id);
   const live = room.status === 'live';
   state.liveLastId = 0;
+  state.liveActive = live;
   let items = [];
   if (live) {
     const data = await api(`/api/live/${id}/messages?after_id=0&limit=50`);
     items = data.items || [];
     if (items.length) state.liveLastId = items[items.length - 1].id;
+    // L3：进入直播间打一次 join 心跳。失败静默：join 只影响计数，
+    // 404/409（刚好结束）/网络抖动都不该阻塞看播或弹错。
+    if (AUTH.token) {
+      api(`/api/live/${id}/join`, { method: 'POST' })
+        .then((data) => updateLiveViewerCount(id, data && data.viewer_count))
+        .catch(() => {});
+    }
   }
+  const viewers = live
+    ? `<span class="live-viewers" id="liveViewers">${liveViewerText(room.viewer_count)}</span>` : '';
   const endBtn = live && isHost
     ? `<button class="ghost-btn" type="button" data-action="live-end" data-id="${id}">结束直播</button>` : '';
   const input = live
@@ -2162,7 +2185,8 @@ async function liveRoomPage(id) {
         <button class="primary-btn" type="button" data-action="live-send" data-id="${id}">发送</button></div>`
     : '';
   return `<div class="page-head"><div><h1>${esc(room.title)}</h1>
-      <p>@${esc(room.host)} · ${live ? '直播中' : '已结束'} · 弹幕 ${room.message_count}</p></div>${endBtn}</div>
+      <p>@${esc(room.host)} · ${live ? '直播中' : '直播已结束'} · 弹幕 ${room.message_count}</p></div>
+      <div class="live-head-actions">${viewers}${endBtn}</div></div>
     <div class="live-stage">
       <video class="live-video" src="${esc(asset('media/videos/v001.mp4'))}" autoplay loop muted playsinline></video>
       <span class="live-state">${live ? 'LIVE · 占位流（演示）' : '直播已结束'}</span>
@@ -2177,6 +2201,8 @@ async function livePage(route) {
   return liveRoomPage(id);
 }
 
+/* L3：复用 2s 弹幕轮询的同一 tick 刷新房间详情，在线数与弹幕同步更新；
+   不可见 / 已离开页面 / 已结束都由调用点与守卫跳过，不额外起定时器。 */
 function startLivePolling(id) {
   stopLivePolling();
   state.liveTimer = window.setInterval(() => {
@@ -2189,7 +2215,27 @@ function startLivePolling(id) {
       const chat = $('#liveChat');
       if (chat) chat.insertAdjacentHTML('beforeend', liveMessagesHtml(items));
     }).catch(() => {});
+    refreshLiveRoom(id).catch(() => {});
   }, 2000);
+}
+
+/* 结束态就地收口：停轮询 + 重渲染（ended 分支不再 join、不再显示在线数）。 */
+async function refreshLiveRoom(id) {
+  if (state.liveRefreshing) return;
+  state.liveRefreshing = true;
+  try {
+    const room = await api(`/api/live/${id}`);
+    if (!state.route || state.route.name !== 'live' || Number(state.route.id) !== id) return;
+    if (room.status !== 'live') {
+      stopLivePolling();
+      state.liveActive = false;
+      render();
+      return;
+    }
+    updateLiveViewerCount(id, room.viewer_count);
+  } finally {
+    state.liveRefreshing = false;
+  }
 }
 
 function stopLivePolling() {
@@ -3286,6 +3332,7 @@ async function render() {
   stopDmPolling();
   stopMessagesPolling();
   stopLivePolling();
+  state.liveActive = false;
   closeModal();
   const token = ++state.renderToken;
   const view = $('#view');
@@ -3319,7 +3366,7 @@ async function render() {
 }
 
 function afterRender(route) {
-  if (route.name === 'live' && Number(route.id) > 0) startLivePolling(Number(route.id));
+  if (route.name === 'live' && Number(route.id) > 0 && state.liveActive) startLivePolling(Number(route.id));
   if (route.name === 'feed') {
     setupFeedObserver();
     if (state.feedRestore) {

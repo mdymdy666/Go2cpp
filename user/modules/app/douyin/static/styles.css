@@ -1068,3 +1068,5 @@ html[data-theme="light"] .edit-form {
 .live-msg b { color: var(--cyan); font-weight: 600; margin-right: 4px; }
 .live-input { display: flex; gap: 8px; margin: 0 16px 18px; }
 .live-input input { flex: 1; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--card-2); color: var(--text); }
+.live-viewers { font-size: 12px; font-weight: 600; color: var(--cyan); background: rgba(37, 244, 238, 0.1); border: 1px solid rgba(37, 244, 238, 0.35); border-radius: 999px; padding: 2px 8px; width: fit-content; white-space: nowrap; }
+.live-head-actions { display: flex; align-items: center; gap: 8px; }
