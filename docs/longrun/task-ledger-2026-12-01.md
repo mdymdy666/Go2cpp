@@ -21,7 +21,8 @@
 | C1 | 库侧 examples 续（error/container） | 子 agent `50144357` | `examples/**`、`examples/README.md` | `g++ ... && ./demo` → rc=0 + 变异红绿 | 完成（已验收） | `100110c3` | error/container 已补；余 json/os 等排队 |
 | C6 | 库侧 cache 模块示例 | 子 agent `02f378a0` | `examples/cache/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `c7cad786` | header-only；我复跑输出 hits=3/misses=1/evictions=1 |
 | C7 | C++20 升级评估 + 协程 PoC | 子 agent `18cf46e0` | `cmake/**`（只加选项）、`tests/cpp20/**`、`docs/plans/cpp20-*` | 默认 17 + `.build-c20` 0 error/33 warning + 协程 PoC | 完成（已验收） | `92d72878`/`1a2e47f7` | 我复跑协程 PoC；选项默认 17 保留 |
-| C8 | C++20 测试矩阵验证（BUILD_TESTS=ON + ctest） | 子 agent `3d01f892` | `docs/plans/cpp20-test-matrix-2026-12-02.md` | `.build-c20-tests` 构建 + ctest 数字 + 失败清单 | running | - | 00:41 检查：CTestTestfile 已生成，测试编译/运行中 |
+| C8 | C++20 测试矩阵验证（BUILD_TESTS=ON + ctest） | 子 agent `3d01f892` | `docs/plans/cpp20-test-matrix-2026-12-02.md` | `.build-c20-tests` 构建 + ctest 数字 + 失败清单 | 完成（已验收） | `e38008e9` | 396/0/8 但依赖 2 处手工 -Wno-error；结论「不能升级」；我抽验 ebpf/bench 双 Passed |
+| C9 | 修 C++20 两处 -Werror 告警（原生构建） | 子 agent `dda051c0` | `tests/bento/bench_bento_bc.cpp`、`tests/media/test_rtcp.cpp`、`tests/media/CMakeLists.txt`、`cmake/Go2CppTests.cmake` | 原生 build 0 error + ctest 396/0/8 + 默认 17 不变 | 派单中 | - | 00:52 派单；.build-c20-fix 隔离 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
 | UA | 抖音第四轮功能黑盒测试 | 子 agent `e8ee9805` | `docs/reports/douyin-user-bugs-4a-*`（不 commit） | 10 类覆盖 + 截图 ≥10 + 问题清单 | 失败（无报告） | - | 留 28 张截图；服务已清理；原因未知 |
