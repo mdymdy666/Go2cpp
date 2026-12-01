@@ -84,28 +84,45 @@ def port_free():
 
 
 def stop_previous():
+    """停掉本脚本上次的实例：pid 文件优先，丢失时按 /proc 扫描。
+
+    只杀「改名二进制 douyin-u8 + 本 WORK config.ini」同时匹配的进程，
+    绝不 pkill -x douyin，避免误杀仓库默认实例或并行 agent 的服务。
+    """
+    marker_config = str(WORK / "config.ini").encode()
+    candidates = set()
     pid_file = WORK / "server.pid"
-    if not pid_file.exists():
-        return
-    try:
-        pid = int(pid_file.read_text().strip())
-    except ValueError:
+    if pid_file.exists():
+        with contextlib.suppress(ValueError):
+            candidates.add(int(pid_file.read_text().strip()))
         pid_file.unlink(missing_ok=True)
-        return
-    cmdline = Path(f"/proc/{pid}/cmdline")
-    if cmdline.exists():
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        cmd = entry / "cmdline"
+        if not cmd.exists():
+            continue
+        with contextlib.suppress(OSError):
+            raw = cmd.read_bytes()
+            if b"douyin-u8" in raw and marker_config in raw:
+                candidates.add(int(entry.name))
+    for pid in candidates:
+        cmdline = Path(f"/proc/{pid}/cmdline")
+        if not cmdline.exists():
+            continue
         raw = cmdline.read_bytes()
-        if b"douyin-u8" in raw and str(WORK / "config.ini").encode() in raw:
+        if not (b"douyin-u8" in raw and marker_config in raw):
+            continue
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGTERM)
+        for _ in range(50):
+            if not cmdline.exists():
+                break
+            time.sleep(0.1)
+        if cmdline.exists():
             with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGTERM)
-            for _ in range(30):
-                if not cmdline.exists():
-                    break
-                time.sleep(0.1)
-            if cmdline.exists():
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(pid, signal.SIGKILL)
-    pid_file.unlink(missing_ok=True)
+                os.kill(pid, signal.SIGKILL)
+            time.sleep(0.2)
 
 
 def prepare():
@@ -218,7 +235,7 @@ class Monitor:
             return
         self.http_errors.append(f"{res.status} {url}")
 
-    def problems(self, expect_http=(), expect_url=()):
+    def problems(self, expect_http=(), expect_url=(), expect_console=()):
         bad_http = []
         for item in self.http_errors:
             if any(str(code) in item.split(" ", 1)[0] for code in expect_http):
@@ -230,6 +247,7 @@ class Monitor:
         console = [
             text for text in self.console_errors
             if not any(f"status of {code}" in text for code in expect_http)
+            and not any(token in text for token in expect_console)
         ]
         out = []
         if self.page_errors:
@@ -527,6 +545,8 @@ async def case_publish(s):
     else:
         xfail("publish", s.role, s.device, "error", "非视频文件被拒绝",
               f"expected '请选择视频文件（video/*）', got '{notice[:40]}'", "P2-1")
+        if s.device == "desktop":
+            await shot(s.page, "09-publish-notice-covered.png", full=False)
 
     # 异常：35MB 视频（前端 30MB 上限）
     big = make_big_file(WORK, "u8-big.mp4", 35)
@@ -715,11 +735,15 @@ async def case_recycle(s):
         check("recycle", s.role, s.device, "normal", "未登录提示登录", ok, "; ".join(problems))
         return
     problems, body = await s.goto("#/recycle", ".page-head")
-    has_head = "回收站" in body
-    has_state = ("回收站为空" in body) or ("恢复" in body)
-    ok = (not problems) and has_head and has_state
-    check("recycle", s.role, s.device, "normal", "回收站页渲染", ok,
-          "; ".join(problems) or f"empty={'回收站为空' in body}")
+    ok = (not problems) and ("回收站" in body) and ("7 天" in body)
+    check("recycle", s.role, s.device, "normal", "回收站页渲染", ok, "; ".join(problems))
+
+    # 边界：空态（回收站为空）或列表（有恢复按钮），两者必有其一
+    empty = "回收站为空" in body
+    has_restore = "恢复" in body
+    ok = empty or has_restore
+    check("recycle", s.role, s.device, "boundary", "空态/列表二选一", ok,
+          f"empty={empty} restore_btn={has_restore}")
 
 
 async def case_history(s):
@@ -794,6 +818,12 @@ async def case_relations(s):
     ok = (not problems) and (has_remove or empty)
     check("relations", s.role, s.device, "normal", "本人粉丝列表可管理", ok,
           f"remove_btn={has_remove} empty={empty}")
+
+    problems, body = await s.goto("#/relations/1?type=following", ".page-head")
+    empty_following = "还没有关注" in body
+    ok = (not problems) and ("关注" in body) and (empty_following or ("共" in body))
+    check("relations", s.role, s.device, "boundary", "关注 tab 空态/列表", ok,
+          f"empty={empty_following} " + "; ".join(problems))
 
 
 async def case_profile(s):
@@ -880,6 +910,12 @@ async def case_live_list(s):
     title = await s.page.get_attribute("#liveTitle", "placeholder")
     check("live", s.role, s.device, "boundary", "直播标题限长提示", "1-30" in (title or ""),
           f"placeholder={title}")
+
+    # 异常：不存在的直播间 id -> 可理解提示，不白屏
+    problems, body = await s.goto("#/live/999999", ".state", expect_http=(404,))
+    ok = (not problems) and ("内容不存在" in body)
+    check("live", s.role, s.device, "error", "不存在直播间提示", ok,
+          "; ".join(problems) or body[:24].replace("\n", " "))
 
 
 async def case_live_room(s):
@@ -1287,6 +1323,78 @@ async def case_notification_jump(s):
           f"video={target} actor={actor} url_tail={url.rsplit('#', 1)[-1][:40]}")
 
 
+
+async def case_offline(s):
+    """断网：所有 /api 请求失败 -> Feed 显示「网络连接不可用」，不白屏不崩。"""
+    page = s.page
+    # 先离开 feed：同 URL 的 hash 导航不会重载文档，会复用已渲染的正常列表。
+    await page.goto(BASE + "/#/search", wait_until="domcontentloaded")
+    await page.wait_for_timeout(300)
+    await page.route("**/api/**", lambda route: route.abort())
+    try:
+        await s.reset_monitor()
+        await page.goto(BASE + "/#/feed", wait_until="domcontentloaded")
+        # 关键：feed 有内存缓存（state.feedRestore），同文档回去不会重新请求；
+        # 必须 reload 文档让 state 清零，才能真正走到「断网 -> 请求失败」分支。
+        await page.reload(wait_until="domcontentloaded")
+        try:
+            await wait_ready(page, ".state", timeout=8000)
+        except Exception:
+            debug = await page.evaluate(
+                "() => [location.hash,"
+                " (document.querySelector('#view') || {}).innerText || 'no-view']")
+            raise AssertionError(f"offline state missing: {debug}")
+        body = await page.evaluate("() => document.body.innerText")
+        problems = s.monitor.problems(
+            expect_console=("net::ERR_FAILED", "ERR_FAILED", "Failed to fetch"))
+        ok = (not problems) and ("网络连接不可用" in body) and ("重试" in body)
+        check("feed", s.role, s.device, "error", "断网提示 + 重试按钮", ok,
+              "; ".join(problems) or body[:30].replace("\n", " "))
+    finally:
+        await page.unroute("**/api/**")
+        await page.reload(wait_until="domcontentloaded")
+
+
+async def case_register_409(s):
+    """409：同一邮箱注册两次，第二次显示「已注册」而非静默失败。"""
+    stamp = str(int(time.time()))[-6:]
+    acct = f"u8dup{stamp}@example.com"
+
+    async def register():
+        await s.page.goto(BASE + "/#/login", wait_until="domcontentloaded")
+        await s.page.wait_for_selector("#authForm")
+        # 同一文档内 hash 导航不会重置 state.authMode：已是注册表单就不再点切换。
+        if await s.page.locator("#authNickname").count() == 0:
+            await s.page.click("[data-action='auth-mode'][data-mode='register']")
+            await s.page.wait_for_selector("#authNickname")
+        await s.page.fill("#authAccount", acct)
+        await s.page.fill("#authNickname", f"U8重复{stamp}")
+        await s.page.fill("#authPassword", PASSWORD)
+        await s.page.click("#authSubmit")
+
+    await register()
+    await s.page.wait_for_function(
+        "() => { const e = document.querySelector('#authEntry');"
+        " return e && e.dataset.state === 'ok'; }", timeout=15000)
+    # 登出（设置页）
+    await s.page.goto(BASE + "/#/settings", wait_until="domcontentloaded")
+    await s.page.wait_for_selector("#passwordForm", timeout=15000)
+    await s.page.click("[data-action='logout']")
+    await s.page.wait_for_function(
+        "() => { const e = document.querySelector('#authEntry');"
+        " return e && e.dataset.state !== 'ok'; }", timeout=15000)
+
+    await s.reset_monitor()
+    await register()
+    await s.page.wait_for_timeout(1200)
+    err_visible = await s.page.locator("#authError").is_visible()
+    err = (await s.page.locator("#authError").text_content() or "").strip()
+    problems = s.monitor.problems(expect_http=(409,))
+    ok = (not problems) and err_visible and ("已注册" in err or "已存在" in err)
+    check("register-409", s.role, s.device, "error", "重复注册提示已注册", ok,
+          f"err={err[:30]} " + "; ".join(problems))
+
+
 CASES = [
     ("feed", "guest", "desktop", case_feed),
     ("feed", "guest", "mobile", case_feed),
@@ -1337,6 +1445,8 @@ CASES = [
     ("duplicate", "user02", "desktop", case_duplicate_comment),
     ("back", "guest", "desktop", case_back_restore),
     ("notify-jump", "user01", "desktop", case_notification_jump),
+    ("feed-offline", "guest", "desktop", case_offline),
+    ("register-409", "guest", "desktop", case_register_409),
 ]
 
 
@@ -1379,7 +1489,7 @@ async def main():
 
     only = {item.strip() for item in args.only.split(",") if item.strip()}
     selected = [item for item in CASES
-                if not only or item[0].split("/")[0] in only]
+                if not only or item[0].split("/")[0].split("-")[0] in only]
 
     try:
         async with async_playwright() as p:
