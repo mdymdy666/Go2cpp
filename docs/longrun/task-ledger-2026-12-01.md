@@ -35,7 +35,7 @@
 | F6 | 修第六轮剩余 P2/P3（青少年/举报默认/toast/系统分享） | 子 agent `df4645ca` | `static/app.js`、`styles.css`、`scripts/verify_f6.py` | `verify_f6.py` → 17/0 + e2e 0/0/0 | 完成（已验收） | `25b01ce0`/`94bf7a1b`/`504ac51c`/`36329a79` | 我复跑 17/0（脚本移到 douyin/scripts 66ff5bad） |
 | L3 | 直播在线人数前端展示 + join | 子 agent `1d3c5521` | `static/app.js`、`styles.css`、`scripts/verify_live_viewers_ui.py` | `verify_live_viewers_ui.py` → 14/0 + e2e 0/0/0 | 完成（已验收） | `8b637335`/`2c2e56ed` | 我复跑 14/0；脚本移到 douyin/scripts 81e58984 |
 | L4 | 直播在线列表 + 进场提示 | 子 agent `16358c21` | `server/handlers.cpp`、`store/dao*`、`static/app.js`、`scripts/verify_live_list.py` | `verify_live_list.py` → 17/0 + e2e 0/0/0 + verify_live 10/0 | 完成（已验收） | `78eb2447`/`59f664ab`/`06e83fce` | 我复跑 17/0；进场提示不写库 |
-| L5 | 直播弹幕举报闭环 | 子 agent `7385a485` | `store/dao_social.cpp`、`static/app.js`、`scripts/verify_live_report.py` | `verify_live_report.py` → checks≥5/0 + e2e | 派单中 | - | 22:22 派单；复用 /api/reports |
+| L5 | 直播弹幕举报闭环 | 子 agent `7385a485` | `store/dao_social.cpp`、`static/app.js`、`scripts/verify_live_report.py` | `verify_live_report.py` → 17/0 + e2e 0/0/0 + verify_live 10/0 | 完成（已验收） | `289e2413`/`41316f8a` | 我复跑 17/0；reports 表 CHECK 幂等迁移 |
 | L2 | 直播在线人数（后端计数） | 子 agent `b72f076c` | `server/handlers.cpp`、`store/dao*`、`schema.sql`、`scripts/verify_live_viewers.py` | `verify_live_viewers.py` → 15/0 + e2e 0/0/0 | 完成（已验收） | `5def9452` | 我在 30012 独立副本复跑 15/0；60s 窗口与 join 幂等已覆盖 |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
 
