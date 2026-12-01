@@ -13,6 +13,7 @@
 | E1 | emit 静默回退修复（struct 字段） | 协调者 | `tools/go2cpp-transpile/emit.go` | 负向用例 exit≠0 + `run_golden` 218/0 | 完成（已验收） | `df2e89ac` | 协调者自己改 9 行；不依赖 A2 分类表 |
 | A1 | 抖音 e2e 基线复核 | 子 agent `f001fb0b` | `user/modules/app/douyin/**` | `e2e_flow.py` → 0/0/0 + `regression_social` 70/0 | 完成（已验收） | - | 纯复核无代码改动；我复跑 CONSOLE/PAGE/HTTP=0；服务已停 |
 | E2 | 六类分类 PoC（M1/M2/M3/M4/M5/M9） | 子 agent `5ec8a168` | `gc_model.go`、`main.go`、`testdata/mem_*` | `run_golden` ≥224 + 分配计数 + LSan 0 | running | - | 16:00 检查仍 running；构建产物 `go2cpp-transpile` 待清理 |
+| R1 | 工业级 Go 转译器/非 GC 生态调研 | 子 agent `6500d11d` | `docs/plans/gc-industry-survey-2026-12-01.md` | ≥8 项目清单 + ≥6 项分析 + URL 引用 | 派单中 | - | 16:05 派单；问「有没有现成替代」 |
 | D1 | GC 分配计数 + ASan/LSan + 吞吐 | 子 agent `36def7c6` | `testdata/gc_alloc/**`、`scripts/gc_perf.sh`、`docs/plans/gc-perf-evidence-*` | `bash gc_perf.sh` → new 次数 + LSan 0 + 5 轮中位 | 完成（已验收） | `0b01501d` | `checks=9 failures=0`；3 vs 0 次 new；B 组 27.6×；cycle_leak 80B 如实报 |
 | A1 | 抖音第三轮 8 bug 复核 | 待派 | `user/modules/app/douyin/**` | `python3 scripts/e2e_flow.py` → 0 错误 | 待派 | `4bb301f9`/`98add0bf` | 8 bug 已修并本地+公网验证，差 e2e 基线复核 |
 | C1 | 库侧 examples 续（error/container/json） | 待派 | `examples/**`、`examples/README.md` | `g++ ... && ./demo` → rc=0 + 变异红绿 | 暂停 | `207b86a4`/`d70a281e`/`266fb002` | hash/encoding/bufio/compress 已完成，余模块排队 |
