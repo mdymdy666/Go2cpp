@@ -240,6 +240,17 @@ function toast(message, kind = 'info') {
   toastTimer = window.setTimeout(() => el.classList.remove('show'), 2800);
 }
 
+/// P3-1：toast 节点在 #view 之外，SPA 换页不会动它；导航时主动清掉 show 与定时器，
+/// 否则只能等 2.8s 定时器（后台标签页还会被节流），表现为跨页面残留。
+function clearToast() {
+  clearTimeout(toastTimer);
+  toastTimer = 0;
+  const el = $('#toast');
+  if (!el) return;
+  el.classList.remove('show');
+  el.textContent = '';
+}
+
 async function api(path, options = {}) {
   const { allow401 = false, ...init } = options;
   const controller = new AbortController();
@@ -2842,11 +2853,12 @@ async function submitAuth(form) {
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
     );
     setAuth(data.token, data.user);
-    toast(register ? '注册成功，已自动登录' : '登录成功', 'ok');
     // BUG-6：先 replaceState 立即同步地址栏，再手动 render；replaceState 不触发
     // hashchange，避免 location.hash 赋值与手动 render 的双渲染竞态。
     history.replaceState(null, '', '#/feed');
     await render();
+    // P3-1：导航会清理旧 toast，登录反馈放到渲染完成之后，避免刚设置就被清掉。
+    toast(register ? '注册成功，已自动登录' : '登录成功', 'ok');
     refreshUnread();
   } catch (error) {
     if (errorBox) {
@@ -2866,9 +2878,10 @@ async function logout() {
   clearAuth();
   state.notifications = [];
   updateUnreadBadge(0);
-  toast('已退出登录', 'ok');
   location.hash = '#/feed';
   await render();
+  // P3-1：同上，退出反馈在导航渲染完成后再显示。
+  toast('已退出登录', 'ok');
 }
 
 /* ---------------- 发布 ---------------- */
@@ -3175,6 +3188,12 @@ function bindPublish() {
 
 /* ---------------- 路由与渲染 ---------------- */
 
+/// P3-1：路由身份只用 name+id，同一页面内的 tab/筛选重渲染不算导航，不打断 toast。
+function routeKey(route) {
+  if (!route) return '';
+  return `${route.name}:${Number(route.id) || 0}`;
+}
+
 function parseRoute() {
   const raw = location.hash.replace(/^#\/?/, '') || 'feed';
   const [pathPart, queryPart = ''] = raw.split('?');
@@ -3224,6 +3243,8 @@ async function render() {
     return;
   }
   const previous = state.route;
+  // P3-1：只有真正的页面切换才清 toast；同页重渲染（保存设置、轮询）保留反馈。
+  if (previous && routeKey(previous) !== routeKey(route)) clearToast();
   if (previous && previous.name === 'feed') state.feedScroll = window.scrollY;
   state.feedRestore = Boolean(
     route.name === 'feed' && previous && previous.name !== 'feed' &&
