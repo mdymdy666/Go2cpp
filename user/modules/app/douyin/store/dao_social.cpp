@@ -797,6 +797,68 @@ void FillReviewTarget(storage::DB* db, ReviewItem* item) {
     }
 }
 
+// L5：reports.target_type 的 CHECK 在早于本轮的库里只允许 video/comment/user，
+// 直接插入 live_message 会被 SQLite 拒绝（SQLITE_CONSTRAINT）。SQLite 不支持原地
+// 修改 CHECK，故先读 sqlite_master 的 DDL，未含 live_message 时用「建新表 → 复制 →
+// 换名」重建；老库升级路径与新库建表路径都能写入直播弹幕举报。
+bool EnsureReportsAcceptLiveMessage(storage::DB* db, std::string* error) {
+    auto found = db->Query(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'reports'");
+    if (!found) {
+        if (error != nullptr) *error = found.Err().ToString();
+        return false;
+    }
+    std::string ddl;
+    {
+        auto rows = std::move(found).Value();
+        if (!rows.Next()) {
+            return true;  // 表不存在：kSocialSchema 已负责建表
+        }
+        ddl = rows.Text(0);
+    }
+    if (ddl.find("live_message") != std::string::npos) {
+        return true;  // 新库或已迁移，无需重建
+    }
+    storage::Transaction transaction(*db);
+    if (auto begin = transaction.Begin()) {
+        if (error != nullptr) *error = begin.ToString();
+        return false;
+    }
+    auto rebuilt = db->Exec(
+        "CREATE TABLE reports_l5("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " reporter_id INTEGER NOT NULL REFERENCES users(id),"
+        " target_type TEXT NOT NULL CHECK(target_type IN "
+        "('video','comment','user','live_message')),"
+        " target_id INTEGER NOT NULL,"
+        " reason TEXT NOT NULL CHECK(reason IN "
+        "('porn','violence','infringement','spam')),"
+        " detail TEXT NOT NULL DEFAULT '',"
+        " status TEXT NOT NULL DEFAULT 'pending'"
+        " CHECK(status IN ('pending','handled','dismissed')),"
+        " handled_by INTEGER, handle_note TEXT NOT NULL DEFAULT '',"
+        " created_at INTEGER NOT NULL, handled_at INTEGER NOT NULL DEFAULT 0,"
+        " due_at INTEGER NOT NULL);"
+        "INSERT INTO reports_l5(id, reporter_id, target_type, target_id, reason,"
+        " detail, status, handled_by, handle_note, created_at, handled_at, due_at)"
+        " SELECT id, reporter_id, target_type, target_id, reason, detail, status,"
+        " handled_by, handle_note, created_at, handled_at, due_at FROM reports;"
+        "DROP TABLE reports;"
+        "ALTER TABLE reports_l5 RENAME TO reports;"
+        "CREATE INDEX IF NOT EXISTS idx_reports_status"
+        " ON reports(status, created_at);");
+    if (!rebuilt) {
+        transaction.Rollback();
+        if (error != nullptr) *error = rebuilt.Err().ToString();
+        return false;
+    }
+    if (auto commit = transaction.Commit()) {
+        if (error != nullptr) *error = commit.ToString();
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 bool Dao::EnsureSocialSchema() {
@@ -810,6 +872,9 @@ bool Dao::EnsureSocialSchema() {
             m_last_error = result.Err().ToString();
             return false;
         }
+    }
+    if (!EnsureReportsAcceptLiveMessage(m_db.raw(), &m_last_error)) {
+        return false;
     }
     g_social_schema_ready = true;
     return true;
@@ -1487,7 +1552,7 @@ std::optional<Report> Dao::CreateReport(std::int64_t reporter_id,
         return fail(m_last_error);
     }
     if (target_type != "video" && target_type != "comment" &&
-        target_type != "user") {
+        target_type != "user" && target_type != "live_message") {
         return fail("invalid_target_type");
     }
     if (reason != "porn" && reason != "violence" && reason != "infringement" &&
@@ -1499,6 +1564,14 @@ std::optional<Report> Dao::CreateReport(std::int64_t reporter_id,
         exists = VideoExists(target_id);
     } else if (target_type == "user") {
         exists = GetUser(target_id).has_value();
+    } else if (target_type == "live_message") {
+        // L5：直播弹幕与评论同属「内容」类目标，单独查 live_messages 防伪造 id。
+        auto found = m_db.raw()->Query("SELECT 1 FROM live_messages WHERE id = ?",
+                                       target_id);
+        if (found) {
+            auto rows = std::move(found).Value();
+            exists = rows.Next();
+        }
     } else {
         auto found = m_db.raw()->Query("SELECT 1 FROM comments WHERE id = ?", target_id);
         if (found) {
