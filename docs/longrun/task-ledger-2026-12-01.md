@@ -13,7 +13,8 @@
 | E1 | emit 静默回退修复（struct 字段） | 协调者 | `tools/go2cpp-transpile/emit.go` | 负向用例 exit≠0 + `run_golden` 218/0 | 完成（已验收） | `df2e89ac` | 协调者自己改 9 行；不依赖 A2 分类表 |
 | A1 | 抖音 e2e 基线复核 | 子 agent `f001fb0b` | `user/modules/app/douyin/**` | `e2e_flow.py` → 0/0/0 + `regression_social` 70/0 | 完成（已验收） | - | 纯复核无代码改动；我复跑 CONSOLE/PAGE/HTTP=0；服务已停 |
 | E2 | 六类分类 PoC（M1/M2/M3/M4/M5/M9） | 子 agent `5ec8a168` | `gc_model.go`、`main.go`、`testdata/mem_*` | `run_golden` 259/0 + `gc_classified` 19/0 | 完成（已验收） | `5d91f60c` | 我复跑 259/0、19/0；M1/M2=0、M3=2、M4=2、M5=1、M9 拒绝 |
-| E3 | M4 只读闭包/双闭包回归 | 子 agent `17df526b` | `gc_model.go`、`run_golden.sh`、`testdata/mem_m4_*` | `run_golden` ≥262/0 + 只读用例 0 分配 + 变异 | 派单中 | - | 16:40 派单；按 A2 §3.5 差异 1 |
+| E3 | M4 只读闭包/双闭包回归 | 子 agent `17df526b` | `gc_model.go`、`run_golden.sh`、`testdata/mem_m4_*` | `run_golden` 278/0 + 只读 0 分配 + 变异 | 完成（已验收） | `4ec88440` | 我复跑 278/0；只读 0 分配、双写 new=4 |
+| R2 | 转译器退役归档（3 文件） | 子 agent `6fcc1743` | `docs/plans/transpiler-retired-*`、`tools/go2cpp-transpile/README.md`、根 `README.md` | 文档 ≥50 行五节 + git show 仅 3 文件 | 派单中 | - | 按 retire-prompt 执行；不删代码 |
 | R1 | 工业级 Go 转译器/非 GC 生态调研 | 子 agent `6500d11d` | `docs/plans/gc-industry-survey-2026-12-01.md` | 200 行 + 16 项目 + 20 URL | 完成（已验收） | `1cdae820` | 结论：无现成替代；TinyGo leaking / xyproto go2cpp 均不满足 |
 | D1 | GC 分配计数 + ASan/LSan + 吞吐 | 子 agent `36def7c6` | `testdata/gc_alloc/**`、`scripts/gc_perf.sh`、`docs/plans/gc-perf-evidence-*` | `bash gc_perf.sh` → new 次数 + LSan 0 + 5 轮中位 | 完成（已验收） | `0b01501d` | `checks=9 failures=0`；3 vs 0 次 new；B 组 27.6×；cycle_leak 80B 如实报 |
 | A1 | 抖音第三轮 8 bug 复核 | 待派 | `user/modules/app/douyin/**` | `python3 scripts/e2e_flow.py` → 0 错误 | 待派 | `4bb301f9`/`98add0bf` | 8 bug 已修并本地+公网验证，差 e2e 基线复核 |
@@ -32,6 +33,7 @@
 | 2026-12-01 | C3 的 `75193521` 延后 cherry-pick | 立即合并 | E2 正在主树改 `main.go`/`run_golden.sh`，C3 也改 `main.go`；立即合并会覆盖 E2 未提交改动 | 等 E2 完成后执行，冲突由 git 自动合并（C3 在 ed0e2fea 上试过无冲突） |
 | 2026-12-01 | 维持自研分类模型，不引入外部 GC/转译器 | 换 TinyGo/llgo/xyproto/go2cpp | R1 一手证据：TinyGo 只有 leaking/none，llgo 默认 bdwgc，xyproto/go2cpp 只支持简单样例且无内存模型 | 继续 M1–M12；M9 与 Swift/Rust/WinRT 同构；先写「只读闭包不得判 M4」回归 |
 | 2026-12-01 | 按 `f2b07664` 砍 L1（全自动完备）保 L2（受限子集+标注+RC） | 继续承诺全自动 | 用户决策：全程序所有权推断不可判定，工业界也无人做到；承诺 L1 等于骗人 | 转译器改为三档 A 自动 / B 需标注 / C 拒绝；先做分类器与 need-annotation 诊断；E3 的 M4 回归仍属 A/B 判定核心 |
+| 2026-12-01 | 放弃 GC 方向并退役转译器（`gc-abandoned` + `retire-prompt`） | 继续做三档分类器 | 用户决策「太难了，放弃」：工业无完备实现、所有权推断不可判定、GC 运行时工程量大 | E4（三档分类器）取消；转译器收口为「值语义子集」并退役归档；资源回流库+抖音 |
 
 ## 风险登记
 
