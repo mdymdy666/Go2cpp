@@ -75,3 +75,15 @@
 - 方法调用（含标准库类型的方法以外的用户方法）；
 - 多返回值赋值的通用 lowering（当前只做 `ctx, cancel := ...` 与 chan comma-ok）；
 - select 的 nil 分支过滤（当前用 throw 守卫）。
+
+
+## 9. GC 所有权模型 PoC（2026-12-01 追加，线 B）
+
+| 项 | 内容 |
+|---|---|
+| Go 语义 | `*T` 可自由复制/传参/返回/存字段；对象只要可达就存活，环由 GC 回收 |
+| Go2Cpp 现状 | 主流程 `cppType` 对 `*T` 除 `*strings.Reader` 外一律拒绝（`lower.go:1578-1584`）；`&T{}` 会生成非法 C++，struct 字段 `*T` 在 `emit.go:84-87` 被静默回退为 `int64_t` |
+| PoC 现状 | 新增 `-gc-model` 旁路（`gc_model.go`），把 `*T` 映射为 `std::shared_ptr<T>`；只支持单包 + `&T{}` / 传参 / 返回 / 字段读写；未接入主流程 |
+| 循环引用 | 显式检测并拒绝：生成前对 struct 指针字段建图 DFS，命中环报 `unsupported: 循环引用 A -> B -> A`，不落盘（负向用例 `testdata/gc_cycle`）。不引入弱引用/cycle collector |
+| 其它差异 | `&x`（非字面量）、`*p`、方法、闭包、goroutine、map/slice 元素指针均 `unsupported`；`std::shared_ptr` 的原子计数开销与 Go GC 不同，接口级等价不承诺性能与时序 |
+| 状态 | PoC 已通过 golden（`checks=218 failures=0`），方案对比见 `docs/plans/transpiler-gc-ownership-2026-12-01.md`；接入主流程需先解决 `interface{}`/goroutine 捕获/容器的所有权交叉 |

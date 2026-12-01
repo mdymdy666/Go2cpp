@@ -651,6 +651,83 @@ if grep -q 'any_to_string' "$IA/main.cpp" 2>/dev/null; then pass "interface any 
 if grep -q 'std::any_cast<std::int64_t>(&x)' "$IA/main.cpp" 2>/dev/null; then pass "interface assert ptr"; else fail "interface assert ptr"; fi
 if grep -q '#include <any>' "$IA/main.cpp" 2>/dev/null; then pass "interface any include"; else fail "interface any include"; fi
 
+# GC 所有权模型 PoC（-gc-model）：独立生成 -> 编译 -> 运行 -> 与 go run 逐字节 diff。
+# 只依赖标准库与 g++，不依赖 GO2CPP_BUILD_DIR，因此在默认环境下也稳定计数。
+gc_positive() {
+  name="$1"
+  work="$OUT/$name"
+  mkdir -p "$work"
+  if "$OUT/go2cpp-transpile" -gc-model "$HERE/testdata/$name" -o "$work/gen" >"$work/transpile.log" 2>&1; then
+    pass "gc transpile $name"
+  else
+    fail "gc transpile $name"
+    cat "$work/transpile.log"
+    return
+  fi
+  if "$CXX" -std=c++20 -I"$ROOT/include" -fsyntax-only "$work/gen/gc_model.cpp"; then
+    pass "gc syntax-only $name"
+  else
+    fail "gc syntax-only $name"
+  fi
+  if "$CXX" -std=c++20 -I"$ROOT/include" "$work/gen/gc_model.cpp" -o "$work/gen/bin"; then
+    pass "gc link $name"
+  else
+    fail "gc link $name"
+    return
+  fi
+  if (cd "$HERE/testdata/$name" && "$GO_BIN" run . 2>"$work/go.stderr"); then
+    pass "gc go-run $name"
+  else
+    fail "gc go-run $name"
+    return
+  fi
+  if timeout 10 "$work/gen/bin" >"$work/cpp.stdout" 2>"$work/cpp.stderr"; then
+    pass "gc run $name"
+  else
+    fail "gc run $name"
+    return
+  fi
+  if diff -q "$work/cpp.stderr" "$work/go.stderr" >/dev/null; then
+    pass "gc output-match $name"
+  else
+    fail "gc output-match $name"
+    diff -u "$work/go.stderr" "$work/cpp.stderr" || true
+  fi
+}
+
+gc_negative() {
+  name="$1"
+  want="$2"
+  work="$OUT/$name"
+  mkdir -p "$work"
+  if "$OUT/go2cpp-transpile" -gc-model "$HERE/testdata/$name" -o "$work/gen" >"$work/transpile.log" 2>&1; then
+    fail "gc expected-rejection $name"
+    return
+  fi
+  if grep -q "unsupported" "$work/transpile.log" && grep -q "$want" "$work/transpile.log"; then
+    pass "gc reject $name ($want)"
+  else
+    fail "gc reject $name ($want)"
+    cat "$work/transpile.log"
+  fi
+  if [ -d "$work/gen" ]; then
+    fail "gc no-half-output $name"
+  else
+    pass "gc no-half-output $name"
+  fi
+}
+
+gc_positive gc_ptrs
+gc_negative gc_cycle "循环引用"
+
+# GC 产物断言：指针参数/返回必须走 shared_ptr，分配必须 make_shared，字段访问必须 ->。
+GCP="$OUT/gc_ptrs/gen"
+if grep -q 'bump(std::shared_ptr<Counter>' "$GCP/gc_model.cpp" 2>/dev/null; then pass "gc ptr param shared_ptr"; else fail "gc ptr param shared_ptr"; fi
+if grep -q 'std::make_shared<Counter>' "$GCP/gc_model.cpp" 2>/dev/null; then pass "gc make_shared alloc"; else fail "gc make_shared alloc"; fi
+if grep -q 'std::shared_ptr<Counter> newCounter' "$GCP/gc_model.cpp" 2>/dev/null; then pass "gc ptr return shared_ptr"; else fail "gc ptr return shared_ptr"; fi
+if grep -q 'return (c)->N' "$GCP/gc_model.cpp" 2>/dev/null; then pass "gc field deref"; else fail "gc field deref"; fi
+if grep -q ' new Counter' "$GCP/gc_model.cpp" 2>/dev/null; then fail "gc no raw new"; else pass "gc no raw new"; fi
+
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then
   exit 1

@@ -23,7 +23,7 @@ func main() {
 }
 
 func run(args []string) error {
-	var srcDir, outDir string
+	var srcDir, outDir, gcModel string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -33,6 +33,13 @@ func run(args []string) error {
 				return fmt.Errorf("-o 需要一个输出目录参数")
 			}
 			outDir = args[i]
+		case a == "-gc-model":
+			gcModel = GCModelSharedPtr
+		case strings.HasPrefix(a, "-gc-model="):
+			gcModel = strings.TrimPrefix(a, "-gc-model=")
+			if gcModel == "" {
+				return fmt.Errorf("-gc-model 的值不能为空")
+			}
 		case a == "-h" || a == "--help":
 			usage()
 			return nil
@@ -56,6 +63,15 @@ func run(args []string) error {
 	set, err := LoadProjectSet(srcDir)
 	if err != nil {
 		return err
+	}
+
+	// GC 所有权模型 PoC：独立 lowering，不进入既有 IR/lower 路径。
+	if gcModel != "" {
+		if err := EmitGCModel(set, outDir, GCModelOptions{Model: gcModel}); err != nil {
+			return err
+		}
+		fmt.Printf("go2cpp-transpile: %s -> %s（GC 所有权模型 %s）\n", srcDir, outDir, gcModel)
+		return nil
 	}
 
 	// Phase D：import net/http 的包走模式化转译（bento HttpServer），不经过通用 IR。
@@ -145,4 +161,5 @@ func run(args []string) error {
 func usage() {
 	fmt.Fprintln(os.Stderr, "用法: go2cpp-transpile <src-dir> -o <out-dir>")
 	fmt.Fprintln(os.Stderr, "示例: go2cpp-transpile testdata/multipkg -o /tmp/go2cpp-transpile-golden/multipkg/gen")
+	fmt.Fprintln(os.Stderr, "GC PoC: go2cpp-transpile -gc-model <src-dir> -o <out-dir>")
 }
