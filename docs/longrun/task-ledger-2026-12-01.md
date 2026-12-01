@@ -43,7 +43,7 @@
 | C18 | examples 分类补全（13 链接类） | 子 agent `fbef0084` | `examples/README.md`、`examples/check_index.py` | `check_index.py` → OK direct/link/total + 变异 | 完成（已验收） | `493a54cd` | 我复跑 OK direct=14 link=13 total=27 |
 | C19 | MSVC 测试注册 + 全量 ctest | 子 agent `4ffa9782` | `docs/plans/cpp20-windows-msvc-2026-12-02.md`、Windows 副本 | ctest -N 数字 + N/X/Y + 失败清单 | 完成（已验收） | `b9768d4c` | 213 tests/206 passed/7 failed；根因=build20 原 BUILD_TESTS=OFF |
 | C20 | 修 MSVC 4 类编译失败 | 子 agent `cd763eb9` | `tests/**`、`cmake/**`（WIN32 条件） | Windows 副本重构建 + ctest 复跑 | 完成（已验收） | `1aa60b9e` 等 6 笔 | Windows 211/206 passed/3 skip/2 failed；我抽验 path_cross 通过 |
-| C21 | 修 Windows 剩余 2 个运行期失败 | 子 agent `314e3d58` | `tests/debug/**`、`tests/config/**`、`docs/plans/cpp20-windows-msvc-*` | Windows 2/2 passed + Linux 回归 | 派单中 | - | 07:02 派单；debug_replay 超时 + config_watch 时序 |
+| C21 | 修 Windows 剩余 2 个运行期失败 | 子 agent `314e3d58` | `tests/debug/**`、`tests/config/**`、`docs/plans/cpp20-windows-msvc-*` | Windows 2/2 passed + Linux 回归 | running | `a975329d`/`f2ac311a` | 07:22 检查：2 笔已提交，Windows 复验中 |
 | C11 | CI 双标准（C++17/20 matrix） | 子 agent `47c426f1` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | CI matrix 结构 + 本地 configure 探测 | 完成（已验收） | `e3287106` | PyYAML 解析通过；matrix cxx_std 17/20；远程 Actions 未跑 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
