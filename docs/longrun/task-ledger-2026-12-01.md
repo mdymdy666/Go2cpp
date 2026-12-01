@@ -21,7 +21,7 @@
 | C1 | 库侧 examples 续（error/container） | 子 agent `50144357` | `examples/**`、`examples/README.md` | `g++ ... && ./demo` → rc=0 + 变异红绿 | 完成（已验收） | `100110c3` | error/container 已补；余 json/os 等排队 |
 | C6 | 库侧 cache 模块示例 | 子 agent `02f378a0` | `examples/cache/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `c7cad786` | header-only；我复跑输出 hits=3/misses=1/evictions=1 |
 | C7 | C++20 升级评估 + 协程 PoC | 子 agent `18cf46e0` | `cmake/**`（只加选项）、`tests/cpp20/**`、`docs/plans/cpp20-*` | 默认 17 + `.build-c20` 0 error/33 warning + 协程 PoC | 完成（已验收） | `92d72878`/`1a2e47f7` | 我复跑协程 PoC；选项默认 17 保留 |
-| C8 | C++20 测试矩阵验证（BUILD_TESTS=ON + ctest） | 子 agent `3d01f892` | `docs/plans/cpp20-test-matrix-2026-12-02.md` | `.build-c20-tests` 构建 + ctest 数字 + 失败清单 | running | - | 00:21 检查：`.build-c20-tests` 编译中（bench 目标已出） |
+| C8 | C++20 测试矩阵验证（BUILD_TESTS=ON + ctest） | 子 agent `3d01f892` | `docs/plans/cpp20-test-matrix-2026-12-02.md` | `.build-c20-tests` 构建 + ctest 数字 + 失败清单 | running | - | 00:41 检查：CTestTestfile 已生成，测试编译/运行中 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
 | UA | 抖音第四轮功能黑盒测试 | 子 agent `e8ee9805` | `docs/reports/douyin-user-bugs-4a-*`（不 commit） | 10 类覆盖 + 截图 ≥10 + 问题清单 | 失败（无报告） | - | 留 28 张截图；服务已清理；原因未知 |
@@ -65,7 +65,7 @@
 | 2026-12-01 | 直播第二阶段（真实推流）暂缓，先记录环境约束 | 直接上 MediaMTX | 实测：无 mediamtx/srs、无免密 sudo、WSL GitHub 不可达、Windows 侧 API 240s 超时；ffmpeg HLS 切片本地可用 | 文档 `douyin-live-phase2-2026-12-01.md`；路线 A 需 Windows 导入二进制 + 按需启停；路线 B 可先验 HLS 播放 |
 | 2026-12-02 | 所有阶段性任务验收统一按「大任务 1」口径 | 各任务各自定标准 | 用户明确要求：验收证据密度/可复跑/变异/性能五轮/未做项理由必须齐全；子 agent 验证要能直接支撑验收 | 标准文档 `docs/longrun/acceptance-standard-2026-12-02.md`；子 agent 汇报须附自检表 |
 | 2026-12-02 | UI 部分按「全功能多场景覆盖」标准验收 | 只跑主流程 e2e | 用户明确要求：全部功能多场景覆盖、尽量全面模拟用户行为、几乎零问题 | 标准 `docs/longrun/ui-coverage-standard-2026-12-02.md`（四维：页面/角色/设备/场景 + 断言基线）；U8 专项执行 |
-| U8 | UI 全功能多场景覆盖矩阵 | 子 agent `87da0f3d` | `scripts/ui_matrix.py`、`docs/reports/ui-coverage-*` | `ui_matrix.py` → checks≥40/0 + 变异 + e2e | 派单中 | - | 00:36 派单；30092 隔离实例 |
+| U8 | UI 全功能多场景覆盖矩阵 | 子 agent `87da0f3d` | `scripts/ui_matrix.py`、`docs/reports/ui-coverage-*` | `ui_matrix.py` → checks≥40/0 + 变异 + e2e | running | `6ec47af9`/`5b448ee7`/`0304013d`/`246e4fe2` | 00:41 检查：4 笔已提交（页面/交互/拉黑角色） |
 
 ## 风险登记
 
