@@ -100,6 +100,14 @@ struct LiveMessage {
     std::int64_t created_at = 0;
 };
 
+/// @brief 直播观众（live_viewers JOIN users；只含 60s 活跃窗口内的行）。
+struct LiveViewer {
+    std::int64_t user_id = 0;
+    std::string nickname;
+    std::string avatar;
+    std::int64_t last_seen = 0;
+};
+
 /// @brief 免打扰设置（只存储；推送通道待接，见 README）。
 struct NotificationSettings {
     std::int64_t user_id = 0;
@@ -267,6 +275,10 @@ public:
     /// @brief 观众心跳（L2）：upsert last_seen；房间不存在/已结束写 error 并返回 false。
     bool JoinLiveViewer(std::int64_t session_id, std::int64_t user_id,
                         std::string* error);
+
+    /// @brief 最近 window_seconds 秒内活跃观众（按 last_seen 倒序，最多 limit 个）。
+    std::vector<LiveViewer> ListLiveViewers(std::int64_t session_id,
+                                            int window_seconds, int limit);
 
 
     /// @brief 上次登录快照（1.4 异常登录提示用）。

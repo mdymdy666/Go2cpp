@@ -859,6 +859,13 @@ std::string LiveSessionJson(const LiveSession& session) {
            ",\"message_count\":" + std::to_string(session.message_count) + "}";
 }
 
+std::string LiveViewerJson(const LiveViewer& viewer) {
+    return "{\"user_id\":" + std::to_string(viewer.user_id) +
+           ",\"nickname\":\"" + JsonEscape(viewer.nickname) +
+           "\",\"avatar\":\"" + JsonEscape(viewer.avatar) +
+           "\",\"last_seen\":" + std::to_string(viewer.last_seen) + "}";
+}
+
 std::string LiveMessageJson(const LiveMessage& message) {
     return "{\"id\":" + std::to_string(message.id) +
            ",\"session_id\":" + std::to_string(message.session_id) +
@@ -3614,6 +3621,35 @@ void Api::Register(Router& router) {
                        return ErrorJson(http::Status::NotFound, "session_not_found");
                    }
                    return Json(http::Status::Ok, LiveSessionJson(*session));
+               });
+
+    // 在线列表（L4）：60s 窗口内活跃观众，供房间页头像条与「查看全部」弹层使用。
+    // 直播已结束的房间返回空列表（200），房间不存在才 404，避免观众页轮询报错。
+    router.Add(http::Method::Get, "/api/live/:id/viewers",
+               [this](const http::Request& request, const PathParams& params) {
+                   const std::int64_t session_id = ParamInt(params, "id");
+                   const auto session = dao().GetLiveSession(session_id);
+                   if (!session) {
+                       return ErrorJson(http::Status::NotFound, "session_not_found");
+                   }
+                   int limit = static_cast<int>(QueryInt(request, "limit", 20));
+                   if (limit < 1) limit = 1;
+                   if (limit > 100) limit = 100;
+                   const std::vector<LiveViewer> viewers =
+                       session->status == "live"
+                           ? dao().ListLiveViewers(session_id, 60, limit)
+                           : std::vector<LiveViewer>{};
+                   std::string body = "{\"count\":" +
+                                      std::to_string(viewers.size()) +
+                                      ",\"viewer_count\":" +
+                                      std::to_string(session->viewer_count) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < viewers.size(); ++i) {
+                       if (i != 0) body += ',';
+                       body += LiveViewerJson(viewers[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, body);
                });
 
     router.Add(http::Method::Get, "/api/live/:id/messages",

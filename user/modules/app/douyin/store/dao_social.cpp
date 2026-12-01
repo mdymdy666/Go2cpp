@@ -2359,6 +2359,34 @@ bool Dao::JoinLiveViewer(std::int64_t session_id, std::int64_t user_id,
     return true;
 }
 
+std::vector<LiveViewer> Dao::ListLiveViewers(std::int64_t session_id,
+                                             int window_seconds, int limit) {
+    std::vector<LiveViewer> viewers;
+    if (window_seconds <= 0) window_seconds = 60;
+    if (limit <= 0) return viewers;
+    auto result = m_db.raw()->Query(
+        "SELECT v.user_id, u.nickname, u.avatar_path, v.last_seen "
+        "FROM live_viewers v JOIN users u ON u.id = v.user_id "
+        "WHERE v.session_id = ? "
+        "AND v.last_seen > CAST(strftime('%s','now') AS INTEGER) - ? "
+        "ORDER BY v.last_seen DESC, v.user_id ASC LIMIT ?",
+        session_id, window_seconds, limit);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return viewers;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        LiveViewer viewer;
+        viewer.user_id = rows.Int64(0);
+        viewer.nickname = rows.Text(1);
+        viewer.avatar = rows.Text(2);
+        viewer.last_seen = rows.Int64(3);
+        viewers.push_back(std::move(viewer));
+    }
+    return viewers;
+}
+
 std::vector<LiveSession> Dao::ListLiveRooms(int limit) {
     std::vector<LiveSession> rooms;
     auto result = m_db.raw()->Query(
