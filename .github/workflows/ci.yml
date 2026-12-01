@@ -8,6 +8,9 @@
 #              另建 build-migration（tools/migration 独立工程）与 build-replay
 #              （tools/replay 独立工程，链接 build-enhanced 的动态库）。
 #
+# cxx-matrix → 同一套 396 测试口径分别以 C++17 / C++20 配置、构建、ctest，
+#              只差 GO2CPP_CXX_STD；见 docs/plans/cpp20-ci-2026-12-02.md。
+#
 # 增强矩阵逐个调用五个能力主矩阵，而不是 tests/enhanced/run_all.sh：后者还会跑
 # 父 park 夹具（审计 P1-4 记录其编译失败）与压测，不适合作为 PR 门禁。各脚本用
 # GO2CPP_* 环境变量指向本 job 的产物；run_all.sh 自 2026-10-21 起也不再使用 /tmp
@@ -272,6 +275,73 @@ jobs:
         with:
           name: one-command-logs
           path: ci-logs/
+          if-no-files-found: ignore
+
+  # C++ 标准双构建（C++17 / C++20 同口径）。
+  #
+  # 口径对齐 docs/plans/cpp20-test-matrix-2026-12-02.md 的 396 基线：
+  #   BUILD_TESTS=ON、BENTO=ON、MEDIA=OFF、ENABLE_EBPF=ON。
+  #   两个 matrix 分支只差 GO2CPP_CXX_STD，ctest 应为同一套 396 项，
+  #   数字可与 C10 本地结果直接对照（17/20 均 396/0/8）。
+  #
+  # 为什么必须补构建 bento_bench_bc：该目标在 cmake/Go2CppBento.cmake:974
+  #   声明为 EXCLUDE_FROM_ALL，但 add_test 已注册；不补构建时 ctest 报
+  #   "Not Run"（C8 实测 2 failed 之一），不是 SKIP。
+  # 为什么 ENABLE_EBPF=ON：eBPF 探测缺少 clang/libbpf 时会静默降级，但
+  #   go2cpp_os_monitor_ebpf_nonroot 是无条件注册的契约测试
+  #   （cmake/Go2CppMonitor.cmake:216）；C8 实测 EBPF=OFF 时它失败而非跳过，
+  #   396/0 不可达。ubuntu-24.04 的 apt 可装齐 clang/libbpf/libelf，
+  #   故按 396 口径开启；Configure 日志的 "eBPF support:" 是唯一判据。
+  cxx-matrix:
+    name: cxx${{ matrix.cxx_std }} (396 baseline)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx_std: ["17", "20"]
+    env:
+      BUILD_DIR: build-cxx${{ matrix.cxx_std }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build python3 \
+            libboost-context-dev libssl-dev zlib1g-dev \
+            clang libelf-dev libbpf-dev
+
+      - name: Configure (C++${{ matrix.cxx_std }}, 396 baseline)
+        run: |
+          cmake -S . -B "$BUILD_DIR" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGO2CPP_CXX_STD=${{ matrix.cxx_std }} \
+            -DGO2CPP_BUILD_TESTS=ON \
+            -DGO2CPP_WITH_BENTO=ON \
+            -DGO2CPP_WITH_MEDIA=OFF \
+            -DGO2CPP_ENABLE_EBPF=ON
+
+      - name: Build
+        run: cmake --build "$BUILD_DIR" --parallel 4
+
+      - name: Build bento_bench_bc (EXCLUDE_FROM_ALL but a registered test)
+        run: cmake --build "$BUILD_DIR" --parallel 4 --target bento_bench_bc
+
+      - name: ctest
+        timeout-minutes: 25
+        run: ctest --test-dir "$BUILD_DIR" --output-on-failure --timeout 300 --parallel 2
+
+      - name: Upload ctest log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cxx${{ matrix.cxx_std }}-ctest-log
+          path: |
+            build-cxx${{ matrix.cxx_std }}/Testing/Temporary/LastTest.log
+            build-cxx${{ matrix.cxx_std }}/Testing/Temporary/LastTestsFailed.log
           if-no-files-found: ignore
 
   # Windows 实构建（rd_net Winsock 后端）：
