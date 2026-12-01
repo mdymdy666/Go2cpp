@@ -85,6 +85,7 @@ const state = {
   searchType: 'video',
   searchSort: 'hot',
   notifications: [],
+  userStats: null,
   publishFile: null,
   publishDurationMs: 0,
   publishTooLong: false,
@@ -99,6 +100,8 @@ const state = {
   editingProfile: false,
   msgTab: 'notif',
   notifUnread: 0,
+  msgTimer: 0,
+  msgRefreshing: false,
   conversations: null,
   conversationUnread: 0,
   dmPeer: 0,
@@ -776,6 +779,19 @@ async function likeVideo(button) {
   }
 }
 
+/// P3-1：同步粉丝数——搜索卡按卡片 scoped 定位，主页仍取页面级第一个，避免多卡时误改。
+function updateFollowFans(button, delta) {
+  const card = button.closest('.result-card');
+  const fans = card ? card.querySelector('[data-follower-count]') : $('[data-follower-count]');
+  if (!fans) return;
+  const before = Number(fans.dataset.raw || 0);
+  const next = Math.max(0, before + Number(delta || 0));
+  fans.dataset.raw = String(next);
+  fans.textContent = fmtCount(next) + (card ? ' 粉丝' : '');
+  const followee = Number(button.dataset.id) || 0;
+  if (followee > 0 && state.userStats) state.userStats.set(followee, next);
+}
+
 async function followUser(button) {
   if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
   const followee = Number(button.dataset.id);
@@ -798,13 +814,7 @@ async function followUser(button) {
       button.textContent = '已关注';
       button.classList.add('done');
     }
-    const fans = $('[data-follower-count]');
-    if (fans) {
-      const before = Number(fans.dataset.raw || 0);
-      const next = Math.max(0, before + (following ? -1 : 1));
-      fans.dataset.raw = String(next);
-      fans.textContent = fmtCount(next);
-    }
+    updateFollowFans(button, following ? -1 : 1);
     toast(following ? '已取消关注' : '关注成功', 'ok');
   } catch (error) {
     toast((following ? '取消关注失败：' : '关注失败：') + error.message, 'err');
@@ -1744,14 +1754,61 @@ function resultCard(video) {
   </a>`;
 }
 
-function userResultCard(user) {
-  return `<a class="result-card" href="#/profile/${user.id}">
-    ${avatar(user.nickname, asset(user.avatar))}
-    <span class="result-body">
-      <h3>${esc(user.nickname)}</h3>
-      <span class="meta">@${esc(user.username)} · ${esc(user.bio || '这个人很神秘，什么都没写')}</span>
-    </span>
-  </a>`;
+function userResultCard(user, following, followers) {
+  const uid = Number(user.id) || 0;
+  const isMine = uid === meId();
+  // P3-1：搜索结果卡内联关注按钮（未登录/自己 不显示），按钮与主页链接并排，点击不误跳主页。
+  const followButton = AUTH.token && !isMine
+    ? `<button class="ghost-btn follow-inline" type="button" data-action="follow" data-id="${uid}"
+        data-following="${following ? 'true' : 'false'}">${following ? '已关注' : '关注'}</button>`
+    : '';
+  const fans = Number.isFinite(followers)
+    ? `<span class="meta" data-follower-count data-raw="${followers}">${fmtCount(followers)} 粉丝</span>`
+    : '';
+  return `<div class="result-card">
+    <a class="result-main" href="#/profile/${uid}">
+      ${avatar(user.nickname, asset(user.avatar))}
+      <span class="result-body">
+        <h3>${esc(user.nickname)}</h3>
+        <span class="meta">@${esc(user.username)} · ${esc(user.bio || '这个人很神秘，什么都没写')}</span>
+        ${fans}
+      </span>
+    </a>
+    ${followButton}
+  </div>`;
+}
+
+/// P3-1：一次拉「我关注的人」判定结果卡初态；粉丝数按用户取 stats（Map 缓存，重复搜索不重复请求）。
+async function userResultsHtml(items) {
+  const following = new Set();
+  if (AUTH.token && meId() > 0) {
+    try {
+      const data = await api(`/api/users/${meId()}/following?limit=100`);
+      (data.items || []).forEach((user) => following.add(Number(user.id)));
+    } catch {
+      /* 关注列表失败时按「未关注」渲染，点击仍以后端幂等结果为准 */
+    }
+  }
+  const stats = new Map();
+  await Promise.all(items.map(async (user) => {
+    const id = Number(user.id) || 0;
+    if (!id) return;
+    if (state.userStats && state.userStats.has(id)) {
+      stats.set(id, state.userStats.get(id));
+      return;
+    }
+    try {
+      const data = await api(`/api/users/${id}/stats`);
+      const followers = Number(data.followers) || 0;
+      stats.set(id, followers);
+      state.userStats = state.userStats || new Map();
+      state.userStats.set(id, followers);
+    } catch {
+      stats.set(id, NaN);
+    }
+  }));
+  return `<div class="search-results">${items.map((user) =>
+    userResultCard(user, following.has(Number(user.id)), stats.get(Number(user.id)))).join('')}</div>`;
 }
 
 function tagResultChips(items) {
@@ -1807,7 +1864,7 @@ async function searchResultsHtml(query, type, data) {
       ${fallback}`;
   }
   const results = type === 'user'
-    ? `<div class="search-results">${items.map(userResultCard).join('')}</div>`
+    ? await userResultsHtml(items)
     : type === 'tag'
       ? tagResultChips(items)
       : `<div class="search-results">${items.map(resultCard).join('')}</div>`;
@@ -1968,6 +2025,48 @@ async function messagesPage() {
     </div>
     ${state.isAdmin ? '<p style="padding:0 16px"><a class="link-btn" href="#/admin/review">进入审核后台 →</a></p>' : ''}
     <div id="notifList">${notificationItemsHtml(state.notifications)}</div>`;
+}
+
+/// P3-2：消息页驻留轮询——4s 一次（≤5s 验收），页面不可见时跳过；只刷新通知 tab。
+async function refreshMessagesPage() {
+  if (!AUTH.token) return false;
+  if (!state.route || state.route.name !== 'messages' || state.msgTab === 'dm') return false;
+  if (state.msgRefreshing) return false;
+  state.msgRefreshing = true;
+  try {
+    const data = await api('/api/notifications?limit=50');
+    // 请求期间用户可能已切走页面/切到私信 tab，过期响应必须丢弃。
+    if (!state.route || state.route.name !== 'messages' || state.msgTab === 'dm') return false;
+    state.notifications = data.items || [];
+    state.notifUnread = Number(data.unread) || 0;
+    updateUnreadBadge(state.notifUnread);
+    const count = $('.page-head .count');
+    if (count) count.textContent = `未读 ${state.notifUnread}`;
+    const tab = document.querySelector('[data-action="msg-tab"][data-tab="notif"]');
+    if (tab) tab.textContent = `通知 ${state.notifUnread}`;
+    const list = $('#notifList');
+    if (list) list.innerHTML = notificationItemsHtml(state.notifications);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    state.msgRefreshing = false;
+  }
+}
+
+function startMessagesPolling() {
+  stopMessagesPolling();
+  state.msgTimer = window.setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    refreshMessagesPage().catch(() => {});
+  }, 4000);
+}
+
+function stopMessagesPolling() {
+  if (state.msgTimer) {
+    clearInterval(state.msgTimer);
+    state.msgTimer = 0;
+  }
 }
 
 async function refreshUnread() {
@@ -2915,6 +3014,7 @@ async function render() {
   setActiveTab(route.name);
   state.feedObserver?.disconnect();
   stopDmPolling();
+  stopMessagesPolling();
   closeModal();
   const token = ++state.renderToken;
   const view = $('#view');
@@ -2989,6 +3089,7 @@ function afterRender(route) {
       sendDm(event.target);
     });
     startDmPolling();
+    startMessagesPolling();
   }
   if (route.name === 'notify-settings') {
     $('#dndForm')?.addEventListener('submit', (event) => {
@@ -3348,6 +3449,11 @@ document.addEventListener('click', (event) => {
 
 window.addEventListener('hashchange', () => { state.internalNav += 1; });
 window.addEventListener('hashchange', render);
+// P3-2：标签页重新可见/窗口获得焦点时立即刷新消息页，不等下一轮 4s 轮询。
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshMessagesPage().catch(() => {});
+});
+window.addEventListener('focus', () => { refreshMessagesPage().catch(() => {}); });
 // BUG-13：举报/分享弹窗支持 Esc 关闭，不必只能点「取消」。
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') closeModal();
