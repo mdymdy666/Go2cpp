@@ -24,7 +24,7 @@
 | `sdl_render` | 真实 SDL 窗口 + vsync 渲染延迟 | 独立 CMake + 主构建 | [README](sdl_render/README.md) |
 | `bounded_queue` | 有界队列背压与 RSS 稳定性 | `build_and_run.sh` 直编（链接主构建库） | [README](bounded_queue/README.md) |
 
-## 单文件直编（config / reflect / distributed / hash / encoding）
+## 单文件直编（config / reflect / distributed / hash / encoding / error / container）
 
 | 示例 | 验证什么 | 源文件（含模块实现） | README |
 | --- | --- | --- | --- |
@@ -35,8 +35,10 @@
 | `hash/sha256_demo.cpp` | SHA-256 一次性摘要 + 流式摘要，与 FIPS 向量对拍 | 示例 + `src/hash/{sha256,hash}.cpp` | [README](hash/README.md) |
 | `encoding/hex_base64_demo.cpp` | hex 大小写兼容往返 + std/raw-url base64 往返 | 示例 + `src/encoding/{hex,base64}.cpp` | [README](encoding/README.md) |
 | `distributed/metadata_store_demo.cpp` | 内存 `MetadataStore` 的 Put/Get/List/Watch/Delete | 示例 + `src/distributed/metadata_store.cpp` | [README](distributed/README.md) |
+| `error/error_chain_demo.cpp` | NewError + Wrap 错误链，`Is` 身份匹配 + `UnwrapAll` 逐层展开 | 示例 + `src/error/legacy.cpp` | [README](error/README.md) |
+| `container/unified_map_demo.cpp` | `UnifiedMap` 插入/查找/遍历/erase（`std::unordered_map` 别名，header-only） | 示例（无 `src/` 源文件） | [README](container/README.md) |
 
-三条命令均从仓库根目录执行，**不需要 CMake**；输出目录 `.build-example-*` 已被 `.gitignore` 忽略：
+以下命令均从仓库根目录执行，**不需要 CMake**；输出目录 `.build-example-*` 已被 `.gitignore` 忽略：
 
 ```bash
 # config：config.cpp 是整模块 TU，--gc-sections 丢弃未引用的 scheduler/log 绑定
@@ -89,6 +91,18 @@ mkdir -p .build-example-distributed && g++ -std=c++17 -O2 -Iinclude \
   src/distributed/metadata_store.cpp -pthread \
   -o .build-example-distributed/metadata_store_demo
 ./.build-example-distributed/metadata_store_demo
+
+# error：NewError + Wrap 错误链 -> Is 身份匹配 -> UnwrapAll 逐层展开
+mkdir -p .build-example-error && g++ -std=c++17 -O2 -Iinclude \
+  examples/error/error_chain_demo.cpp src/error/legacy.cpp -pthread \
+  -o .build-example-error/error_chain_demo
+./.build-example-error/error_chain_demo
+
+# container：UnifiedMap 插入/查找/遍历/erase（header-only，无需 src/*.cpp）
+mkdir -p .build-example-container && g++ -std=c++17 -O2 -Iinclude \
+  examples/container/unified_map_demo.cpp -pthread \
+  -o .build-example-container/unified_map_demo
+./.build-example-container/unified_map_demo
 ```
 
 ### 不补示例：debug（书面理由）
