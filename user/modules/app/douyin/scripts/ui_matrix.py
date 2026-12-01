@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from urllib.parse import unquote
 from pathlib import Path
 
 from playwright.async_api import async_playwright
@@ -340,6 +341,7 @@ class Session:
 
 
 SESSIONS = {}
+BROWSER = None
 
 
 async def session(browser, role, device):
@@ -437,7 +439,7 @@ async def ensure_ids(s):
         href = await s.page.locator(".video-card a.cover").first.get_attribute("href")
         IDS["video_id"] = int(href.rsplit("/", 1)[-1])
         tag = await s.page.locator(".video-card .tags a").first.get_attribute("href")
-        IDS["topic"] = tag.rsplit("/", 1)[-1]
+        IDS["topic"] = unquote(tag.rsplit("/", 1)[-1])
     if "user01_video" not in IDS:
         await s.page.goto(BASE + "/#/profile/1", wait_until="domcontentloaded")
         await wait_ready(s.page, ".work-card")
@@ -741,6 +743,208 @@ async def case_history(s):
           body[:30].replace("\n", " "))
 
 
+
+async def case_topic(s):
+    """topic/:t：存在的标签、不存在标签空态、特殊字符不注入。"""
+    ids = await ensure_ids(s)
+    topic = ids["topic"]
+
+    if s.role == "guest" and s.device == "desktop":
+        problems, body = await s.goto(f"#/topic/{topic}", ".page-head")
+        ok = (not problems) and (f"#{topic}" in body) and ("个视频" in body)
+        check("topic", s.role, s.device, "normal", "标签页渲染", ok,
+              "; ".join(problems) or body.split("\n")[0][:30])
+
+        problems, body = await s.goto("#/topic/u8_no_such_topic_zzz", ".page-head")
+        ok = (not problems) and ("这个话题还没有视频" in body)
+        check("topic", s.role, s.device, "boundary", "不存在标签空态", ok, "; ".join(problems))
+        return
+
+    # 特殊字符标签：不注入、不崩溃（移动端抽查）
+    payload = "%3Cscript%3Ealert(1)%3C%2Fscript%3E"
+    problems, body = await s.goto(f"#/topic/{payload}", ".page-head, .state")
+    injected = await s.page.evaluate(
+        "() => document.querySelectorAll('script').length")
+    ok = (not problems) and injected <= 2 and len(body) > 10
+    check("topic", s.role, s.device, "error", "特殊字符标签不注入", ok,
+          f"scripts={injected} " + "; ".join(problems))
+
+
+async def case_relations(s):
+    """relations/:id：粉丝/关注列表、不存在用户、自己主页的移除粉丝按钮。"""
+    if s.role == "guest" and s.device == "desktop":
+        problems, body = await s.goto("#/relations/1?type=followers", ".page-head")
+        ok = (not problems) and ("粉丝" in body) and ("共" in body)
+        check("relations", s.role, s.device, "normal", "粉丝列表", ok,
+              "; ".join(problems) or body.split("\n")[0][:30])
+
+        problems, body = await s.goto("#/relations/1?type=following", ".page-head")
+        ok = (not problems) and ("关注" in body)
+        check("relations", s.role, s.device, "normal", "关注列表", ok, "; ".join(problems))
+
+        problems, body = await s.goto("#/relations/999999", ".state", expect_http=(404,))
+        ok = (not problems) and (("内容不存在" in body) or ("还没有粉丝" in body))
+        check("relations", s.role, s.device, "error", "不存在用户不白屏", ok,
+              "; ".join(problems) or body[:30].replace("\n", " "))
+        return
+
+    problems, body = await s.goto("#/relations/1?type=followers", ".page-head")
+    has_remove = "移除粉丝" in body
+    empty = "还没有粉丝" in body
+    ok = (not problems) and (has_remove or empty)
+    check("relations", s.role, s.device, "normal", "本人粉丝列表可管理", ok,
+          f"remove_btn={has_remove} empty={empty}")
+
+
+async def case_profile(s):
+    """profile/:id：公开主页、404、本人收藏 tab、他人关注/私信/拉黑。"""
+    if s.role == "guest" and s.device == "desktop":
+        problems, body = await s.goto("#/profile/1", ".profile-head")
+        ok = (not problems) and ("@user01" in body) and ("粉丝" in body) and ("作品" in body)
+        check("profile", s.role, s.device, "normal", "公开主页（游客可看）", ok,
+              "; ".join(problems))
+        if ok:
+            await shot(s.page, "05-profile.png", full=True)
+        problems, body = await s.goto("#/profile/999999", ".state", expect_http=(404,))
+        ok = (not problems) and ("内容不存在" in body)
+        check("profile", s.role, s.device, "error", "不存在用户 404 提示", ok,
+              "; ".join(problems) or body[:24].replace("\n", " "))
+        return
+
+    if s.role == "user01":
+        problems, body = await s.goto("#/profile/1", ".profile-head")
+        has_collect = "收藏" in body
+        has_admin_entry = "审核后台" in body  # user01 是管理员 -> 入口可见
+        ok = (not problems) and has_collect and has_admin_entry
+        check("profile", s.role, s.device, "normal", "本人主页收藏 tab + 管理入口", ok,
+              f"collect={has_collect} admin_entry={has_admin_entry}")
+        await s.page.click("[data-action='profile-tab'][data-tab='favorites']")
+        await s.page.wait_for_timeout(600)
+        body = await s.page.evaluate("() => document.body.innerText")
+        ok = "收藏" in body
+        check("profile", s.role, s.device, "boundary", "收藏 tab 切换", ok, body[:30].replace("\n", " "))
+        return
+
+    problems, body = await s.goto("#/profile/1", ".profile-head")
+    has_follow = "关注" in body
+    has_dm = "私信" in body
+    has_block = "拉黑" in body
+    ok = (not problems) and has_follow and has_dm and has_block
+    check("profile", s.role, s.device, "normal", "他人主页关注/私信/拉黑", ok,
+          f"follow={has_follow} dm={has_dm} block={has_block}")
+
+
+async def case_live_list(s):
+    """live：游客看列表、登录后开播表单、空列表空态。"""
+    problems, body = await s.goto("#/live", ".page-head")
+    has_head = "直播" in body
+    if s.role == "guest":
+        ok = (not problems) and has_head and ("登录后可开播" in body)
+        check("live", s.role, s.device, "normal", "游客直播列表 + 开播提示", ok,
+              "; ".join(problems))
+        return
+    ok = (not problems) and has_head and ("开播" in body) and ("开始直播" in body)
+    check("live", s.role, s.device, "normal", "登录后开播表单", ok,
+          "; ".join(problems) or f"rooms_empty={'暂无直播' in body}")
+    title = await s.page.get_attribute("#liveTitle", "placeholder")
+    check("live", s.role, s.device, "boundary", "直播标题限长提示", "1-30" in (title or ""),
+          f"placeholder={title}")
+
+
+async def case_live_room(s):
+    """直播间全链路：开播 -> 观看 -> 弹幕 -> 在线数 -> 举报 -> 后台处理 -> 结束 -> 重进。"""
+    page = s.page
+    problems, body = await s.goto("#/live", "#liveTitle")
+    await page.fill("#liveTitle", "U8 直播链路")
+    await page.click("[data-action='live-start']")
+    await page.wait_for_selector("#liveInput", timeout=15000)
+    room_id = int(page.url.rsplit("/", 1)[-1])
+    IDS["live_room"] = room_id
+    body = await page.evaluate("() => document.body.innerText")
+    ok = ("直播中" in body) and ("发弹幕" in body or "弹幕" in body)
+    check("live/:id", s.role, s.device, "normal", "开播后进入直播间", ok,
+          f"room={room_id}")
+    await shot(page, "06-live-room.png", full=True)
+
+    # 观众 user02 进入 + 发弹幕
+    u2 = await session(BROWSER, "user02", "desktop")
+    problems2, body2 = await u2.goto(f"#/live/{room_id}", "#liveInput")
+    check("live/:id", "user02", "desktop", "normal", "观众进入直播间", not problems2,
+          "; ".join(problems2) or "ok")
+
+    await u2.page.fill("#liveInput", "U8 弹幕测试")
+    await u2.page.click("[data-action='live-send']")
+    await u2.page.wait_for_function(
+        "() => document.querySelector('#liveChat') &&"
+        " document.querySelector('#liveChat').innerText.includes('U8 弹幕测试')",
+        timeout=8000)
+    check("live/:id", "user02", "desktop", "normal", "发送弹幕并本地回显", True, "ok")
+
+    # 主播端 2s 轮询收到弹幕
+    try:
+        await page.wait_for_function(
+            "() => document.querySelector('#liveChat') &&"
+            " document.querySelector('#liveChat').innerText.includes('U8 弹幕测试')",
+            timeout=10000)
+        ok = True
+    except Exception:
+        ok = False
+    check("live/:id", s.role, s.device, "normal", "主播端轮询收到弹幕", ok, "2s 轮询")
+
+    # 在线数 >= 2
+    viewers = (await page.locator("#liveViewers").inner_text()).strip()
+    count = int(re.sub(r"\D", "", viewers) or 0)
+    check("live/:id", s.role, s.device, "boundary", "在线数随观众进入增长", count >= 2,
+          f"viewers={viewers}")
+
+    # 观众举报弹幕
+    await u2.page.click("[data-action='report'][data-type='live_message']")
+    await u2.page.wait_for_selector("#reportModal", timeout=8000)
+    await u2.page.check("#reportModal input[name='reason'][value='porn']")
+    await u2.page.click("#reportModal button[type='submit']")
+    await u2.page.wait_for_timeout(900)
+    toast = await u2.page.evaluate(
+        "() => (document.querySelector('.toast') || {}).textContent || ''")
+    modal_gone = await u2.page.locator("#reportModal").count() == 0
+    ok = ("回执" in toast) and modal_gone
+    check("live/:id", "user02", "desktop", "normal", "举报弹幕并拿到回执", ok,
+          f"toast={toast.strip()[:30]}")
+
+    # 管理员在审核后台处理举报
+    admin = await session(BROWSER, "admin", "desktop")
+    problems3, body3 = await admin.goto("#/admin/review", "[data-action='admin-tab']")
+    await admin.page.click("[data-action='admin-tab'][data-tab='reports']")
+    await admin.page.wait_for_timeout(800)
+    body3 = await admin.page.evaluate("() => document.body.innerText")
+    has_report = "举报处理" in body3
+    rows = await admin.page.locator("[data-report-id]").count()
+    ok = (not problems3) and has_report and rows > 0
+    check("live/:id", "admin", "desktop", "normal", "审核后台看到弹幕举报", ok,
+          f"rows={rows} " + "; ".join(problems3))
+    if rows:
+        await admin.page.click("[data-action='handle-report'][data-handle='dismiss']")
+        await admin.page.wait_for_timeout(900)
+        toast = await admin.page.evaluate(
+            "() => (document.querySelector('.toast') || {}).textContent || ''")
+        check("live/:id", "admin", "desktop", "boundary", "处理举报并回执", "已处理" in toast,
+              f"toast={toast.strip()[:30]}")
+
+    # 主播结束直播
+    await page.click("[data-action='live-end']")
+    await page.wait_for_timeout(900)
+    body = await page.evaluate("() => document.body.innerText")
+    ok = "直播已结束" in body
+    check("live/:id", s.role, s.device, "boundary", "结束直播", ok, body[:30].replace("\n", " "))
+
+    # 观众重进 -> 已结束态，无输入框（先回 feed 保证是一次真实重新进入）
+    await u2.goto("#/feed", ".video-card")
+    problems4, body4 = await u2.goto(f"#/live/{room_id}", ".page-head")
+    inputs = await u2.page.locator("#liveInput").count()
+    ok = (not problems4) and ("直播已结束" in body4) and inputs == 0
+    check("live/:id", "user02", "desktop", "error", "结束后重进为已结束态", ok,
+          f"inputs={inputs} " + "; ".join(problems4))
+
+
 CASES = [
     ("feed", "guest", "desktop", case_feed),
     ("feed", "guest", "mobile", case_feed),
@@ -767,6 +971,16 @@ CASES = [
     ("history", "guest", "desktop", case_history),
     ("history", "user01", "desktop", case_history),
     ("history", "user01", "mobile", case_history),
+    ("topic", "guest", "desktop", case_topic),
+    ("topic", "guest", "mobile", case_topic),
+    ("relations", "guest", "desktop", case_relations),
+    ("relations", "user01", "desktop", case_relations),
+    ("profile", "guest", "desktop", case_profile),
+    ("profile", "user01", "mobile", case_profile),
+    ("profile", "user02", "desktop", case_profile),
+    ("live", "guest", "desktop", case_live_list),
+    ("live", "user01", "desktop", case_live_list),
+    ("live/:id", "user01", "desktop", case_live_room),
 ]
 
 
@@ -808,12 +1022,15 @@ async def main():
         print(f"SERVICE reuse {BASE}")
 
     only = {item.strip() for item in args.only.split(",") if item.strip()}
-    selected = [item for item in CASES if not only or item[0] in only]
+    selected = [item for item in CASES
+                if not only or item[0].split("/")[0] in only]
 
     try:
         async with async_playwright() as p:
             browser = await p.chromium.launch(
                 headless=True, args=["--no-sandbox", "--hide-scrollbars"])
+            global BROWSER
+            BROWSER = browser
             try:
                 for page_name, role, device, fn in selected:
                     await run_case(browser, page_name, role, device, fn)
