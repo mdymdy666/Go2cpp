@@ -39,6 +39,7 @@
 | C16 | 库侧 app/kv 模块示例 | 子 agent `21e2a6d2` | `examples/app/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `7895268e` | 我复跑 checks=21/0；只链 kv.cpp+frame.cpp |
 | U13 | 直播 HLS 本地演示（ffmpeg + hls.js） | 子 agent `be350d5b` | `static/app.js`、`static/vendor/hls.min.js`、`scripts/verify_hls.py`、`docs/plans/douyin-live-hls-2026-12-02.md` | `verify_hls.py` → 12/0 + e2e 0/0/0 | 完成（已验收） | `5d7937ba`/`a0a61e06` | 我复跑 12/0；live 目录已清理；明确非真实推流 |
 | U14 | 全项目阶段总览报告 | 子 agent `721fee48` | `docs/reports/project-status-2026-12-02.md` | ≤80 行 + 10 数字带来源 | 完成（已验收） | - | 46 行；我抽查 C10 396/0/8、U12 341/0、C14 1287393/0 一致 |
+| C17 | examples 索引对齐 + 校验脚本 | 子 agent `c9327c46` | `examples/README.md`、`examples/check_index.py` | `check_index.py` → OK + 变异红绿 | 派单中 | - | 05:22 派单；修 U14 指出的 12/14 不一致 |
 | C11 | CI 双标准（C++17/20 matrix） | 子 agent `47c426f1` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | CI matrix 结构 + 本地 configure 探测 | 完成（已验收） | `e3287106` | PyYAML 解析通过；matrix cxx_std 17/20；远程 Actions 未跑 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
