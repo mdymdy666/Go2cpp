@@ -721,6 +721,18 @@ std::shared_ptr<const Settings> SlowLoadSettings(const std::string& path,
     return value;
 }
 
+/// 混合场景写者的代际间隔：无 inotify 的平台（Windows/macOS）只能 stat 轮询，
+/// 一次轮询会跨过多个 generation；若仍按 2ms 写，19 代只剩 3-4 次 reload，
+/// `slow_loads/reloads >= 10` 断言必然失败（不是实现丢事件，而是写入节奏
+/// 超出观测能力）。放到 poll_interval（10ms；Windows 实际 tick 15.6ms）之上，
+/// 让每次变更都能被观察到；inotify 平台保持 2ms 原节奏。
+constexpr std::chrono::milliseconds kMixedWritePace =
+#if defined(__linux__)
+    std::chrono::milliseconds(2);
+#else
+    std::chrono::milliseconds(25);
+#endif
+
 void ScenarioMixedWatchers() {
     Announce("mixed: 3 concurrent watchers + slow loader + delete + recovery");
     go2cpp_test::TempDir ta("mixed-a");
@@ -756,7 +768,7 @@ void ScenarioMixedWatchers() {
                                     static_cast<std::uint64_t>(generation))) {
                 writes_ok.fetch_add(1, std::memory_order_relaxed);
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            std::this_thread::sleep_for(kMixedWritePace);
         }
     };
     std::thread writer_a(writer, pa);
@@ -784,6 +796,10 @@ void ScenarioMixedWatchers() {
 
     // 慢消费者证据：至少 10 次加载，累计耗时下界 >= 1.5ms/次（sleep 2ms）。
     const int slow_loads = g_mixed_slow_loads.load();
+    std::printf("[mixed] slow_loads=%d wb_reloads=%llu wb_changes=%llu\n",
+                slow_loads,
+                static_cast<unsigned long long>(wb.reloads()),
+                static_cast<unsigned long long>(wb.change_events()));
     const std::int64_t slow_ns = g_mixed_slow_ns.load();
     CHECK(slow_loads >= 10);
     CHECK(slow_ns >= static_cast<std::int64_t>(slow_loads) * 1500000LL);
