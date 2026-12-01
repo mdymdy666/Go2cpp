@@ -1061,6 +1061,199 @@ async def case_report_modal(s):
           f"closed={closed}")
 
 
+
+async def case_multitab(s):
+    """多标签：同账号两个页面共享登录态、互不串页。"""
+    page2 = await s.ctx.new_page()
+    errs = []
+    page2.on("pageerror", lambda exc: errs.append(str(exc)))
+    try:
+        await page2.goto(BASE + "/#/profile/1", wait_until="domcontentloaded")
+        await page2.wait_for_selector(".profile-head", timeout=15000)
+        state = await page2.evaluate(
+            "() => document.querySelector('#authEntry').dataset.state")
+        body = await page2.evaluate("() => document.body.innerText")
+        ok = (not errs) and state == "ok" and ("@user01" in body)
+        check("multitab", s.role, s.device, "normal", "第二标签复用登录态", ok,
+              f"state={state} errs={errs[:2]}")
+
+        # 两页各自导航，互不覆盖
+        await s.page.goto(BASE + "/#/feed", wait_until="domcontentloaded")
+        await wait_ready(s.page, ".video-card")
+        await page2.goto(BASE + "/#/search", wait_until="domcontentloaded")
+        await wait_ready(page2, "#searchInput")
+        u1 = s.page.url
+        u2 = page2.url
+        ok = u1.endswith("#/feed") and u2.endswith("#/search")
+        check("multitab", s.role, s.device, "boundary", "双标签独立路由", ok,
+              f"p1={u1.rsplit('/', 1)[-1]} p2={u2.rsplit('/', 1)[-1]}")
+    finally:
+        await page2.close()
+
+
+async def case_polling(s):
+    """轮询：消息页 4s 轮询、切后台暂停、回前台恢复、离开停止。"""
+    hits = []
+    page = s.page
+
+    def on_request(req):
+        if "/api/notifications" in req.url:
+            hits.append(req.url)
+
+    page.on("request", on_request)
+    try:
+        await s.goto("#/messages", "#msgSeg")
+        hits.clear()
+        await page.wait_for_timeout(5200)
+        visible_n = len(hits)
+        check("polling", s.role, s.device, "normal", "可见时消息轮询运行", visible_n >= 1,
+              f"requests_in_5.2s={visible_n}")
+
+        # 切后台（模拟 visibilityState=hidden）-> 暂停
+        await page.evaluate(
+            "() => Object.defineProperty(document, 'visibilityState',"
+            " {value: 'hidden', configurable: true})")
+        hits.clear()
+        await page.wait_for_timeout(5200)
+        hidden_n = len(hits)
+        check("polling", s.role, s.device, "boundary", "切后台暂停轮询", hidden_n == 0,
+              f"requests_in_5.2s={hidden_n}")
+
+        # 回前台 -> 恢复
+        await page.evaluate(
+            "() => Object.defineProperty(document, 'visibilityState',"
+            " {value: 'visible', configurable: true})")
+        hits.clear()
+        await page.wait_for_timeout(5200)
+        back_n = len(hits)
+        check("polling", s.role, s.device, "boundary", "回前台恢复轮询", back_n >= 1,
+              f"requests_in_5.2s={back_n}")
+
+        # 离开消息页 -> 停止
+        await s.goto("#/feed", ".video-card")
+        hits.clear()
+        await page.wait_for_timeout(5200)
+        left_n = len(hits)
+        check("polling", s.role, s.device, "error", "离开页面停止轮询", left_n == 0,
+              f"requests_in_5.2s={left_n}")
+    finally:
+        page.remove_listener("request", on_request)
+
+
+async def case_upload(s):
+    """真实上传：选文件 -> 转码 -> 保存草稿 -> 发布到 Feed -> 详情可见。"""
+    video = ROOT / "data/media/videos/v001.mp4"
+    if not video.exists():
+        check("upload", s.role, s.device, "normal", "上传素材存在", False, str(video))
+        return
+    stamp = str(int(time.time()))[-6:]
+    title = f"U8 上传验证 {stamp}"
+    problems, body = await s.goto("#/publish", "#publishForm")
+    await s.page.set_input_files("#fileInput", str(video))
+    await s.page.fill("#titleInput", title)
+    await s.page.locator("#tagPicker label").first.click()
+    await s.page.wait_for_timeout(300)
+    enabled = not (await s.page.locator("#publishSubmit").is_disabled())
+    check("upload", s.role, s.device, "boundary", "选文件+标签后按钮可用", enabled, "")
+
+    await s.page.click("#publishSubmit")
+    try:
+        await s.page.wait_for_function(
+            "() => (document.querySelector('#publishNotice') || {}).textContent"
+            " && document.querySelector('#publishNotice').textContent.includes('上传成功')",
+            timeout=120000)
+        notice = await s.page.locator("#publishNotice").inner_text()
+        ok = True
+    except Exception as exc:
+        notice = f"{type(exc).__name__}"
+        ok = False
+    check("upload", s.role, s.device, "normal", "真实视频上传并转码", ok, notice[:40])
+
+    if ok:
+        await s.page.wait_for_selector("#publishToFeed:not([hidden])", timeout=8000)
+        await s.page.click("#publishToFeed")
+        await s.page.wait_for_selector(".detail-title", timeout=20000)
+        detail = await s.page.locator(".detail-title").inner_text()
+        ok2 = title in detail
+        check("upload", s.role, s.device, "normal", "发布到 Feed 后详情标题一致", ok2,
+              detail[:40])
+        if ok2:
+            await shot(s.page, "08-upload-published.png", full=True)
+        # 刷新后仍可见（持久化）
+        await s.page.reload(wait_until="domcontentloaded")
+        await s.page.wait_for_selector(".detail-title", timeout=20000)
+        detail2 = await s.page.locator(".detail-title").inner_text()
+        check("upload", s.role, s.device, "boundary", "刷新后详情仍可见", title in detail2,
+              detail2[:40])
+
+
+async def case_duplicate_comment(s):
+    """重复提交：60 秒内同内容评论第二次被去重，不产生重复数据。"""
+    ids = await ensure_ids(s)
+    vid = ids["video_id"]
+    problems, body = await s.goto(f"#/video/{vid}", "#commentForm")
+    text = "U8 重复评论去重"
+    await s.page.fill("#commentInput", text)
+    await s.page.click("#commentForm button[type='submit']")
+    await s.page.wait_for_timeout(1200)
+    await s.page.fill("#commentInput", text)
+    await s.page.click("#commentForm button[type='submit']")
+    await s.page.wait_for_timeout(1200)
+    toast = await s.page.evaluate(
+        "() => (document.querySelector('.toast') || {}).textContent || ''")
+    dup = await s.page.evaluate(
+        "(t) => (document.body.innerText.split(t).length - 1)", text)
+    ok = ("去重" in toast) or dup <= 1
+    check("duplicate", s.role, s.device, "error", "重复评论去重", ok,
+          f"toast={toast.strip()[:30]} occurrences={dup}")
+
+
+async def case_back_restore(s):
+    """后退恢复：feed 滚动 -> 详情 -> 返回 -> 滚动位置恢复。"""
+    problems, body = await s.goto("#/feed", ".video-card")
+    await s.page.evaluate("window.scrollTo(0, 600)")
+    await s.page.wait_for_timeout(400)
+    before = await s.page.evaluate("window.scrollY")
+    # 用 JS 点视口内的卡片：Playwright 的 click() 会 scrollIntoView，把滚动位置抹成 0。
+    await s.page.evaluate(
+        """() => {
+          const links = [...document.querySelectorAll('.video-card a.cover')];
+          const el = links.find((a) => {
+            const r = a.getBoundingClientRect();
+            return r.top > 0 && r.bottom < window.innerHeight;
+          }) || links[0];
+          el.click();
+        }""")
+    await s.page.wait_for_selector(".detail-title", timeout=15000)
+    await s.page.click("[data-action='back']")
+    await s.page.wait_for_selector(".video-card", timeout=15000)
+    await s.page.wait_for_timeout(1200)
+    after = await s.page.evaluate("window.scrollY")
+    ok = abs(after - before) <= 80
+    check("back", s.role, s.device, "normal", "返回后滚动位置恢复", ok,
+          f"before={before} after={after}")
+
+
+async def case_notification_jump(s):
+    """通知跳转：点击带目标的未读通知跳到视频/关系页。"""
+    problems, body = await s.goto("#/messages", "#notifList")
+    item = s.page.locator("[data-action='read-notification']").first
+    if await item.count() == 0:
+        check("notify-jump", s.role, s.device, "normal", "通知列表非空", False,
+              "当前账号没有通知（无法验证跳转）")
+        return
+    target = await item.get_attribute("data-video-id")
+    actor = await item.get_attribute("data-actor-id")
+    await item.click()
+    await s.page.wait_for_timeout(900)
+    url = s.page.url
+    expected = f"video/{target}" if target and target != "0" else (
+        f"profile/{actor}" if actor and actor != "0" else "")
+    ok = (expected == "") or (expected in url)
+    check("notify-jump", s.role, s.device, "normal", "通知按目标类型跳转", ok,
+          f"video={target} actor={actor} url_tail={url.rsplit('#', 1)[-1][:40]}")
+
+
 CASES = [
     ("feed", "guest", "desktop", case_feed),
     ("feed", "guest", "mobile", case_feed),
@@ -1105,6 +1298,12 @@ CASES = [
     ("admin-review", "admin", "desktop", case_admin_review),
     ("report-modal", "guest", "desktop", case_report_modal),
     ("report-modal", "user01", "desktop", case_report_modal),
+    ("multitab", "user01", "desktop", case_multitab),
+    ("polling", "user01", "desktop", case_polling),
+    ("upload", "user01", "desktop", case_upload),
+    ("duplicate", "user02", "desktop", case_duplicate_comment),
+    ("back", "guest", "desktop", case_back_restore),
+    ("notify-jump", "user01", "desktop", case_notification_jump),
 ]
 
 
