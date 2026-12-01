@@ -10,6 +10,7 @@
 | B1 | 转译器 GC 所有权 PoC | 子 agent `ea5a51ef` | `tools/go2cpp-transpile/**`、`docs/plans/transpiler-*` | `bash run_golden.sh` → `checks=218 failures=0` | 完成（已验收） | `8eaabae9` | 旁路 `-gc-model`；纯 shared_ptr 对照，未接主流程 |
 | A2 | GC 分类表 + 逃逸分析 | 子 agent `9590b1c6` | `docs/plans/gc-memory-model-2026-12-01.md` | `grep -c '^| M'` = 12 + `-gcflags=-m` 对齐 ≥10 变量 | running | - | 2026-12-01 15:50 派单；只读 tools |
 | C3 | 项目组织（go.work/internal） | 子 agent `c30af744` | `/tmp/wt-org`（worktree，feat/org） | `bash run_org.sh` + `go vet/test` + 负向退出码≠0 | running | - | 2026-12-01 15:50 派单；主树只读 |
+| E1 | emit 静默回退修复（struct 字段） | 协调者 | `tools/go2cpp-transpile/emit.go` | 负向用例 exit≠0 + `run_golden` 218/0 | 完成（已验收） | `df2e89ac` | 协调者自己改 9 行；不依赖 A2 分类表 |
 | D1 | GC 分配计数 + ASan/LSan + 吞吐 | 子 agent `36def7c6` | `testdata/gc_alloc/**`、`scripts/gc_perf.sh`、`docs/plans/gc-perf-evidence-*` | `bash gc_perf.sh` → new 次数 + LSan 0 + 5 轮中位 | running | - | 2026-12-01 15:55 派单；补 B1 缺口 |
 | A1 | 抖音第三轮 8 bug 复核 | 待派 | `user/modules/app/douyin/**` | `python3 scripts/e2e_flow.py` → 0 错误 | 待派 | `4bb301f9`/`98add0bf` | 8 bug 已修并本地+公网验证，差 e2e 基线复核 |
 | C1 | 库侧 examples 续（error/container/json） | 待派 | `examples/**`、`examples/README.md` | `g++ ... && ./demo` → rc=0 + 变异红绿 | 暂停 | `207b86a4`/`d70a281e`/`266fb002` | hash/encoding/bufio/compress 已完成，余模块排队 |
