@@ -29,7 +29,8 @@
 | F3 | 修 P3：返回按钮 / 通知跳转 / 自己视频关注 | 子 agent `58c238dc` | `static/app.js`、`styles.css`、`scripts/verify_ux3.py`、`model/models.h`、`store/dao.cpp` | `verify_ux3.py` → 29/0 + ninja 8/8 + e2e 0/0/0 | 完成（已验收） | `e99dcef7` | 我复跑 29/0 + e2e 0/0/0；P3-2 复核为误报 |
 | U5 | 抖音第五轮回归复测 | 子 agent `ac9d57f9` | `docs/reports/douyin-user-bugs-5-2026-12-01.md` | 4 组 20 操作 + 报告 84 行 + 截图 15 | 完成（已验收） | - | 18/20 通过；我复跑三脚本 17/0、11/0、29/0；2 项 P3 交 F4 |
 | F4 | 修第五轮 P3：搜索内联关注 + 通知延迟 | 子 agent `b70b9d3b` | `static/app.js`、`styles.css`、`scripts/verify_r6.py` | `verify_r6.py` → 13/0 + e2e 0/0/0 | 完成（已验收） | `595521a8` | 我复跑 13/0 + e2e；根因=前端只在 render 拉取 |
-| U6 | 抖音第六轮新场景（私信/举报/长视频/移动端/分享） | 子 agent `dd047c0e` | `docs/reports/douyin-user-bugs-6-*`（不 commit） | 5 类 ≥12 操作 + 报告 ≤120 行 + 截图 ≤12 | 派单中 | - | 20:21 派单；单 agent、30010 |
+| U6 | 抖音第六轮新场景（私信/举报/长视频/移动端/分享） | 子 agent `dd047c0e` | `docs/reports/douyin-user-bugs-6-2026-12-01.md` | 23 操作 + 报告 90 行 + 截图 12 | 完成（已验收） | - | P2×4/P3×4；测试 media 残留已清理 |
+| F5 | 修 P2：私信最小闭环 + 站内转发 | 子 agent `7a077002` | `static/app.js`、`server/handlers.cpp`（如需）、`store/dao_social.cpp`（如需）、`scripts/verify_dm.py` | `verify_dm.py` → A–E 断言 + 变异 | 派单中 | - | 20:30 派单；后端 messages 先确认 |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
 
 ## 决策记录
