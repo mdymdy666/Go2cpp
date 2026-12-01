@@ -244,3 +244,16 @@
 - **教训（写入部署清单）**：以后部署必须同步 `data/media/` 差量（`rsync --ignore-existing`），否则新 db 引用的封面/视频在服务器 404；仅打包 db 不够。
 
 *公网复验证据：`CONSOLE_ERRORS=0 PAGE_ERRORS=0 SUMMARY total=16 passed=16 failed=0`。*
+
+---
+
+## 八、e2e 基线复核（2026-12-01，线 A，纯复核）
+
+- **环境**：`feat/isolated` @ `b6469b9f`；`.build-p204` 二进制（`ninja -C .build-p204 -j2 douyin` → `no work to do`）；本地端口 30080。
+- **健康**：`/healthz` → `200`；启动日志 `HTTP 服务已启动: http://127.0.0.1:30080（API 95 条）`。
+- **e2e 全流程**：`python3 scripts/e2e_flow.py` → 注册/登录 → 上传 → 发布 #91 → 评论 `0 -> 1` → 收藏 → 通知 `1 -> 0 -> 0` → 改资料 → 登出；`CONSOLE_ERRORS 0 PAGE_ERRORS 0 HTTP_ERRORS 0`。
+- **社交回归**：`python3 scripts/regression_social.py` → `checks=70 failures=0`，`PASS social regression`。
+- **反向验证**：`pkill -x douyin` 后 `/healthz` → `000`，e2e 报 `Page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:30080/#/login`；重启后复跑再次 `CONSOLE_ERRORS 0 PAGE_ERRORS 0 HTTP_ERRORS 0`，证明脚本真实走 HTTP、非空跑。
+- **收尾**：`pkill -x douyin`；`pgrep -x douyin` 无输出，30080 无监听。
+- **结论**：完整 e2e 基线与社交回归均通过；本轮无功能改动、无提交。
+- **环境坑**：本 WSL 登录 shell 中 `$?` 恒为 `0`（`false; echo $?` 亦为 0），退出码不可用于判定成败；本次一律以输出文本为准。
