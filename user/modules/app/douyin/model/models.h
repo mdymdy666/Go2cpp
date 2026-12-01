@@ -85,6 +85,9 @@ struct Notification {
     std::int64_t id = 0;
     std::string type;
     std::string content;
+    /// P3-3：通知目标（DB 已有列，此前未暴露给前端）；0 表示无目标。
+    std::int64_t video_id = 0;
+    std::int64_t actor_id = 0;
     /// BUG-10：触发者昵称（历史通知正文缺少主语时由前端补显）。
     std::string actor;
     bool is_read = false;
@@ -178,10 +181,19 @@ inline std::string ToJson(const Comment& comment) {
 }
 
 inline std::string ToJson(const Notification& item) {
+    // P3-3：无目标时输出 null（前端 Number(null) -> 0，只标记已读不跳转）。
+    const std::string video_id = item.video_id > 0
+                                      ? std::to_string(item.video_id)
+                                      : std::string("null");
+    const std::string actor_id = item.actor_id > 0
+                                      ? std::to_string(item.actor_id)
+                                      : std::string("null");
     return "{\"id\":" + std::to_string(item.id) + ",\"type\":\"" +
            JsonEscape(item.type) + "\",\"content\":\"" + JsonEscape(item.content) +
            "\",\"actor\":\"" + JsonEscape(item.actor) +
-           "\",\"is_read\":" + (item.is_read ? "true" : "false") +
+           "\",\"video_id\":" + video_id +
+           ",\"actor_id\":" + actor_id +
+           ",\"is_read\":" + (item.is_read ? "true" : "false") +
            ",\"created_at\":" + std::to_string(item.created_at) + "}";
 }
 

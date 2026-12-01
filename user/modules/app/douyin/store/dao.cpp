@@ -502,7 +502,8 @@ NotificationPage Dao::ListNotifications(std::int64_t user_id, int limit,
     NotificationPage page;
     const std::string sql =
         "SELECT n.id, n.type, n.content, n.is_read, n.created_at, "
-        "COALESCE(u.nickname, '') FROM notifications n "
+        "COALESCE(u.nickname, ''), COALESCE(n.video_id, 0), "
+        "COALESCE(n.actor_id, 0) FROM notifications n "
         "LEFT JOIN users u ON u.id = n.actor_id WHERE n.user_id = ?" +
         std::string(before_id > 0 ? " AND n.id < ?" : "") +
         " ORDER BY n.created_at DESC, n.id DESC LIMIT ?";
@@ -523,6 +524,8 @@ NotificationPage Dao::ListNotifications(std::int64_t user_id, int limit,
         item.is_read = rows.Int64(3) != 0;
         item.created_at = rows.Int64(4);
         item.actor = rows.Text(5);
+        item.video_id = rows.Int64(6);
+        item.actor_id = rows.Int64(7);
         page.items.push_back(std::move(item));
     }
     auto unread = m_db.raw()->Query(

@@ -313,8 +313,29 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .avatar-fallback { font-size: 14px; font-weight: 700; color: var(--muted); }
 
 /* ---------- 视频详情 ---------- */
-.detail { padding: 16px; display: grid; gap: 16px; }
+.detail { position: relative; padding: 16px; display: grid; gap: 16px; }
 .detail .player-wrap { position: relative; border-radius: var(--radius); overflow: hidden; background: #000; border: 1px solid var(--line); }
+/* P3-1：详情页左上返回箭头（覆盖在视频左上角，移动端/桌面端位置一致）。 */
+.detail-back {
+  position: absolute;
+  top: 26px;
+  left: 24px;
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 50%;
+  color: #fff;
+  background: rgba(8, 8, 12, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  cursor: pointer;
+}
+.detail-back:hover { background: rgba(8, 8, 12, 0.82); }
+.detail-back svg { width: 20px; height: 20px; stroke-width: 2.2; }
 .player { display: block; width: 100%; max-height: 68vh; background: #000; }
 .player-fallback {
   position: absolute;

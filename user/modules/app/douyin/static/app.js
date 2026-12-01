@@ -112,6 +112,8 @@ const state = {
   adminReports: [],
   reviewReasons: [],
   editVideoId: 0,
+  // 应用内 hash 跳转计数：详情页「返回」据此判断能否 history.back()。
+  internalNav: 0,
 };
 
 class ApiError extends Error {
@@ -427,6 +429,8 @@ function feedTabsHtml(active) {
 
 function feedCard(video) {
   const user = userOf(video);
+  // P3-2：作者就是当前登录用户时不渲染关注按钮（author_id 统一 Number 比较）。
+  const isMine = Boolean(AUTH.user) && Number(video.author_id) === Number(AUTH.user.id);
   const cover = asset(video.cover);
   const authorAvatar = user ? avatar(user.nickname, asset(user.avatar)) : avatar(video.author, '');
   const tags = (video.tags || []).slice(0, 4)
@@ -444,7 +448,7 @@ function feedCard(video) {
       <div class="card-meta">
         <a class="author" href="#/profile/${video.author_id}">${authorAvatar}<span>${esc(video.author)}</span></a>
         <span class="likes">♥ <b>${fmtCount(video.like_count)}</b></span>
-        ${AUTH.user && video.author_id !== Number(AUTH.user.id) ? `<button class="ghost-btn card-follow" type="button" data-action="follow" data-id="${video.author_id}" data-following="${video.author_following ? 'true' : 'false'}">${video.author_following ? '已关注' : '关注'}</button>` : ''}
+        ${AUTH.user && !isMine ? `<button class="ghost-btn card-follow" type="button" data-action="follow" data-id="${video.author_id}" data-following="${video.author_following ? 'true' : 'false'}">${video.author_following ? '已关注' : '关注'}</button>` : ''}
       </div>
       <div class="tags">${tags}</div>
     </div>
@@ -665,6 +669,9 @@ async function videoPage(route) {
   const following = Boolean(authorUser && authorUser.is_following);
 
   return `<div class="detail">
+    <button class="detail-back" type="button" data-action="back" aria-label="返回" title="返回">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg>
+    </button>
     <div class="player-wrap" id="playerWrap">
       <video class="player" id="player" controls playsinline preload="metadata"
         data-resume="${Number(watched.progress_ms) || 0}"
@@ -1973,22 +1980,42 @@ async function refreshUnread() {
   }
 }
 
-async function markNotificationRead(id) {
+const NOTIFICATION_VIDEO_TYPES = new Set(['like', 'comment', 'reply', 'favorite']);
+
+/// P3-3：按通知类型解析跳转目标；字段缺失（null）时返回空串，只标记已读避免死链。
+function notificationTarget(item) {
+  if (!item) return '';
+  if (item.type === 'follow') {
+    const actorId = Number(item.actor_id);
+    return actorId > 0 ? `#/profile/${actorId}` : '';
+  }
+  if (NOTIFICATION_VIDEO_TYPES.has(item.type)) {
+    const videoId = Number(item.video_id);
+    return videoId > 0 ? `#/video/${videoId}` : '';
+  }
+  return '';
+}
+
+async function markNotificationRead(trigger) {
   if (!AUTH.token) return;
+  const id = trigger.dataset.id;
+  const item = state.notifications.find((entry) => Number(entry.id) === Number(id));
+  const href = notificationTarget(item);
   try {
     const data = await api(`/api/notifications/${id}/read`, { method: 'POST' });
-    const item = state.notifications.find((entry) => Number(entry.id) === Number(id));
     if (item) item.is_read = true;
     updateUnreadBadge(data.unread);
     const count = $('.page-head .count');
     if (count) count.textContent = `未读 ${data.unread}`;
-    const segUnread = document.querySelector('[data-filter="unread"]');
-    if (segUnread) segUnread.textContent = `未读 ${data.unread}`;
+    const tabUnread = document.querySelector('[data-action="msg-tab"][data-tab="notif"]');
+    if (tabUnread) tabUnread.textContent = `通知 ${data.unread}`;
     const node = document.querySelector(`[data-action="read-notification"][data-id="${id}"]`);
     if (node) {
       node.classList.remove('unread');
       node.querySelector('.unread-dot')?.remove();
     }
+    // 标记已读成功后再跳转：保留未读数同步，也避免导航打断请求。
+    if (href) location.hash = href;
   } catch (error) {
     toast('标记已读失败：' + error.message, 'err');
   }
@@ -2851,6 +2878,15 @@ function parseRoute() {
   return { name: 'feed', query };
 }
 
+/// P3-1：优先回浏览器历史（保留 feed 筛选与滚动位置）；直接从外部打开详情页时回推荐流。
+function goBack() {
+  if (state.internalNav > 0) {
+    window.history.back();
+    return;
+  }
+  location.hash = '#/feed';
+}
+
 function setActiveTab(name) {
   const map = { feed: 'feed', video: 'feed', search: 'search', topic: 'feed', publish: 'publish', messages: 'messages', profile: 'profile', recycle: 'profile', history: 'profile', settings: 'profile', 'notify-settings': 'profile', 'admin-review': 'profile' };
   document.querySelectorAll('.tab').forEach((tab) => {
@@ -3038,6 +3074,9 @@ document.addEventListener('click', (event) => {
   if (!trigger) return;
   const action = trigger.dataset.action;
   switch (action) {
+    case 'back':
+      goBack();
+      break;
     case 'retry':
     case 'refresh':
       render();
@@ -3166,7 +3205,7 @@ document.addEventListener('click', (event) => {
       break;
     }
     case 'read-notification':
-      markNotificationRead(trigger.dataset.id);
+      markNotificationRead(trigger);
       break;
     case 'mark-read':
       markAllRead();
@@ -3307,6 +3346,7 @@ document.addEventListener('click', (event) => {
   }
 });
 
+window.addEventListener('hashchange', () => { state.internalNav += 1; });
 window.addEventListener('hashchange', render);
 // BUG-13：举报/分享弹窗支持 Esc 关闭，不必只能点「取消」。
 document.addEventListener('keydown', (event) => {
