@@ -2147,8 +2147,8 @@ function updateUnreadBadge(count) {
 
 /* ---------------- 直播（L1 MVP：房间 + 弹幕 + 占位流） ---------------- */
 
-/* L5：举报按钮固定在弹幕行末（不覆盖正文、不改变行高），默认透明、
-   hover/focus 才显形，触摸端常显半透明——降低滚动/点正文时的误触概率。 */
+/* F10/P2-2：举报按钮固定在弹幕行末（不覆盖正文、不改变行高），默认半透明常显，
+   hover/focus 提到不透明；触摸端同样常显，保证黑盒与移动端都能发现入口。 */
 function liveMessagesHtml(items) {
   return (items || []).map((m) => {
     const id = Number(m.id) || 0;
@@ -2370,13 +2370,16 @@ async function liveRoomPage(id) {
       <div class="live-viewer-strip" id="liveViewerStrip">${liveViewerStripHtml(state.liveViewers)}</div>` : '';
   const endBtn = live && isHost
     ? `<button class="ghost-btn" type="button" data-action="live-end" data-id="${id}">结束直播</button>` : '';
+  // F10/P2-2：房间级举报入口常驻 header；与弹幕级 live_message 举报并存。
+  const reportLiveBtn = `<button class="ghost-btn live-report-btn" type="button" data-action="report"
+    data-type="live_session" data-id="${id}" data-label="${esc(room.title)}">举报直播</button>`;
   const input = live
     ? `<div class="live-input"><input id="liveInput" maxlength="200" placeholder="发弹幕…" />
         <button class="primary-btn" type="button" data-action="live-send" data-id="${id}">发送</button></div>`
     : '';
   return `<div class="page-head"><div><h1>${esc(room.title)}</h1>
       <p>@${esc(room.host)} · ${live ? '直播中' : '直播已结束'} · 弹幕 <span id="liveMsgCount">${state.liveMessageCount}</span></p></div>
-      <div class="live-head-actions">${viewers}${endBtn}</div></div>
+      <div class="live-head-actions">${viewers}${reportLiveBtn}${endBtn}</div></div>
     <div class="live-stage">
       <video class="live-video" src="${esc(asset('media/videos/v001.mp4'))}" autoplay loop muted playsinline></video>
       <span class="live-state">${live ? 'LIVE · 占位流（演示）' : '直播已结束'}</span>
@@ -2756,9 +2759,10 @@ function closeModal() {
   document.getElementById('liveViewersModal')?.remove();
 }
 
-/* L5：举报目标类型的中文名；新增 live_message，避免后台/弹窗直出英文枚举。 */
+/* L5/F10：举报目标类型的中文名；live_message/live_session 避免后台/弹窗直出英文枚举。 */
 const REPORT_TARGET_LABELS = {
-  video: '视频', comment: '评论', user: '用户', live_message: '直播弹幕',
+  video: '视频', comment: '评论', user: '用户',
+  live_message: '直播弹幕', live_session: '直播',
 };
 
 function reportTargetLabel(type) {
