@@ -2,7 +2,7 @@
 
 > 决策：**Go→C++ 转译器方向正式退役（终止，不是「完成」）**。
 > `tools/go2cpp-transpile/` 的代码与 `testdata/` **保留不删**，不再开发；
-> 205 golden checks 作为**历史成果**保留，可跑但不再扩展。
+> 278 golden checks（退役时实测；205 为早期基线）作为**历史成果**保留，可跑但不再扩展。
 > 依据：`transpiler-retire-prompt-2026-12-01.md`（用户退役执行提示词）、
 > `gc-abandoned-2026-12-01.md`（放弃 GC 的决策）。
 
@@ -35,7 +35,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 205 golden checks（`cd tools/go2cpp-transpile && bash run_golden.sh`） | **保留可跑**，仅作历史记录；本次**不需要跑**、不再扩展 |
+| 278 golden checks（退役时实测；`cd tools/go2cpp-transpile && bash run_golden.sh`） | **保留可跑**，仅作历史记录；本次**不需要跑**、不再扩展 |
 | `testdata/`（`mvp`/`chan2`/`select_doc`/`multipkg`/`neg_*`） | **保留**，含负向用例 |
 | 代码与技术描述 | **保留**：单包 Go → Typed IR → C++20，goroutine/channel/select，多包 Phase B；根 README 保留技术描述但标注「不再开发」 |
 | `run_golden.sh` 与 `*.go` | **零改动**（`git diff HEAD -- tools/go2cpp-transpile/*.go run_golden.sh` 为空） |
@@ -46,7 +46,7 @@
   跨 goroutine 共享指针/接口动态分派/`reflect`/`unsafe` 一律 `unsupported`。
 - ❌ **自动消除 GC**：所有权推断不可判定，误判 = UAF；GC 运行时与三档标注协议已放弃。
 - ❌ **任意 Go 程序可转**：import/标准库/多包/方法/泛型等仍受限，拒绝项显式报 `unsupported`。
-- ❌ **继续开发**：不加新 lowering、不修 missing、不扩 205 checks。
+- ❌ **继续开发**：不加新 lowering、不修 missing、不扩 278 checks。
 
 ## 五、资源回流
 

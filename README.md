@@ -26,7 +26,7 @@ Go2Cpp 是一个**可独立链接的 C++17 库**：用 C++ 的类型系统重新
 > 它是**在 C++ 里重建 Go 的运行时契约**——协作式调度、固定栈、无 GC（RAII）、显式所有权。
 
 > **历史实验（已退役）**：Go→C++ 转译器（`tools/go2cpp-transpile/`，单包 Go → Typed IR → C++20，
-> 205 golden checks）已于 **2026-12-01 退役**：代码保留、**不再开发**、不承诺迁移能力。
+> 278 golden checks）已于 **2026-12-01 退役**：代码保留、**不再开发**、不承诺迁移能力。
 > 见 [`docs/plans/transpiler-retired-2026-12-01.md`](docs/plans/transpiler-retired-2026-12-01.md)。
 
 ### 关键指标（全部实测，可复跑）
