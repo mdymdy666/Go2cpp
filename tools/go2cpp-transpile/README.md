@@ -1,3 +1,9 @@
+> **状态：已退役（2026-12-01）**
+> 本目录是 Go→C++ 转译器的历史实验，**不再开发**。
+> 原因：工业界无「GC→非 GC」完备实现；大型 Go 程序不放弃 GC；转译价值主张不成立。
+> 详见 `docs/plans/transpiler-retired-2026-12-01.md`。
+> 现有 205 golden checks 保留可跑（`bash run_golden.sh`），仅作历史记录。
+
 # go2cpp-transpile（大任务 100 · P1 第二刀）
 
 把**单个 Go 包**转译为 Go2Cpp 运行时上的 C++20 代码。前端是 `go list -json -deps` +

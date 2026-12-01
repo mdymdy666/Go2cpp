@@ -25,6 +25,10 @@ Go2Cpp 是一个**可独立链接的 C++17 库**：用 C++ 的类型系统重新
 > **它不是什么**：不是 Go 解析器，不是源码转译器，不是「把 Go 代码翻译成 C++」的代码生成器。
 > 它是**在 C++ 里重建 Go 的运行时契约**——协作式调度、固定栈、无 GC（RAII）、显式所有权。
 
+> **历史实验（已退役）**：Go→C++ 转译器（`tools/go2cpp-transpile/`，单包 Go → Typed IR → C++20，
+> 205 golden checks）已于 **2026-12-01 退役**：代码保留、**不再开发**、不承诺迁移能力。
+> 见 [`docs/plans/transpiler-retired-2026-12-01.md`](docs/plans/transpiler-retired-2026-12-01.md)。
+
 ### 关键指标（全部实测，可复跑）
 
 | 指标 | 数值 | 证据 |
@@ -357,6 +361,7 @@ Chromium `--headless=new`、Puppeteer `headless: "new"`）——**不得弹窗�
 | [`docs/reports/t3/task1-gap-audit-2026-11-30.md`](docs/reports/t3/task1-gap-audit-2026-11-30.md) | 缺口审计（必须修/可接受/待复核） |
 | [`docs/reports/t3/dependencies-2026-11-30.md`](docs/reports/t3/dependencies-2026-11-30.md) | 依赖分级 + 近零依赖验证 |
 | [`docs/plans/douyin-requirements-2026-11-30.md`](docs/plans/douyin-requirements-2026-11-30.md) | 抖音需求基线（10 业务 + S1–S11） |
+| [`docs/plans/transpiler-retired-2026-12-01.md`](docs/plans/transpiler-retired-2026-12-01.md) | 转译器**已退役**（历史实验；代码保留，不再开发） |
 | [`docs/longrun/99-checkpoint-2026-11-30.md`](docs/longrun/99-checkpoint-2026-11-30.md) | 检查点（恢复入口） |
 | [`ArchitectureDiagram/`](ArchitectureDiagram/) | 架构图（SVG/DOT/Mermaid） |
 
