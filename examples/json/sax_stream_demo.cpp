@@ -1,14 +1,15 @@
 /**
- * @file json_sax_stream.cpp
+ * @file sax_stream_demo.cpp
  * @brief S3a-4 示例：SAX + NDJSON 流式统计（记录数 / key 数 / 最大深度）。
  *
- * 用法：`json_sax_stream [file]`（省略或 `-` 读 stdin）。输入按 NDJSON 处理，
+ * 用法：`sax_stream_demo [file]`（省略或 `-` 读 stdin）。输入按 NDJSON 处理，
  * 每行一个 JSON 值；单行上限 1 MiB，超限报错。内存只与单行最长值有关，与
  * 文件大小 / 行数无关。
  *
  * 编译（header-only，无需链接 go2cpp_json）：
- *   g++ -std=c++17 -O2 -Iinclude examples/json_sax_stream.cpp -o json_sax_stream
- * 运行：
+ *   g++ -std=c++17 -O2 -Iinclude examples/json/sax_stream_demo.cpp \
+ *     -o .build-example-json/sax_stream_demo
+ * 运行（stdin 或文件）：./.build-example-json/sax_stream_demo < input.ndjson
  * 示例输入（每行一个对象）：{"id":1,"tags":["a","b"]}
  */
 
