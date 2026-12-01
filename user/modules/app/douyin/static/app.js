@@ -124,6 +124,8 @@ const state = {
   liveViewerCount: 0,
   liveKnownViewers: new Set(),
   liveViewersInit: false,
+  // P3-1：已渲染弹幕的 message id 集合，本地发送与轮询共用，防止同一条渲染两次。
+  liveSeenIds: new Set(),
   editVideoId: 0,
   // 应用内 hash 跳转计数：详情页「返回」据此判断能否 history.back()。
   internalNav: 0,
@@ -2144,6 +2146,26 @@ function liveMessagesHtml(items) {
   }).join('');
 }
 
+/* P3-1：弹幕按 message id 去重后追加。发送回调与 2s 轮询共用同一入口：
+   本地插入先把 id 记入 liveSeenIds，轮询再次拉到同一条时被过滤，避免一条弹幕渲染两行。 */
+function appendLiveMessages(items) {
+  const fresh = [];
+  (items || []).forEach((message) => {
+    const id = Number(message && message.id) || 0;
+    if (!id) return;
+    if (id > state.liveLastId) state.liveLastId = id;
+    if (state.liveSeenIds.has(id)) return;
+    state.liveSeenIds.add(id);
+    fresh.push(message);
+  });
+  if (!fresh.length) return 0;
+  const chat = $('#liveChat');
+  if (!chat) return 0;
+  chat.insertAdjacentHTML('beforeend', liveMessagesHtml(fresh));
+  chat.scrollTop = chat.scrollHeight;
+  return fresh.length;
+}
+
 /* L3：在线数 = 后端 60s 内活跃 distinct user_id 数，是近似值，不是真实并发观众。 */
 function liveViewerText(count) {
   return `在线 ${Math.max(0, Number(count) || 0)}`;
@@ -2265,6 +2287,7 @@ async function liveRoomPage(id) {
   state.liveViewerCount = Number(room.viewer_count) || 0;
   state.liveKnownViewers = new Set();
   state.liveViewersInit = false;
+  state.liveSeenIds = new Set();
   let items = [];
   if (live) {
     // L4：弹幕与在线列表并行拉取；viewers 失败不阻塞看播（列表退化为空，2s 轮询会重试）。
@@ -2313,6 +2336,9 @@ async function liveRoomPage(id) {
         .catch(() => {});
     }
   }
+  // 首屏弹幕随模板一次性渲染，登记 id 后，轮询/发送只追加未见过的。
+  state.liveSeenIds = new Set(
+    (items || []).map((message) => Number(message.id)).filter((value) => value > 0));
   const viewers = live
     ? `<span class="live-viewers" id="liveViewers">${liveViewerText(state.liveViewerCount)}</span>
       <div class="live-viewer-strip" id="liveViewerStrip">${liveViewerStripHtml(state.liveViewers)}</div>` : '';
@@ -2347,11 +2373,8 @@ function startLivePolling(id) {
     if (document.visibilityState !== 'visible') return;
     if (!state.route || state.route.name !== 'live' || Number(state.route.id) !== id) return;
     api(`/api/live/${id}/messages?after_id=${state.liveLastId}&limit=50`).then((data) => {
-      const items = data.items || [];
-      if (!items.length) return;
-      state.liveLastId = items[items.length - 1].id;
-      const chat = $('#liveChat');
-      if (chat) chat.insertAdjacentHTML('beforeend', liveMessagesHtml(items));
+      // P3-1：统一走 appendLiveMessages 按 id 去重，防止与本地发送的回显重复。
+      appendLiveMessages(data.items || []);
     }).catch(() => {});
     // L4：在线列表与 viewer_count 同源（viewers 接口同时返回两者），复用同一条 2s tick。
     api(`/api/live/${id}/viewers?limit=${LIVE_VIEWERS_LIMIT}`)
@@ -3920,8 +3943,8 @@ document.addEventListener('click', (event) => {
       api(`/api/live/${id}/messages`, { method: 'POST', body: JSON.stringify({ content }) })
         .then((data) => {
           if (input) input.value = '';
-          const chat = $('#liveChat');
-          if (chat && data.message) chat.insertAdjacentHTML('beforeend', liveMessagesHtml([data.message]));
+          // P3-1：本地回显也走 id 去重入口，2s 轮询再拉到时不会重复渲染。
+          if (data && data.message) appendLiveMessages([data.message]);
         })
         .catch((error) => toast('发送失败：' + error.message, 'err'));
       break;
