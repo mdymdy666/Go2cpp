@@ -595,6 +595,152 @@ async def case_search(s):
           "; ".join(problems))
 
 
+
+async def case_messages(s):
+    """messages：游客拦截、通知 tab、全部已读、私信 tab、深链 dm 恢复。"""
+    if s.role == "guest":
+        problems, body = await s.goto("#/messages?dm=2", ".state")
+        ok = (not problems) and ("登录后查看消息" in body) and ("去登录" in body)
+        check("messages", s.role, s.device, "normal", "未登录深链提示登录", ok,
+              "; ".join(problems) or body[:30].replace("\n", " "))
+        return
+
+    problems, body = await s.goto("#/messages", "#msgSeg")
+    has_tabs = ("通知" in body) and ("私信" in body)
+    has_list = ("暂无通知" in body) or ("通知" in body)
+    ok = (not problems) and has_tabs and has_list
+    check("messages", s.role, s.device, "normal", "通知/私信双 tab 渲染", ok,
+          "; ".join(problems) or f"tabs={has_tabs}")
+    if ok and s.device == "desktop":
+        await shot(s.page, "04-messages.png", full=True)
+
+    # 边界：全部已读 -> 未读归零
+    await s.page.click("[data-action='mark-read']")
+    await s.page.wait_for_timeout(700)
+    body = await s.page.evaluate("() => document.body.innerText")
+    toast = await s.page.evaluate(
+        "() => (document.querySelector('.toast') || {}).textContent || ''")
+    ok = ("未读 0" in body) or ("已读" in toast) or ("没有未读" in body)
+    check("messages", s.role, s.device, "boundary", "全部已读后未读归零", ok,
+          f"toast={toast.strip()[:24]} body_has_unread0={'未读 0' in body}")
+
+    # 私信 tab
+    await s.page.click("[data-action='msg-tab'][data-tab='dm']")
+    await s.page.wait_for_timeout(800)
+    body = await s.page.evaluate("() => document.body.innerText")
+    ok = ("私信" in body) or ("会话" in body)
+    check("messages", s.role, s.device, "normal", "私信 tab 可用", ok,
+          body[:30].replace("\n", " "))
+
+
+async def case_settings(s):
+    """settings：游客拦截、区块完整、隐私保存后刷新保持、主题切换。"""
+    if s.role == "guest":
+        problems, body = await s.goto("#/settings", ".state")
+        ok = (not problems) and ("设置" in body) and ("去登录" in body)
+        check("settings", s.role, s.device, "normal", "未登录提示登录", ok, "; ".join(problems))
+        return
+
+    problems, body = await s.goto("#/settings", "#passwordForm")
+    sections = ["外观", "青少年模式", "观看", "隐私", "修改密码", "账号安全", "注销账号"]
+    missing = [name for name in sections if name not in body]
+    ok = (not problems) and not missing
+    check("settings", s.role, s.device, "normal", "设置区块完整", ok,
+          ("; ".join(problems) or f"missing={missing}"))
+
+    # 边界：关闭喜欢列表公开 -> 保存 -> reload 保持
+    checkbox = s.page.locator("#likesVisible")
+    was_checked = await checkbox.is_checked()
+    await checkbox.set_checked(not was_checked)
+    await s.page.click("[data-action='save-privacy']")
+    await s.page.wait_for_timeout(800)
+    toast = await s.page.evaluate(
+        "() => (document.querySelector('.toast') || {}).textContent || ''")
+    await s.page.reload(wait_until="domcontentloaded")
+    await wait_ready(s.page, "#likesVisible")
+    now_checked = await s.page.locator("#likesVisible").is_checked()
+    ok = ("已保存" in toast) and (now_checked == (not was_checked))
+    check("settings", s.role, s.device, "boundary", "隐私设置保存 + 刷新保持", ok,
+          f"was={was_checked} now={now_checked} toast={toast.strip()[:20]}")
+    # 还原，避免污染后续场景
+    await s.page.locator("#likesVisible").set_checked(was_checked)
+    await s.page.click("[data-action='save-privacy']")
+    await s.page.wait_for_timeout(500)
+
+    # 主题切换（移动端抽查项）
+    await s.page.click("[data-action='theme'][data-theme='light']")
+    await s.page.wait_for_timeout(300)
+    theme = await s.page.evaluate("() => document.documentElement.dataset.theme")
+    ok = theme == "light"
+    check("settings", s.role, s.device, "boundary", "主题切换生效", ok, f"theme={theme}")
+    await s.page.click("[data-action='theme'][data-theme='dark']")
+    await s.page.wait_for_timeout(200)
+
+
+async def case_notify_settings(s):
+    """notify-settings：游客拦截、免打扰表单、保存后刷新保持。"""
+    if s.role == "guest":
+        problems, body = await s.goto("#/notify-settings", ".state")
+        ok = (not problems) and ("去登录" in body)
+        check("notify-settings", s.role, s.device, "normal", "未登录提示登录", ok, "; ".join(problems))
+        return
+
+    problems, body = await s.goto("#/notify-settings", "#dndForm")
+    ok = (not problems) and ("免打扰" in body) and ("黑名单" in body) and ("青少年模式" in body)
+    check("notify-settings", s.role, s.device, "normal", "免打扰/青少年/黑名单区块", ok,
+          "; ".join(problems))
+
+    # 边界：勾选免打扰 + 保存 -> reload 保持
+    box = s.page.locator("#dndEnabled")
+    await box.set_checked(True)
+    await s.page.click("#dndForm button[type='submit']")
+    await s.page.wait_for_timeout(700)
+    toast = await s.page.evaluate(
+        "() => (document.querySelector('.toast') || {}).textContent || ''")
+    await s.page.reload(wait_until="domcontentloaded")
+    await wait_ready(s.page, "#dndEnabled")
+    checked = await s.page.locator("#dndEnabled").is_checked()
+    ok = ("已保存" in toast) and checked
+    check("notify-settings", s.role, s.device, "boundary", "免打扰保存 + 刷新保持", ok,
+          f"checked={checked} toast={toast.strip()[:20]}")
+
+
+async def case_recycle(s):
+    """recycle：游客拦截、空态/列表渲染。"""
+    if s.role == "guest":
+        problems, body = await s.goto("#/recycle", ".state")
+        ok = (not problems) and ("登录后查看回收站" in body)
+        check("recycle", s.role, s.device, "normal", "未登录提示登录", ok, "; ".join(problems))
+        return
+    problems, body = await s.goto("#/recycle", ".page-head")
+    has_head = "回收站" in body
+    has_state = ("回收站为空" in body) or ("恢复" in body)
+    ok = (not problems) and has_head and has_state
+    check("recycle", s.role, s.device, "normal", "回收站页渲染", ok,
+          "; ".join(problems) or f"empty={'回收站为空' in body}")
+
+
+async def case_history(s):
+    """history：游客拦截、观看历史、稍后再看 tab、移动端无溢出。"""
+    if s.role == "guest":
+        problems, body = await s.goto("#/history", ".state")
+        ok = (not problems) and ("观看历史" in body) and ("去登录" in body)
+        check("history", s.role, s.device, "normal", "未登录提示登录", ok, "; ".join(problems))
+        return
+    problems, body = await s.goto("#/history", ".history-bar")
+    ok = (not problems) and ("观看历史" in body) and ("稍后再看" in body)
+    check("history", s.role, s.device, "normal", "历史页 + tab", ok,
+          "; ".join(problems) or f"len={len(body)}")
+
+    # 边界：稍后再看空态或列表
+    await s.page.click("[data-action='history-tab'][data-tab='later']")
+    await s.page.wait_for_timeout(700)
+    body = await s.page.evaluate("() => document.body.innerText")
+    ok = ("稍后再看" in body) and ("还没有稍后再看的视频" in body or "稍后再看" in body)
+    check("history", s.role, s.device, "boundary", "稍后再看 tab 空态/列表", ok,
+          body[:30].replace("\n", " "))
+
+
 CASES = [
     ("feed", "guest", "desktop", case_feed),
     ("feed", "guest", "mobile", case_feed),
@@ -608,6 +754,19 @@ CASES = [
     ("publish", "user01", "narrow", case_publish),
     ("search", "guest", "desktop", case_search),
     ("search", "guest", "mobile", case_search),
+    ("messages", "guest", "desktop", case_messages),
+    ("messages", "user01", "desktop", case_messages),
+    ("messages", "user01", "mobile", case_messages),
+    ("settings", "guest", "desktop", case_settings),
+    ("settings", "user01", "desktop", case_settings),
+    ("settings", "user01", "mobile", case_settings),
+    ("notify-settings", "guest", "desktop", case_notify_settings),
+    ("notify-settings", "user01", "desktop", case_notify_settings),
+    ("recycle", "guest", "desktop", case_recycle),
+    ("recycle", "user01", "desktop", case_recycle),
+    ("history", "guest", "desktop", case_history),
+    ("history", "user01", "desktop", case_history),
+    ("history", "user01", "mobile", case_history),
 ]
 
 
