@@ -161,6 +161,21 @@ CREATE TABLE IF NOT EXISTS live_viewers (
 
 CREATE INDEX IF NOT EXISTS idx_live_viewers_seen ON live_viewers(session_id, last_seen);
 
+-- 被下架的直播弹幕（L6）：只隐藏、不物理删除，保留原始弹幕用于审计/复核；
+-- message_id UNIQUE 让「同一弹幕重复下架」幂等（INSERT OR IGNORE）。
+-- EnsureLiveHideSchema 亦幂等补齐，兼容早于本轮创建的旧库。
+CREATE TABLE IF NOT EXISTS hidden_live_messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL UNIQUE REFERENCES live_messages(id) ON DELETE CASCADE,
+    session_id INTEGER NOT NULL REFERENCES live_sessions(id) ON DELETE CASCADE,
+    hidden_by  INTEGER NOT NULL REFERENCES users(id),
+    reason     TEXT    NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_hidden_live_msg_session
+    ON hidden_live_messages(session_id, message_id);
+
 PRAGMA user_version = 2;
 
 -- ---- 本轮新增（v2：上传幂等键 + 转码状态） ----

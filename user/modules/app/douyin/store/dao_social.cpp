@@ -1695,6 +1695,10 @@ bool Dao::HandleReport(std::int64_t report_id, std::int64_t admin_id,
         }
         return false;
     };
+    // L6：处置弹幕前确保隐藏表存在（旧库/旧 schema 文件也能安全写入）。
+    if (!EnsureLiveHideSchema(nullptr)) {
+        return fail(m_last_error);
+    }
     auto report = GetReport(report_id);
     if (!report) {
         return fail("report_not_found");
@@ -1757,6 +1761,33 @@ bool Dao::HandleReport(std::int64_t report_id, std::int64_t admin_id,
                 "reason = '举报下架', reviewed_at = strftime('%s','now') "
                 "WHERE target_type = 'comment' AND target_id = ? AND status = 'pending'",
                 admin_id, report->target_id);
+        } else if (report->target_type == "live_message") {
+            // L6：下架 = 写隐藏表（INSERT OR IGNORE 幂等），不物理删除；
+            // 消息若已不存在则跳过写入，但举报仍按 handled 收口。
+            std::int64_t session_id = 0;
+            auto owner = m_db.raw()->Query(
+                "SELECT session_id FROM live_messages WHERE id = ?", report->target_id);
+            if (!owner) {
+                transaction.Rollback();
+                return fail(owner.Err().ToString());
+            }
+            {
+                auto rows = std::move(owner).Value();
+                if (rows.Next()) {
+                    session_id = rows.Int64(0);
+                }
+            }
+            if (session_id != 0) {
+                auto hidden = m_db.raw()->Exec(
+                    "INSERT OR IGNORE INTO hidden_live_messages"
+                    "(message_id, session_id, hidden_by, reason, created_at) "
+                    "VALUES(?, ?, ?, '举报下架', strftime('%s','now'))",
+                    report->target_id, session_id, admin_id);
+                if (!hidden) {
+                    transaction.Rollback();
+                    return fail(hidden.Err().ToString());
+                }
+            }
         }
     }
     const std::string final_status =
@@ -2524,13 +2555,120 @@ std::optional<LiveSession> Dao::GetLiveSession(std::int64_t session_id) {
     return room;
 }
 
+namespace {
+
+// L6：hidden_live_messages 懒建标记。schema.sql 与启动流程都会建表；这里再兜一层
+// 「旧 schema 文件 + 旧库」的查询路径，避免 ListLiveMessages 因表不存在返回空。
+std::mutex g_live_hide_schema_mutex;
+bool g_live_hide_schema_ready = false;
+
+const char* kLiveHideSchema[] = {
+    "CREATE TABLE IF NOT EXISTS hidden_live_messages("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " message_id INTEGER NOT NULL UNIQUE REFERENCES live_messages(id) ON DELETE CASCADE,"
+    " session_id INTEGER NOT NULL REFERENCES live_sessions(id) ON DELETE CASCADE,"
+    " hidden_by INTEGER NOT NULL REFERENCES users(id),"
+    " reason TEXT NOT NULL DEFAULT '',"
+    " created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_hidden_live_msg_session"
+    " ON hidden_live_messages(session_id, message_id)",
+};
+
+}  // namespace
+
+bool Dao::EnsureLiveHideSchema(std::string* error) {
+    std::lock_guard<std::mutex> lock(g_live_hide_schema_mutex);
+    if (g_live_hide_schema_ready) {
+        return true;
+    }
+    for (const char* sql : kLiveHideSchema) {
+        auto result = m_db.raw()->Exec(sql);
+        if (!result) {
+            m_last_error = result.Err().ToString();
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return false;
+        }
+    }
+    g_live_hide_schema_ready = true;
+    return true;
+}
+
+bool Dao::HideLiveMessage(std::int64_t message_id, std::int64_t admin_id,
+                          std::string_view reason, bool* hidden,
+                          std::string* error) {
+    if (!EnsureLiveHideSchema(nullptr)) {
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    auto owner = m_db.raw()->Query(
+        "SELECT session_id FROM live_messages WHERE id = ?", message_id);
+    if (!owner) {
+        m_last_error = owner.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    std::int64_t session_id = 0;
+    {
+        auto rows = std::move(owner).Value();
+        if (!rows.Next()) {
+            if (error != nullptr) {
+                *error = "message_not_found";
+            }
+            return false;
+        }
+        session_id = rows.Int64(0);
+    }
+    auto inserted = m_db.raw()->Exec(
+        "INSERT OR IGNORE INTO hidden_live_messages"
+        "(message_id, session_id, hidden_by, reason, created_at) "
+        "VALUES(?, ?, ?, ?, strftime('%s','now'))",
+        message_id, session_id, admin_id, std::string(reason));
+    if (!inserted) {
+        m_last_error = inserted.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    if (hidden != nullptr) {
+        *hidden = IsLiveMessageHidden(message_id);
+    }
+    return true;
+}
+
+bool Dao::IsLiveMessageHidden(std::int64_t message_id) {
+    if (!EnsureLiveHideSchema(nullptr)) {
+        return false;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT 1 FROM hidden_live_messages WHERE message_id = ?", message_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    return rows.Next();
+}
+
 std::vector<LiveMessage> Dao::ListLiveMessages(std::int64_t session_id,
                                                std::int64_t after_id, int limit) {
     std::vector<LiveMessage> messages;
+    // L6：过滤被下架的弹幕；隐藏表在启动/首次查询时幂等补齐，旧库也能安全查询。
+    if (!EnsureLiveHideSchema(nullptr)) {
+        return messages;
+    }
     auto result = m_db.raw()->Query(
         "SELECT m.id, m.session_id, m.user_id, m.content, m.created_at, u.nickname "
         "FROM live_messages m JOIN users u ON u.id = m.user_id "
-        "WHERE m.session_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT ?",
+        "WHERE m.session_id = ? AND m.id > ? "
+        "AND m.id NOT IN (SELECT message_id FROM hidden_live_messages) "
+        "ORDER BY m.id ASC LIMIT ?",
         session_id, after_id, limit);
     if (!result) {
         m_last_error = result.Err().ToString();

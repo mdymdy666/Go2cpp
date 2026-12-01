@@ -1169,6 +1169,15 @@ void Api::Register(Router& router) {
                          live_schema_error.c_str());
         }
     }
+    {
+        // L6：弹幕隐藏表（EnsureLiveSchema 在 store/dao.cpp，本轮文件所有权不含该文件，
+        // 故以独立幂等补齐方法接线；表本体同时写入 store/schema.sql）。
+        std::string live_hide_schema_error;
+        if (!dao().EnsureLiveHideSchema(&live_hide_schema_error)) {
+            std::fprintf(stderr, "[douyin] 直播弹幕隐藏 schema 补齐失败: %s\n",
+                         live_hide_schema_error.c_str());
+        }
+    }
 
     // ---------------- 基础/只读 ----------------
 
@@ -4004,10 +4013,19 @@ void Api::Register(Router& router) {
                        return ErrorJson(status, error, "处理失败");
                    }
                    const auto report = dao().GetReport(report_id);
+                   // L6：直播弹幕「下架」= 隐藏；回执显式带 hidden 字段供前端/脚本确认。
+                   std::string hidden_field;
+                   if (action == "remove" && report &&
+                       report->target_type == "live_message") {
+                       hidden_field = dao().IsLiveMessageHidden(report->target_id)
+                                          ? ",\"hidden\":true"
+                                          : ",\"hidden\":false";
+                   }
                    return Json(http::Status::Ok,
                                "{\"ok\":true,\"report\":" +
                                    (report ? ReportJson(*report)
-                                           : std::string("null")) + "}");
+                                           : std::string("null")) +
+                                   hidden_field + "}");
                });
 
     // ================= 9.4 拉黑 =================

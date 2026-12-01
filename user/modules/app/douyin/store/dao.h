@@ -259,6 +259,9 @@ public:
 
     // 直播 MVP（L1）
     bool EnsureLiveSchema(std::string* error);
+    /// @brief L6：幂等补齐 hidden_live_messages（下架弹幕隐藏表）。
+    /// @note schema.sql 已含该表；此方法兜住「旧 schema 文件 + 旧库」的启动/查询路径。
+    bool EnsureLiveHideSchema(std::string* error);
     std::optional<LiveSession> CreateLiveSession(std::int64_t host_id,
                                                  const std::string& title,
                                                  std::string* error);
@@ -268,6 +271,12 @@ public:
     std::optional<LiveSession> GetLiveSession(std::int64_t session_id);
     std::vector<LiveMessage> ListLiveMessages(std::int64_t session_id,
                                               std::int64_t after_id, int limit);
+    /// @brief 下架隐藏一条弹幕（幂等 INSERT OR IGNORE）；只影响展示，不物理删除。
+    /// @param hidden 出参：写入后该弹幕是否处于隐藏状态。
+    bool HideLiveMessage(std::int64_t message_id, std::int64_t admin_id,
+                         std::string_view reason, bool* hidden, std::string* error);
+    /// @brief 弹幕是否已被下架隐藏（审核回执 hidden 字段 / 验证脚本断言）。
+    bool IsLiveMessageHidden(std::int64_t message_id);
     std::optional<LiveMessage> SendLiveMessage(std::int64_t session_id,
                                                std::int64_t user_id,
                                                const std::string& content,
