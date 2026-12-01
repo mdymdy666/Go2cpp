@@ -193,6 +193,9 @@ NackPacket MakeNack() {
 
 std::vector<RtcpPacket> MakeFixture() {
     std::vector<RtcpPacket> packets;
+    // 固定 5 个元素：预分配容量，避免 push_back 扩容重分配路径上 GCC 13 在
+    // -std=c++20 对 std::variant 内联移动构造的 -Wmaybe-uninitialized 误报。
+    packets.reserve(5);
     packets.push_back(RtcpPacket{MakeSenderReport()});
     packets.push_back(RtcpPacket{MakeSdes()});
     packets.push_back(RtcpPacket{MakeNack()});
