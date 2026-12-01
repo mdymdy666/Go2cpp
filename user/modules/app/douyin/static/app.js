@@ -1171,6 +1171,7 @@ async function profilePage(route) {
     <div class="profile-actions">
       ${isMe
         ? `<a class="ghost-btn" href="#/history">观看历史</a>
+           <a class="ghost-btn" href="#/live">直播</a>
            <a class="ghost-btn" href="#/history?tab=later">稍后再看</a>
            <a class="ghost-btn" href="#/settings">设置</a>
            <a class="ghost-btn" href="#/notify-settings">通知设置</a>
@@ -2027,6 +2028,91 @@ function updateUnreadBadge(count) {
   const n = Math.max(0, Number(count) || 0);
   dot.hidden = n === 0;
   dot.textContent = n > 9 ? '9+' : String(n);
+}
+
+
+/* ---------------- 直播（L1 MVP：房间 + 弹幕 + 占位流） ---------------- */
+
+function liveMessagesHtml(items) {
+  return (items || []).map((m) => `<div class="live-msg"><b>${esc(m.user)}</b> ${esc(m.content)}</div>`).join('');
+}
+
+async function liveListPage() {
+  const data = await api('/api/live/rooms?limit=30');
+  const rooms = data.items || [];
+  const cards = rooms.map((room) => `
+    <a class="live-card" href="#/live/${room.id}">
+      <span class="live-badge">LIVE</span>
+      <b>${esc(room.title)}</b>
+      <span class="live-meta">@${esc(room.host)} · 弹幕 ${room.message_count}</span>
+    </a>`).join('') || emptyView('📺', '暂无直播', '当前没有正在直播的房间，登录后可开播。', '');
+  const start = AUTH.token
+    ? `<section style="${panelStyle()}">
+        <h2 style="font-size:15px;margin:0 0 8px">开播</h2>
+        <input id="liveTitle" maxlength="30" placeholder="直播标题（1-30 字）" />
+        <div class="form-actions"><button class="primary-btn" type="button" data-action="live-start">开始直播</button></div>
+        <p class="hint">演示环境：开播后用占位视频模拟直播流，不接真实推流。</p>
+      </section>`
+    : loginPrompt('登录后可开播');
+  return `<div class="page-head"><div><h1>直播</h1><p>演示直播（占位流）</p></div>
+      <span class="count">${rooms.length} 个直播间</span></div>
+    ${start}
+    <div class="live-list">${cards}</div>`;
+}
+
+async function liveRoomPage(id) {
+  const room = await api(`/api/live/${id}`);
+  const isHost = AUTH.user && Number(room.host_id) === Number(AUTH.user.id);
+  const live = room.status === 'live';
+  state.liveLastId = 0;
+  let items = [];
+  if (live) {
+    const data = await api(`/api/live/${id}/messages?after_id=0&limit=50`);
+    items = data.items || [];
+    if (items.length) state.liveLastId = items[items.length - 1].id;
+  }
+  const endBtn = live && isHost
+    ? `<button class="ghost-btn" type="button" data-action="live-end" data-id="${id}">结束直播</button>` : '';
+  const input = live
+    ? `<div class="live-input"><input id="liveInput" maxlength="200" placeholder="发弹幕…" />
+        <button class="primary-btn" type="button" data-action="live-send" data-id="${id}">发送</button></div>`
+    : '';
+  return `<div class="page-head"><div><h1>${esc(room.title)}</h1>
+      <p>@${esc(room.host)} · ${live ? '直播中' : '已结束'} · 弹幕 ${room.message_count}</p></div>${endBtn}</div>
+    <div class="live-stage">
+      <video class="live-video" src="${esc(asset('media/videos/v001.mp4'))}" autoplay loop muted playsinline></video>
+      <span class="live-state">${live ? 'LIVE · 占位流（演示）' : '直播已结束'}</span>
+    </div>
+    <div class="live-chat" id="liveChat">${liveMessagesHtml(items)}</div>
+    ${input}`;
+}
+
+async function livePage(route) {
+  const id = Number(route.id) || 0;
+  if (!id) return liveListPage();
+  return liveRoomPage(id);
+}
+
+function startLivePolling(id) {
+  stopLivePolling();
+  state.liveTimer = window.setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    if (!state.route || state.route.name !== 'live' || Number(state.route.id) !== id) return;
+    api(`/api/live/${id}/messages?after_id=${state.liveLastId}&limit=50`).then((data) => {
+      const items = data.items || [];
+      if (!items.length) return;
+      state.liveLastId = items[items.length - 1].id;
+      const chat = $('#liveChat');
+      if (chat) chat.insertAdjacentHTML('beforeend', liveMessagesHtml(items));
+    }).catch(() => {});
+  }, 2000);
+}
+
+function stopLivePolling() {
+  if (state.liveTimer) {
+    clearInterval(state.liveTimer);
+    state.liveTimer = 0;
+  }
 }
 
 async function messagesPage(route) {
@@ -3048,6 +3134,7 @@ function parseRoute() {
     return { name: 'topic', topic, query };
   }
   if (name === 'notify-settings') return { name: 'notify-settings', query };
+  if (name === 'live') return { name: 'live', id: Number(segments[1] || 0), query };
   if (['feed', 'search', 'publish', 'messages', 'login'].includes(name)) return { name, query };
   return { name: 'feed', query };
 }
@@ -3090,6 +3177,7 @@ async function render() {
   state.feedObserver?.disconnect();
   stopDmPolling();
   stopMessagesPolling();
+  stopLivePolling();
   closeModal();
   const token = ++state.renderToken;
   const view = $('#view');
@@ -3101,6 +3189,7 @@ async function render() {
     else if (route.name === 'profile') html = await profilePage(route);
     else if (route.name === 'search') html = await searchPage(route);
     else if (route.name === 'messages') html = await messagesPage(route);
+    else if (route.name === 'live') html = await livePage(route);
     else if (route.name === 'publish') html = await publishPage();
     else if (route.name === 'settings') html = await settingsPage();
     else if (route.name === 'notify-settings') html = await notifySettingsPage();
@@ -3122,6 +3211,7 @@ async function render() {
 }
 
 function afterRender(route) {
+  if (route.name === 'live' && Number(route.id) > 0) startLivePolling(Number(route.id));
   if (route.name === 'feed') {
     setupFeedObserver();
     if (state.feedRestore) {
@@ -3465,6 +3555,41 @@ document.addEventListener('click', (event) => {
         event.preventDefault();
         submitComment(form);
       }
+      break;
+    }
+    case 'live-start': {
+      if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; break; }
+      const input = $('#liveTitle');
+      const title = input ? input.value.trim() : '';
+      if (!title) { toast('请填写直播标题', 'err'); break; }
+      api('/api/live/rooms', { method: 'POST', body: JSON.stringify({ title }) })
+        .then((data) => {
+          toast('已开播', 'ok');
+          location.hash = `#/live/${data.session.id}`;
+        })
+        .catch((error) => toast('开播失败：' + error.message, 'err'));
+      break;
+    }
+    case 'live-end': {
+      const id = Number(trigger.dataset.id) || 0;
+      if (!id) break;
+      api(`/api/live/${id}/end`, { method: 'POST' })
+        .then(() => { toast('直播已结束', 'ok'); render(); })
+        .catch((error) => toast('结束失败：' + error.message, 'err'));
+      break;
+    }
+    case 'live-send': {
+      const id = Number(trigger.dataset.id) || 0;
+      const input = $('#liveInput');
+      const content = input ? input.value.trim() : '';
+      if (!id || !content) break;
+      api(`/api/live/${id}/messages`, { method: 'POST', body: JSON.stringify({ content }) })
+        .then((data) => {
+          if (input) input.value = '';
+          const chat = $('#liveChat');
+          if (chat && data.message) chat.insertAdjacentHTML('beforeend', liveMessagesHtml([data.message]));
+        })
+        .catch((error) => toast('发送失败：' + error.message, 'err'));
       break;
     }
     case 'dm-open': {
