@@ -2310,6 +2310,15 @@ cmake_language(DEFER CALL go2cpp_add_media_cross_test "${CMAKE_CURRENT_SOURCE_DI
 # examples/webrtc_min/webrtc_min.hpp；POSIX only（Windows 上 media 直接 return）。
 # 依赖 go2cpp_p2p 的 Candidate 文本格式，p2p 未构建时跳过而不是编译失败。
 function(go2cpp_add_webrtc_min_targets source_root)
+    # Windows/MSVC：webrtc_min.hpp 是 POSIX socket 实现（arpa/inet.h、poll、
+    # close、ssize_t），且 Windows 构建无 OpenSSL（DTLS 走 null backend），
+    # webrtc_e2e 无法跑通。按 WIN32 在 CMake 层排除（与 bento_test_socks5
+    # 同款裁剪，见 docs/plans/windows-autopilot.md），不在示例里散写 #ifdef。
+    # Linux/POSIX 的默认注册不变。
+    if (WIN32)
+        message(STATUS "webrtc_min: skipped (POSIX-only example)")
+        return()
+    endif()
     if (NOT TARGET go2cpp_media OR NOT TARGET go2cpp_p2p)
         message(STATUS "webrtc_min: skipped (go2cpp_media / go2cpp_p2p not built)")
         return()
