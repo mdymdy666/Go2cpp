@@ -175,8 +175,11 @@ async def case_send_and_receive(browser, user01_page):
 
         # 唯一消息验证 4s 轮询：user02 不刷新，user01 再发一条。
         unique = "F5 轮询 %d" % int(time.time())
-        t0 = time.time()
+        send_start = time.time()
         await send_dm(user01_page, unique)
+        send_elapsed = time.time() - send_start
+        # 从发送确认后开始计时，只衡量接收侧 4s 轮询延迟。
+        t0 = time.time()
         got = False
         elapsed = 0.0
         try:
@@ -189,7 +192,7 @@ async def case_send_and_receive(browser, user01_page):
         except PlaywrightTimeoutError:
             elapsed = time.time() - t0
         check("C3 对方驻留私信 tab ≤5s 看到新消息", got and elapsed <= 5.0,
-              f"elapsed={elapsed:.2f}s text={unique!r}")
+              f"send={send_elapsed:.2f}s wait={elapsed:.2f}s text={unique!r}")
     finally:
         await ctx2.close()
 
