@@ -63,6 +63,7 @@
 | 2026-12-01 | F3 授权最小后端暴露（通知 video_id/actor_id） | 只改前端启发式（搜索反查/时间匹配） | 通知 API 不返回目标 id，前端反查受昵称重名与时间匹配影响，不可靠；暴露两列约 6 行且不改业务逻辑 | F3 可改 models.h/dao.cpp/handlers.cpp 的 JSON 字段；验收加 ninja + e2e 0 错误 |
 | 2026-12-01 | 战略转向：先冻结抖音基线，再建直播 MVP | 直接开直播 | 用户指令；直播 7 类能力盘点为 0（RTMP/SRT/媒体服务器/HLS/礼物/连麦），只能先做「房间+弹幕+占位流」MVP | 基线已实测全绿（e2e 0/0/0、publish 17/0、play 11/0、ux3 29/0、dm 16/0、r6 13/0）；L1 直播 MVP 派单 |
 | 2026-12-01 | 直播第二阶段（真实推流）暂缓，先记录环境约束 | 直接上 MediaMTX | 实测：无 mediamtx/srs、无免密 sudo、WSL GitHub 不可达、Windows 侧 API 240s 超时；ffmpeg HLS 切片本地可用 | 文档 `douyin-live-phase2-2026-12-01.md`；路线 A 需 Windows 导入二进制 + 按需启停；路线 B 可先验 HLS 播放 |
+| 2026-12-02 | 所有阶段性任务验收统一按「大任务 1」口径 | 各任务各自定标准 | 用户明确要求：验收证据密度/可复跑/变异/性能五轮/未做项理由必须齐全；子 agent 验证要能直接支撑验收 | 标准文档 `docs/longrun/acceptance-standard-2026-12-02.md`；子 agent 汇报须附自检表 |
 
 ## 风险登记
 
