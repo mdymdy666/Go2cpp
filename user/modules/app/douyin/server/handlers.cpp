@@ -3183,9 +3183,33 @@ void Api::Register(Router& router) {
                        return ErrorJson(http::Status::InternalError, "event_failed",
                                         dao().LastError());
                    }
-                   return Json(http::Status::Created,
-                               "{\"ok\":true,\"event\":\"" + JsonEscape(event) +
-                                   "\",\"user_id\":" + std::to_string(user_id) + "}");
+                   // F2：play 埋点同时驱动真实播放量；target 形如 video:92。
+                   // 手写十进制解析（不引入 strtoll），非法 target 只记埋点不计数。
+                   std::int64_t play_count = 0;
+                   if (event == "play" && target.size() > 6 &&
+                       target.compare(0, 6, "video:") == 0) {
+                       std::int64_t video_id = 0;
+                       bool digits = true;
+                       for (std::size_t i = 6; i < target.size(); ++i) {
+                           const char ch = target[i];
+                           if (ch < '0' || ch > '9') {
+                               digits = false;
+                               break;
+                           }
+                           video_id = video_id * 10 + (ch - '0');
+                       }
+                       if (digits && video_id > 0) {
+                           play_count = dao().IncrementPlayCount(video_id);
+                       }
+                   }
+                   std::string body = "{\"ok\":true,\"event\":\"" +
+                                      JsonEscape(event) + "\",\"user_id\":" +
+                                      std::to_string(user_id);
+                   if (play_count > 0) {
+                       body += ",\"play_count\":" + std::to_string(play_count);
+                   }
+                   body += "}";
+                   return Json(http::Status::Created, std::move(body));
                });
 
     router.Add(http::Method::Get, "/api/ab/variant",

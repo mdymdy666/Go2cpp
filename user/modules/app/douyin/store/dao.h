@@ -345,6 +345,8 @@ public:
     /// @brief 写一条埋点（10.3）；user_id=0 表示匿名。
     bool AddEvent(std::int64_t user_id, std::string_view event_name,
                   std::string_view target, std::int64_t ts);
+    /// @brief F2：有效播放计数原子 +1，返回累加后的 play_count；0 表示失败。
+    std::int64_t IncrementPlayCount(std::int64_t video_id);
 
     // ---- 账号（S9） ----
     /// @brief 按登录名（用户名/手机号/邮箱）查用户 + 密码哈希。

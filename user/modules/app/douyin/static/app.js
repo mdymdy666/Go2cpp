@@ -706,7 +706,7 @@ async function videoPage(route) {
       <p class="detail-desc">${esc(video.description)}</p>
       <div class="tags">${tags}</div>
       <div class="stat-row">
-        <span><b>${fmtCount(video.play_count)}</b>播放</span>
+        <span><b data-play-count data-raw="${video.play_count}">${fmtCount(video.play_count)}</b>播放</span>
         <span><b data-like-count data-raw="${video.like_count}">${fmtCount(video.like_count)}</b>点赞</span>
         <span><b>${fmtCount(video.comment_count)}</b>评论</span>
         <span><b data-fav-count data-raw="${video.favorite_count}">${fmtCount(video.favorite_count)}</b>收藏</span>
@@ -1514,6 +1514,33 @@ async function saveProfile(form) {
 
 /* ---------------- 功能扩展：播放器控制器 / 评论点赞 / 稍后再看 ---------------- */
 
+// F2：会话级去重——同一视频只上报一次有效播放（刷新页面 = 新会话）。
+const reportedPlays = new Set();
+
+// F2：有效播放上报（>=3s 且 >=10%）；失败静默，绝不打扰用户。
+function reportPlay(videoId) {
+  const id = Number(videoId);
+  if (!id || reportedPlays.has(id)) return;
+  reportedPlays.add(id);
+  api('/api/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      event: 'play',
+      target: `video:${id}`,
+      ts: Math.floor(Date.now() / 1000),
+    }),
+  }).then((data) => {
+    // 接口回传累加后的真实值，页面统计立即从 0 变成 1。
+    if (data && Number(data.play_count) > 0) {
+      $$('[data-play-count]').forEach((node) => {
+        node.dataset.raw = String(data.play_count);
+        node.textContent = fmtCount(data.play_count);
+      });
+    }
+  }).catch(() => { /* 上报失败静默：播放不受影响 */ });
+}
+
 function setupVideoController(player, videoId) {
   const hint = $('#resumeHint');
   const local = loadLocalProgress(videoId);
@@ -1548,7 +1575,21 @@ function setupVideoController(player, videoId) {
       body: JSON.stringify({ video_id: videoId, progress_ms: progressMs, duration_ms: durationMs }),
     }).catch(() => { /* 历史同步失败不影响播放 */ });
   };
-  player.addEventListener('timeupdate', () => push(false));
+  // F2：3s 下限防止进入即计数；10%（或播到结尾）兜住长视频。
+  let playReported = false;
+  const maybeReportPlay = () => {
+    if (playReported) return;
+    const played = player.currentTime || 0;
+    if (played < 3) return;
+    const duration = player.duration || 0;
+    if (duration > 0 && played / duration < 0.1 && played < duration - 0.5) return;
+    playReported = true;
+    reportPlay(videoId);
+  };
+  player.addEventListener('timeupdate', () => {
+    push(false);
+    maybeReportPlay();
+  });
   player.addEventListener('pause', () => push(true));
   player.addEventListener('ended', () => push(true));
 }

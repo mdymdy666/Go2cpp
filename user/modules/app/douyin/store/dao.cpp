@@ -1391,6 +1391,32 @@ std::vector<Dao::AuditLog> Dao::ListAuditLogs(int limit, int offset,
     return logs;
 }
 
+/// @brief F2：有效播放计数原子 +1（与点赞计数同一写法），返回累加后的值。
+std::int64_t Dao::IncrementPlayCount(std::int64_t video_id) {
+    if (video_id <= 0) {
+        m_last_error = "invalid_video";
+        return 0;
+    }
+    auto updated = m_db.raw()->Exec(
+        "UPDATE videos SET play_count = play_count + 1 WHERE id = ?", video_id);
+    if (!updated) {
+        m_last_error = updated.Err().ToString();
+        return 0;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT play_count FROM videos WHERE id = ?", video_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return 0;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        m_last_error = "video_not_found";
+        return 0;
+    }
+    return rows.Int64(0);
+}
+
 bool Dao::AddEvent(std::int64_t user_id, std::string_view event_name,
                    std::string_view target, std::int64_t ts) {
     if (event_name.empty() || event_name.size() > 64) {
