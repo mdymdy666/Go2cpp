@@ -1071,7 +1071,9 @@ html[data-theme="light"] .edit-form {
 .live-msg { display: flex; align-items: baseline; gap: 4px; }
 .live-msg-text { flex: 1 1 auto; min-width: 0; word-break: break-word; }
 .live-msg-report {
-  /* F11/P3-2：热区 24×24、常态 opacity .8（hover/focus 1.0）、字色/字号提亮。
+  /* F12/P3-1：常态 opacity .9（hover/focus 1.0）+ 浅底 + 描边，提升可发现性。
+     底色/描边走主题变量：暗色 --card-2=#1d1d29 / --line-strong=白 16%，
+     浅色 --card-2=#eef0f6 / --line-strong=黑 16%，两种主题下均有可见边界。
      仍是 .live-msg flex 行内的独立占位项（不用 position:absolute），
      只占行末 24px，正文 .live-msg-text 的宽度由 flex 自动让出，不被覆盖。 */
   flex: 0 0 24px;
@@ -1080,19 +1082,19 @@ html[data-theme="light"] .edit-form {
   width: 24px;
   height: 24px;
   padding: 0;
-  border: 1px solid transparent;
+  border: 1px solid var(--line-strong);
   border-radius: 6px;
-  background: transparent;
+  background: var(--card-2);
   color: var(--muted);
   font-size: 14px;
   line-height: 22px;
   cursor: pointer;
-  opacity: .8;
-  transition: opacity .15s, color .15s, border-color .15s;
+  opacity: .9;
+  transition: opacity .15s, color .15s, border-color .15s, background-color .15s;
 }
 .live-msg:hover .live-msg-report,
 .live-msg-report:focus-visible { opacity: 1; }
-.live-msg-report:hover { color: #fe2c55; border-color: rgba(254, 44, 85, .45); }
+.live-msg-report:hover { color: #fe2c55; border-color: rgba(254, 44, 85, .45); background: rgba(254, 44, 85, .12); }
 .live-input { display: flex; gap: 8px; margin: 0 16px 18px; }
 .live-input input { flex: 1; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--card-2); color: var(--text); }
 .live-viewers { font-size: 12px; font-weight: 600; color: var(--cyan); background: rgba(37, 244, 238, 0.1); border: 1px solid rgba(37, 244, 238, 0.35); border-radius: 999px; padding: 2px 8px; width: fit-content; white-space: nowrap; }

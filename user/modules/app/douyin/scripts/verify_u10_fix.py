@@ -6,7 +6,7 @@
   A. 开播 + 发弹幕 → #liveInput 输入文本 + Enter → 弹幕上屏（计数 +1），输入框清空；
      同一次 fill 连按两次 Enter，计数仍只 +1（发送中互斥 / 成功后空值拦截）；
   B. Shift+Enter 不发送：弹幕数不变、输入内容保留、聊天区不出现该文本；
-  C. button.live-msg-report computed opacity >= 0.8，bbox >= 24x24，
+  C. button.live-msg-report computed opacity >= 0.85 且有底色/描边，bbox >= 24x24，
      且按钮在 .live-msg flex 行末独立占位、不覆盖 .live-msg-text 正文；
   D. 无 pageerror / 控制台 JS 错误。
 
@@ -271,6 +271,9 @@ async def report_metrics(page):
             rect.left + rect.width / 2, rect.top + rect.height / 2);
           return {
             opacity: parseFloat(cs.opacity),
+            backgroundColor: cs.backgroundColor,
+            borderTopWidth: parseFloat(cs.borderTopWidth),
+            borderTopColor: cs.borderTopColor,
             width: rect.width,
             height: rect.height,
             buttonLeft: rect.left,
@@ -364,8 +367,16 @@ async def run_checks() -> None:
             # ---------- C 举报按钮对比度 / 热区 / 不遮挡正文 ----------
             metrics = await report_metrics(host)
             opacity = float(metrics["opacity"]) if metrics else -1.0
-            check("C1 举报按钮 computed opacity >= 0.8", opacity >= 0.799,
-                  f"opacity={opacity}")
+            bg = (metrics or {}).get("backgroundColor", "")
+            border_w = float((metrics or {}).get("borderTopWidth", 0) or 0)
+            border_c = (metrics or {}).get("borderTopColor", "")
+            # 透明色（含 rgba(...,0)）不算可见表面；背景或边框至少一项可见。
+            clear = ("", "transparent", "rgba(0, 0, 0, 0)")
+            has_surface = bg not in clear or (border_w >= 1 and border_c not in clear)
+            check("C1 举报按钮 opacity>=0.85 且有底色/描边",
+                  opacity >= 0.849 and has_surface,
+                  f"opacity={opacity} bg={bg} borderTopWidth={border_w} "
+                  f"borderTopColor={border_c}")
             check("C2 举报按钮热区 >= 24x24",
                   bool(metrics) and metrics["width"] >= 24 and metrics["height"] >= 24,
                   f"size={metrics and metrics['width']}x{metrics and metrics['height']}")
