@@ -103,17 +103,21 @@ class RepeatCompressor final : public go2cpp::json::ICompressor {
 void TestStandardCodec() {
   std::printf("[1] StandardJsonCodec\n");
   const StandardJsonCodec codec;
-  CHECK(codec.EncodeString("a\"b\\c\n\t") == R"("a\"b\\c\n\t")");
+  // NB: expected JSON is spelled as an escaped literal, not R"(...)". MSVC's
+  // #-stringizing of raw strings containing `\"`/`\u` emits an unescaped
+  // sequence (C2017/C3850) when CHECK() expands. Escaped literals stringize
+  // correctly on both MSVC and GCC/Clang.
+  CHECK(codec.EncodeString("a\"b\\c\n\t") == "\"a\\\"b\\\\c\\n\\t\"");
   CHECK(codec.EncodeString(std::string("x\x01")) == "\"x\\u0001\"");
   CHECK(codec.EncodeString(std::string("\xC3\xA9")) == "\"\xC3\xA9\"");
   const StandardJsonCodec escaped(true);
-  CHECK(escaped.EncodeString(std::string("\xC3\xA9")) == R"("\u00E9")");
-  CHECK(escaped.EncodeString(std::string("\xF0\x9F\x98\x80")) == R"("\uD83D\uDE00")");
+  CHECK(escaped.EncodeString(std::string("\xC3\xA9")) == "\"\\u00E9\"");
+  CHECK(escaped.EncodeString(std::string("\xF0\x9F\x98\x80")) == "\"\\uD83D\\uDE00\"");
   CHECK(std::strcmp(codec.Name(), "standard") == 0);
   CHECK(std::strcmp(escaped.Name(), "standard-unicode") == 0);
 
   std::string decoded;
-  CHECK(codec.DecodeString(R"(a\"b\\c\n\t\u00E9\uD83D\uDE00)", &decoded));
+  CHECK(codec.DecodeString("a\\\"b\\\\c\\n\\t\\u00E9\\uD83D\\uDE00", &decoded));
   CHECK(decoded == std::string("a\"b\\c\n\t\xC3\xA9\xF0\x9F\x98\x80"));
   CHECK(!codec.DecodeString("\\u12", &decoded));   // 位数不足
   CHECK(!codec.DecodeString("\\x", &decoded));     // 未知转义
