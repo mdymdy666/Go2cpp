@@ -132,6 +132,10 @@ const state = {
   liveMessageCount: 0,
   // P3-1：发送中互斥标记——Enter 连按 / Enter+点「发送」不会重复提交同一条弹幕。
   liveSending: false,
+  // U13：HLS 演示（本地 ffmpeg 切片）——请求标记 / hls.js 实例 / 按需加载缓存。
+  liveHlsRequested: false,
+  liveHlsPlayer: null,
+  liveHlsLoader: null,
   editVideoId: 0,
   // 应用内 hash 跳转计数：详情页「返回」据此判断能否 history.back()。
   internalNav: 0,
@@ -2314,7 +2318,7 @@ async function liveListPage() {
         <h2 style="font-size:15px;margin:0 0 8px">开播</h2>
         <input id="liveTitle" maxlength="30" placeholder="直播标题（1-30 字）" />
         <div class="form-actions"><button class="primary-btn" type="button" data-action="live-start">开始直播</button></div>
-        <p class="hint">演示环境：开播后用占位视频模拟直播流，不接真实推流。</p>
+        <p class="hint">演示环境：开播后用占位视频模拟直播流；在房间地址后加 <code>?hls=1</code> 可切换本地 HLS 切片演示（不含真实推流）。</p>
       </section>`
     : loginPrompt('登录后可开播');
   return `<div class="page-head"><div><h1>直播</h1><p>演示直播（占位流）</p></div>
@@ -2323,10 +2327,12 @@ async function liveListPage() {
     <div class="live-list">${cards}</div>`;
 }
 
-async function liveRoomPage(id) {
+async function liveRoomPage(id, hlsDemo = false) {
   const room = await api(`/api/live/${id}`);
   const isHost = AUTH.user && Number(room.host_id) === Number(AUTH.user.id);
   const live = room.status === 'live';
+  const showHls = Boolean(hlsDemo && live);
+  state.liveHlsRequested = showHls;
   state.liveLastId = 0;
   state.liveActive = live;
   state.liveMessageCount = Math.max(0, Number(room.message_count) || 0);
@@ -2398,13 +2404,19 @@ async function liveRoomPage(id) {
     ? `<div class="live-input"><input id="liveInput" maxlength="200" placeholder="发弹幕…" />
         <button class="primary-btn" type="button" data-action="live-send" data-id="${id}">发送</button></div>`
     : '';
+  const stage = showHls
+    ? `<video class="live-video" id="livePlayer" data-hls-src="${esc(asset('media/live/demo.m3u8'))}" autoplay muted playsinline></video>
+      <span class="live-state live-state-hls" id="liveState">HLS 演示流（本地切片）</span>`
+    : `<video class="live-video" id="livePlayer" src="${esc(asset('media/videos/v001.mp4'))}" autoplay loop muted playsinline></video>
+      <span class="live-state" id="liveState">${live ? 'LIVE · 占位流（演示）' : '直播已结束'}</span>`;
+  const hlsNote = showHls
+    ? `<p class="live-hls-note" id="liveHlsNote">本地 ffmpeg 切片 → hls.js 播放；只验证 HLS 链路，不含真实主播推流端。</p>`
+    : '';
   return `<div class="page-head"><div><h1>${esc(room.title)}</h1>
       <p>@${esc(room.host)} · ${live ? '直播中' : '直播已结束'} · 弹幕 <span id="liveMsgCount">${state.liveMessageCount}</span></p></div>
       <div class="live-head-actions">${viewers}${reportLiveBtn}${endBtn}</div></div>
-    <div class="live-stage">
-      <video class="live-video" src="${esc(asset('media/videos/v001.mp4'))}" autoplay loop muted playsinline></video>
-      <span class="live-state">${live ? 'LIVE · 占位流（演示）' : '直播已结束'}</span>
-    </div>
+    <div class="live-stage">${stage}</div>
+    ${hlsNote}
     <div class="live-chat" id="liveChat">${liveMessagesHtml(items)}</div>
     ${input}`;
 }
@@ -2412,7 +2424,89 @@ async function liveRoomPage(id) {
 async function livePage(route) {
   const id = Number(route.id) || 0;
   if (!id) return liveListPage();
-  return liveRoomPage(id);
+  return liveRoomPage(id, route.query.get('hls') === '1');
+}
+
+/* U13：HLS 演示播放。hls.js 按需注入（不改 index.html），任何一步失败都回退 mp4：
+   脚本 404 / 浏览器无 MSE / manifest 或分片 fatal。注意 hls.js 走 MSE 时
+   video.src 会被替换成 blob:，播放列表另存 data-hls-src 供验收与排查。 */
+function loadHlsScript() {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  if (state.liveHlsLoader) return state.liveHlsLoader;
+  state.liveHlsLoader = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = '/static/vendor/hls.min.js';
+    script.async = true;
+    script.onload = () => {
+      if (window.Hls) {
+        resolve(window.Hls);
+        return;
+      }
+      state.liveHlsLoader = null;
+      reject(new Error('hls.js 未导出 Hls'));
+    };
+    script.onerror = () => {
+      state.liveHlsLoader = null;
+      reject(new Error('hls.js 静态资源加载失败'));
+    };
+    document.head.appendChild(script);
+  });
+  return state.liveHlsLoader;
+}
+
+function fallbackLiveToMp4(message) {
+  const video = $('#livePlayer');
+  if (!video) return;
+  if (state.liveHlsPlayer) {
+    try { state.liveHlsPlayer.destroy(); } catch (error) { /* 销毁失败不影响降级 */ }
+    state.liveHlsPlayer = null;
+  }
+  video.dataset.hlsActive = '0';
+  video.src = asset('media/videos/v001.mp4');
+  video.loop = true;
+  video.play().catch(() => {});
+  const badge = $('#liveState');
+  if (badge) badge.textContent = 'MP4 占位流（HLS 已降级）';
+  const note = $('#liveHlsNote');
+  if (note) {
+    note.hidden = false;
+    note.textContent = `HLS 播放不可用：${message}；已降级为 MP4 占位流。`;
+  }
+  toast(`HLS 演示流不可用，已降级为 MP4：${message}`, 'err');
+}
+
+async function startLiveHls() {
+  const video = $('#livePlayer');
+  if (!video || !state.liveHlsRequested) return;
+  const src = video.dataset.hlsSrc || asset('media/live/demo.m3u8');
+  try {
+    const Hls = await loadHlsScript();
+    if (!state.liveHlsRequested || !document.contains(video)) return;
+    if (!Hls.isSupported()) {
+      fallbackLiveToMp4('当前浏览器不支持 MSE');
+      return;
+    }
+    const hls = new Hls({ lowLatencyMode: false, liveSyncDurationCount: 2 });
+    state.liveHlsPlayer = hls;
+    video.dataset.hlsActive = '1';
+    hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
+    hls.on(Hls.Events.ERROR, (event, data) => {
+      if (!data || !data.fatal) return;
+      fallbackLiveToMp4(data.details || data.type || '未知错误');
+    });
+    hls.loadSource(src);
+    hls.attachMedia(video);
+  } catch (error) {
+    fallbackLiveToMp4(error.message || 'hls.js 加载失败');
+  }
+}
+
+function stopLiveHls() {
+  if (state.liveHlsPlayer) {
+    try { state.liveHlsPlayer.destroy(); } catch (error) { /* 销毁失败不阻塞导航 */ }
+    state.liveHlsPlayer = null;
+  }
+  state.liveHlsRequested = false;
 }
 
 /* L3：复用 2s 弹幕轮询的同一 tick 刷新房间详情，在线数与弹幕同步更新；
@@ -3594,6 +3688,7 @@ async function render() {
   stopDmPolling();
   stopMessagesPolling();
   stopLivePolling();
+  stopLiveHls();
   state.liveActive = false;
   state.liveSending = false;
   state.liveViewers = [];
@@ -3650,6 +3745,7 @@ function bindLiveComposer() {
 
 function afterRender(route) {
   if (route.name === 'live' && Number(route.id) > 0 && state.liveActive) startLivePolling(Number(route.id));
+  if (route.name === 'live' && state.liveHlsRequested) startLiveHls();
   if (route.name === 'live') bindLiveComposer();
   if (route.name === 'feed') {
     setupFeedObserver();
