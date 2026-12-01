@@ -1,5 +1,10 @@
 # Go2Cpp GC 内存分类模型（线 B · 阶段 1：分类表 + 逃逸分析）
 
+> **可行性边界（2026-12-01 决策，见 `docs/plans/gc-transpilation-decision-2026-12-01.md`）**：
+> 本转译器**不承诺**把任意 Go 程序自动转成无 GC 的 C++。它承诺：可判定子集自动映射（零开销），
+> 不可判定子集要求显式标注（`//go2cpp:rc` / `weak` / `move` / `arena`），`unsafe`/动态反射**拒绝**。
+> 这是工业界的共同边界（J2ObjC 换成 ARC、GraalVM/TinyGo 保留 GC、Rust 从零设计所有权）。
+
 > 日期 2026-12-01 ｜ 分支 `feat/isolated` ｜ 取证 HEAD `f7201be7`（开工 `8eaabae9`，PoC 线期间新增 `f7201be7`）
 > 依据：`docs/plans/gc-memory-model-spec-2026-12-01.md`（用户规格，强约束）、`docs/plans/agent-report-spec-v3-2026-12-01.md`
 > 范围：**只做分析，不写实现**。`tools/go2cpp-transpile/**` 全程只读；PoC（`gc_model.go` / `testdata/gc_*`）由另一 agent 负责。
