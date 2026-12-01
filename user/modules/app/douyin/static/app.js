@@ -772,7 +772,7 @@ async function videoPage(route) {
       <h1 class="detail-title">${video.kind === 'long' ? '<span class="kind-badge">长视频</span> ' : ''}${esc(video.title)}</h1>
       <p class="detail-desc">${esc(video.description)}</p>
       <div class="tags">${tags}</div>
-      <div class="stat-row">
+      <div class="stat-row" data-video-id="${video.id}">
         <span><b data-play-count data-raw="${video.play_count}">${fmtCount(video.play_count)}</b>播放</span>
         <span><b data-like-count data-raw="${video.like_count}">${fmtCount(video.like_count)}</b>点赞</span>
         <span><b>${fmtCount(video.comment_count)}</b>评论</span>
@@ -1655,11 +1655,27 @@ async function saveProfile(form) {
 // F2：会话级去重——同一视频只上报一次有效播放（刷新页面 = 新会话）。
 const reportedPlays = new Set();
 
+/* P3-3：按视频 id 更新统计节点。SPA 切页后旧节点已卸载，回写时必须重新查询，
+   不能持有旧引用；带 data-video-id 的容器用来避免把别的视频的播放数写花。 */
+function applyPlayCount(videoId, value) {
+  const count = Math.max(0, Number(value) || 0);
+  $$('[data-play-count]').forEach((node) => {
+    const owner = node.closest('[data-video-id]');
+    if (owner && Number(owner.dataset.videoId) !== Number(videoId)) return;
+    node.dataset.raw = String(count);
+    node.textContent = fmtCount(count);
+  });
+}
+
 // F2：有效播放上报（>=3s 且 >=10%）；失败静默，绝不打扰用户。
 function reportPlay(videoId) {
   const id = Number(videoId);
   if (!id || reportedPlays.has(id)) return;
   reportedPlays.add(id);
+  const node = $('[data-play-count]');
+  const before = node ? (Number(node.dataset.raw) || 0) : 0;
+  // P3-3：先本地 +1，不等网络往返；响应回来用后端真值校正，失败则回滚，不制造假播放量。
+  applyPlayCount(id, before + 1);
   api('/api/events', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1669,14 +1685,9 @@ function reportPlay(videoId) {
       ts: Math.floor(Date.now() / 1000),
     }),
   }).then((data) => {
-    // 接口回传累加后的真实值，页面统计立即从 0 变成 1。
-    if (data && Number(data.play_count) > 0) {
-      $$('[data-play-count]').forEach((node) => {
-        node.dataset.raw = String(data.play_count);
-        node.textContent = fmtCount(data.play_count);
-      });
-    }
-  }).catch(() => { /* 上报失败静默：播放不受影响 */ });
+    // 接口回传累加后的真实值，用它覆盖乐观值（包含并发播放的累加）。
+    if (data && Number(data.play_count) > 0) applyPlayCount(id, data.play_count);
+  }).catch(() => { applyPlayCount(id, before); /* 上报失败回滚并静默：播放不受影响 */ });
 }
 
 function setupVideoController(player, videoId) {
