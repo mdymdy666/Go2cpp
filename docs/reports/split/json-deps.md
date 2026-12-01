@@ -31,7 +31,7 @@
 
 > **S3a-4 SAX/NDJSON 已落地（2026-11-28）**：新增 `include/go2cpp/json/sax.hpp`（header-only，250 行；
 > `SaxHandler` / `NullSaxHandler` / `ParseSax` / `ParseNdjson`）与 `tests/json/test_sax.cpp`、
-> `examples/json_sax_stream.cpp`。只 include 标准库（`<charconv>/<cmath>/<cstddef>/<cstdint>/
+> `examples/json/sax_stream_demo.cpp`。只 include 标准库（`<charconv>/<cmath>/<cstddef>/<cstdint>/
 > <cstdlib>/<cstring>/<istream>/<string>/<string_view>`），**外部头 0、链接依赖 0 新增**；
 > 不触碰 DOM API，`go2cpp_json` 源文件列表不变。
 

@@ -119,7 +119,7 @@ go2cpp::json::ParseNdjson(std::cin, count, go2cpp::json::kDefaultNdjsonLineBytes
   单行上限默认 `kDefaultNdjsonLineBytes` = 1 MiB，超限报错；缓冲区只保留单行，内存有界；
 - 深度上限固定 `kSaxMaxDepth` = 1024（与 `ParserConfig::max_depth` 默认值一致）；
 - 单测 `go2cpp_json_test_sax`（6 组：回调序列/嵌套/错误路径/NDJSON/单行超限/10 万行内存）；
-  示例 `examples/json_sax_stream.cpp`（统计记录数/key 数/最大深度）。
+  示例 `examples/json/sax_stream_demo.cpp`（统计记录数/key 数/最大深度）。
 
 ## 5 已知限制
 
