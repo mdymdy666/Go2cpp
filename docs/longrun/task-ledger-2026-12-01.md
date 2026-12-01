@@ -9,7 +9,7 @@
 |---|---|---|---|---|---|---|---|
 | B1 | 转译器 GC 所有权 PoC | 子 agent `ea5a51ef` | `tools/go2cpp-transpile/**`、`docs/plans/transpiler-*` | `bash run_golden.sh` → `checks=218 failures=0` | 完成（已验收） | `8eaabae9` | 旁路 `-gc-model`；纯 shared_ptr 对照，未接主流程 |
 | A2 | GC 分类表 + 逃逸分析 | 子 agent `9590b1c6` | `docs/plans/gc-memory-model-2026-12-01.md` | `grep -c '^| M'` = 12 + 对齐 15 变量（12 一致/3 差异） | 完成（已验收） | `4fb12efd` | 195 行；§五性能占位不编数字；行号已修为 156 |
-| C3 | 项目组织（go.work/internal） | 子 agent `c30af744` | `/tmp/wt-org`（worktree，feat/org） | `bash run_org.sh` + `go vet/test` + 负向退出码≠0 | running | - | 2026-12-01 15:50 派单；主树只读 |
+| C3 | 项目组织（go.work/internal） | 子 agent `c30af744` | `/home/ubunturoot/wt-org`（feat/org） | `bash run_org.sh` → `checks=18 failures=0` | 完成（待合并） | `75193521` | 26 文件 894 行；cherry-pick 等 E2 完成 |
 | E1 | emit 静默回退修复（struct 字段） | 协调者 | `tools/go2cpp-transpile/emit.go` | 负向用例 exit≠0 + `run_golden` 218/0 | 完成（已验收） | `df2e89ac` | 协调者自己改 9 行；不依赖 A2 分类表 |
 | E2 | 六类分类 PoC（M1/M2/M3/M4/M5/M9） | 子 agent `5ec8a168` | `gc_model.go`、`main.go`、`testdata/mem_*` | `run_golden` ≥224 + 分配计数 + LSan 0 | 派单中 | - | 依赖 A2 分类表 + D1 计数桩 |
 | D1 | GC 分配计数 + ASan/LSan + 吞吐 | 子 agent `36def7c6` | `testdata/gc_alloc/**`、`scripts/gc_perf.sh`、`docs/plans/gc-perf-evidence-*` | `bash gc_perf.sh` → new 次数 + LSan 0 + 5 轮中位 | 完成（已验收） | `0b01501d` | `checks=9 failures=0`；3 vs 0 次 new；B 组 27.6×；cycle_leak 80B 如实报 |
@@ -26,6 +26,7 @@
 | 2026-12-01 | 授权子 agent 自己 commit（指名文件） | 父 agent 代 commit | 子 agent 产出在自己的 worktree/同一树，代 commit 易扫进别人改动 | 父验收时用 `git show --stat` 查边界 |
 | 2026-12-01 | 3 个 agent 并行（B1 主树 tools、A2 主树 docs、C3 独立 worktree） | 串行派 | 用户要求 GC 先行多阶段分析；三者文件集不相交：B1 写 tools+gc 文档，A2 只写 gc-memory-model 文档，C3 在 /tmp/wt-org | 合并时只 cherry-pick C3 的 feat/org；冲突面 = 0（不同文件） |
 | 2026-12-01 | B1 的 shared_ptr PoC 不接主流程 | 直接接 `cppType` Pointer 分支 | 用户明确禁止全量 RC；B1 的纯 shared_ptr 只作对照，接主流程要先有 A2 的 M1–M12 分类表 | 接主流程改为「按分类分派」的独立任务，等 A2 交付后派 |
+| 2026-12-01 | C3 的 `75193521` 延后 cherry-pick | 立即合并 | E2 正在主树改 `main.go`/`run_golden.sh`，C3 也改 `main.go`；立即合并会覆盖 E2 未提交改动 | 等 E2 完成后执行，冲突由 git 自动合并（C3 在 ed0e2fea 上试过无冲突） |
 
 ## 风险登记
 
