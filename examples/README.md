@@ -24,7 +24,7 @@
 | `sdl_render` | 真实 SDL 窗口 + vsync 渲染延迟 | 独立 CMake + 主构建 | [README](sdl_render/README.md) |
 | `bounded_queue` | 有界队列背压与 RSS 稳定性 | `build_and_run.sh` 直编（链接主构建库） | [README](bounded_queue/README.md) |
 
-## 单文件直编（config / reflect / distributed / hash / encoding / error / container / os / json / cache / frame / app）
+## 单文件直编（config / reflect / compress / bufio / hash / encoding / distributed / error / container / os / json / cache / frame / app）
 
 | 示例 | 验证什么 | 源文件（含模块实现） | README |
 | --- | --- | --- | --- |
