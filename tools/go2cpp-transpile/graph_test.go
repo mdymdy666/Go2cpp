@@ -91,21 +91,52 @@ func TestStableOrder(t *testing.T) {
 }
 
 func TestCheckInternalRules(t *testing.T) {
+	// 有 Dir：/work/other 不在 internal 父目录 /work/example 的目录树内 -> 跨 module 违规。
 	bad := &PkgGraph{
-		Order: []string{"other.com/a"},
-		Nodes: map[string]*PkgNode{"other.com/a": {ImportPath: "other.com/a"}},
+		Nodes: map[string]*PkgNode{
+			"other.com/a":              {ImportPath: "other.com/a", Dir: "/work/other/a"},
+			"example.com/m/internal/x": {ImportPath: "example.com/m/internal/x", Dir: "/work/example/internal/x"},
+		},
 		Edges: map[string][]string{"other.com/a": {"example.com/m/internal/x"}},
 	}
-	if err := bad.CheckInternalRules("example.com/m"); err == nil {
+	if err := bad.CheckInternalRules(); err == nil {
 		t.Fatal("期望 internal 违规错误")
 	}
+
+	// 同 module：引用方在 internal 父目录树内 -> 合法。
 	good := &PkgGraph{
-		Order: []string{"example.com/m/a"},
-		Nodes: map[string]*PkgNode{"example.com/m/a": {ImportPath: "example.com/m/a"}},
-		Edges: map[string][]string{"example.com/m/a": {"example.com/m/internal/x"}},
+		Nodes: map[string]*PkgNode{
+			"example.com/m/cmd/app":    {ImportPath: "example.com/m/cmd/app", Dir: "/work/example/cmd/app"},
+			"example.com/m/internal/x": {ImportPath: "example.com/m/internal/x", Dir: "/work/example/internal/x"},
+		},
+		Edges: map[string][]string{"example.com/m/cmd/app": {"example.com/m/internal/x"}},
 	}
-	if err := good.CheckInternalRules("example.com/m"); err != nil {
+	if err := good.CheckInternalRules(); err != nil {
 		t.Fatalf("合法 internal 引用被拒: %v", err)
+	}
+
+	// 嵌套 module 的目录与 import 前缀不一致时，目录规则优先（Go 实际语义）。
+	nested := &PkgGraph{
+		Nodes: map[string]*PkgNode{
+			"example.com/m/plugin":     {ImportPath: "example.com/m/plugin", Dir: "/work/othermod/plugin"},
+			"example.com/m/internal/x": {ImportPath: "example.com/m/internal/x", Dir: "/work/example/internal/x"},
+		},
+		Edges: map[string][]string{"example.com/m/plugin": {"example.com/m/internal/x"}},
+	}
+	if err := nested.CheckInternalRules(); err == nil {
+		t.Fatal("同 import 前缀但不同目录树的 module 应被拒绝")
+	}
+
+	// 无 Dir 信息时退回 import 前缀判定。
+	fallback := &PkgGraph{
+		Nodes: map[string]*PkgNode{
+			"other.com/a":              {ImportPath: "other.com/a"},
+			"example.com/m/internal/x": {ImportPath: "example.com/m/internal/x"},
+		},
+		Edges: map[string][]string{"other.com/a": {"example.com/m/internal/x"}},
+	}
+	if err := fallback.CheckInternalRules(); err == nil {
+		t.Fatal("无 Dir 时期望按前缀拒绝跨 module 引用")
 	}
 }
 
@@ -135,6 +166,21 @@ func TestCMakeTargetName(t *testing.T) {
 	for _, tt := range tests {
 		if got := CMakeTargetName(tt.module, tt.importPath); got != tt.want {
 			t.Errorf("CMakeTargetName(%q,%q)=%q，期望 %q", tt.module, tt.importPath, got, tt.want)
+		}
+	}
+}
+
+func TestCMakeTargetNameMulti(t *testing.T) {
+	tests := []struct {
+		module, importPath, want string
+	}{
+		{"example.com/mm/app", "example.com/mm/app", "go2cpp_pkg_app_root"},
+		{"example.com/mm/lib", "example.com/mm/lib/util", "go2cpp_pkg_lib_util"},
+		{"example.com/mm/lib", "example.com/mm/lib", "go2cpp_pkg_lib_root"},
+	}
+	for _, tt := range tests {
+		if got := CMakeTargetNameMulti(tt.module, tt.importPath); got != tt.want {
+			t.Errorf("CMakeTargetNameMulti(%q,%q)=%q，期望 %q", tt.module, tt.importPath, got, tt.want)
 		}
 	}
 }

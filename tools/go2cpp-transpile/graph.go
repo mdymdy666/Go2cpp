@@ -9,6 +9,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -161,40 +162,114 @@ func (g *PkgGraph) cycleError() error {
 	return fmt.Errorf("包图存在循环 import: %s", strings.Join(cycle, " -> "))
 }
 
-// CheckInternalRules 校验 /internal/ 包只被同一 module 内的包引用。
-// 注意：go list 本身会拒绝跨 module 的 internal 引用，这里是转译器侧的兜底。
-func (g *PkgGraph) CheckInternalRules(modulePath string) error {
-	if modulePath == "" {
-		return nil
+// InternalViolation 描述一次跨 internal 边界的引用，供 loader 补 file:line 后上报。
+type InternalViolation struct {
+	Importer string // 引用方包路径
+	Imported string // 被引用的 internal 包路径
+	Root     string // 允许引用该 internal 的目录树根（import 路径或绝对目录）
+}
+
+func (e *InternalViolation) Error() string {
+	return fmt.Sprintf("包 %s 引用了 internal 包 %s：只允许 %s 目录树内的包引用（跨 module 不可见）",
+		e.Importer, e.Imported, e.Root)
+}
+
+// internalRoot 返回 import 路径中「最内层 internal 段」的父前缀；无 internal 段返回 ""。
+// 例：example.com/m/internal/x -> example.com/m，example.com/m/a/internal/b/c -> example.com/m/a。
+func internalRoot(importPath string) string {
+	segs := strings.Split(importPath, "/")
+	last := -1
+	for i, s := range segs {
+		if s == "internal" {
+			last = i
+		}
 	}
-	for path, deps := range g.Edges {
-		for _, dep := range deps {
-			if !strings.Contains(dep, "/internal/") && !strings.HasPrefix(dep, "internal/") {
-				continue
+	if last <= 0 {
+		return ""
+	}
+	return strings.Join(segs[:last], "/")
+}
+
+// internalRootDir 是 internalRoot 的目录版本（Go 的 internal 规则按目录树判定）。
+func internalRootDir(dir string) string {
+	clean := filepath.ToSlash(filepath.Clean(dir))
+	segs := strings.Split(clean, "/")
+	last := -1
+	for i, s := range segs {
+		if s == "internal" {
+			last = i
+		}
+	}
+	if last <= 0 {
+		return ""
+	}
+	return filepath.FromSlash(strings.Join(segs[:last], "/"))
+}
+
+// CheckInternalRules 校验 internal 包只被允许目录树内的包引用。
+// 规则与 cmd/go 一致：import 路径含 internal 段时，引用方必须位于该段父目录的目录树内；
+// 有 Dir 信息时按目录判定（能识别 workspace 里的嵌套 module），否则退回 import 路径前缀。
+func (g *PkgGraph) CheckInternalRules() error {
+	paths := make([]string, 0, len(g.Edges))
+	for path := range g.Edges {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		importer := g.Nodes[path]
+		for _, dep := range g.Edges[path] {
+			depNode := g.Nodes[dep]
+			if importer != nil && depNode != nil && importer.Dir != "" && depNode.Dir != "" {
+				if root := internalRootDir(depNode.Dir); root != "" {
+					if !isWithin(root, importer.Dir) {
+						return &InternalViolation{Importer: path, Imported: dep, Root: root}
+					}
+					continue
+				}
 			}
-			if path != modulePath && !strings.HasPrefix(path, modulePath+"/") {
-				return fmt.Errorf("包 %s 引用了 internal 包 %s：只允许同一 module（%s）内引用", path, dep, modulePath)
-			}
-			if dep != modulePath && !strings.HasPrefix(dep, modulePath+"/") {
-				return fmt.Errorf("包 %s 引用了 internal 包 %s：该包不属于 module %s", path, dep, modulePath)
+			if root := internalRoot(dep); root != "" {
+				if path != root && !strings.HasPrefix(path, root+"/") {
+					return &InternalViolation{Importer: path, Imported: dep, Root: root}
+				}
 			}
 		}
 	}
 	return nil
 }
 
+// importPathRel 返回包相对 module 根的路径；module 根本身返回 ""。
+func importPathRel(modulePath, importPath string) string {
+	if modulePath == "" || !strings.HasPrefix(importPath, modulePath) {
+		return importPath
+	}
+	return strings.TrimPrefix(strings.TrimPrefix(importPath, modulePath), "/")
+}
+
 // CMakeTargetName 把 Go 包路径转成 CMake 目标名（/ 与 . 换成 _）。
 func CMakeTargetName(modulePath, importPath string) string {
-	rel := importPath
-	if modulePath != "" && strings.HasPrefix(importPath, modulePath) {
-		rel = strings.TrimPrefix(importPath, modulePath)
-		rel = strings.TrimPrefix(rel, "/")
-	}
+	rel := importPathRel(modulePath, importPath)
 	if rel == "" {
 		rel = "root"
 	}
 	repl := strings.NewReplacer("/", "_", ".", "_", "-", "_")
 	return "go2cpp_pkg_" + repl.Replace(rel)
+}
+
+// CMakeTargetNameMulti 在 workspace 多 module 下附加 module 基名前缀：
+// 两个 module 的根包都会得到 go2cpp_pkg_root，必须靠 module 区分。
+func CMakeTargetNameMulti(modulePath, importPath string) string {
+	rel := importPathRel(modulePath, importPath)
+	if rel == "" {
+		rel = "root"
+	}
+	base := strings.Trim(modulePath, "/")
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	if base == "" {
+		base = "module"
+	}
+	return "go2cpp_pkg_" + sanitizeIdent(base) + "_" + sanitizeIdent(rel)
 }
 
 // Namespace 把 module 路径 + 包相对路径映射为 C++ 命名空间（Phase B 的 module→命名空间规则）。

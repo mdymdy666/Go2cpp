@@ -9,8 +9,9 @@ import (
 )
 
 // EmitProject 生成多包 C++ 工程：每包一个 .hpp/.cpp，加上一个顶层 CMakeLists.txt。
+// multiModule 为真时 target 名附加 module 基名（两个 module 的根包都叫 root）。
 // 全部内容准备成功后才创建目录并落盘，负向用例不会留下半成品。
-func EmitProject(pkgs []*CppPackage, module, outDir string) error {
+func EmitProject(pkgs []*CppPackage, multiModule bool, outDir string) error {
 	if len(pkgs) == 0 {
 		return fmt.Errorf("没有可输出的包")
 	}
@@ -27,7 +28,7 @@ func EmitProject(pkgs []*CppPackage, module, outDir string) error {
 		files[p.FileBase+".hpp"] = hpp
 		files[p.FileBase+".cpp"] = p.buildSource()
 	}
-	files["CMakeLists.txt"] = buildProjectCMake(pkgs, module)
+	files["CMakeLists.txt"] = buildProjectCMake(pkgs, multiModule)
 
 	names := make([]string, 0, len(files))
 	for name := range files {
@@ -162,7 +163,8 @@ func (p *CppPackage) buildSource() string {
 
 // buildProjectCMake 生成顶层 CMakeLists.txt：每个 Go 包一个 target（依赖在前），
 // main 包生成可执行文件，其余生成静态库；依赖通过 target_link_libraries 串联。
-func buildProjectCMake(pkgs []*CppPackage, module string) string {
+// target 名按「包自己的 module」计算：workspace 下不同 module 的根包不能同名。
+func buildProjectCMake(pkgs []*CppPackage, multiModule bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# 由 tools/go2cpp-transpile 生成（CMake >= 3.20）。\n")
 	fmt.Fprintf(&b, "cmake_minimum_required(VERSION 3.20)\n")
@@ -172,11 +174,22 @@ func buildProjectCMake(pkgs []*CppPackage, module string) string {
 	fmt.Fprintf(&b, "set(GO2CPP_ROOT \"$ENV{GO2CPP_ROOT}\" CACHE PATH \"Go2Cpp 仓库根目录（含 include/go2cpp）\")\n")
 	fmt.Fprintf(&b, "set(GO2CPP_BUILD_DIR \"$ENV{GO2CPP_BUILD_DIR}\" CACHE PATH \"可选：含 libgo2cpp_*.so 的构建目录\")\n\n")
 
+	byPath := make(map[string]*CppPackage, len(pkgs))
+	for _, p := range pkgs {
+		byPath[p.ImportPath] = p
+	}
+	targetName := func(p *CppPackage) string {
+		if multiModule {
+			return CMakeTargetNameMulti(p.Module, p.ImportPath)
+		}
+		return CMakeTargetName(p.Module, p.ImportPath)
+	}
+
 	targets := make([]string, 0, len(pkgs))
 	for _, p := range pkgs {
-		target := CMakeTargetName(module, p.ImportPath)
+		target := targetName(p)
 		targets = append(targets, target)
-		fmt.Fprintf(&b, "# 包 %s（%s）\n", p.ImportPath, p.Namespace)
+		fmt.Fprintf(&b, "# 包 %s（%s，module %s）\n", p.ImportPath, p.Namespace, p.Module)
 		if p.HasMain {
 			fmt.Fprintf(&b, "add_executable(%s %s.cpp)\n", target, p.FileBase)
 		} else {
@@ -187,7 +200,11 @@ func buildProjectCMake(pkgs []*CppPackage, module string) string {
 		if len(p.Deps) > 0 {
 			deps := make([]string, 0, len(p.Deps))
 			for _, dep := range p.Deps {
-				deps = append(deps, CMakeTargetName(module, dep))
+				if dp, ok := byPath[dep]; ok {
+					deps = append(deps, targetName(dp))
+					continue
+				}
+				deps = append(deps, CMakeTargetName(p.Module, dep))
 			}
 			fmt.Fprintf(&b, "target_link_libraries(%s PRIVATE %s)\n", target, strings.Join(deps, " "))
 		}

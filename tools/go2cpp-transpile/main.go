@@ -1,10 +1,10 @@
-// Command go2cpp-transpile 把 Go 包（单包或多包）转译为 Go2Cpp 运行时上的 C++20 代码。
+// Command go2cpp-transpile 把 Go 包（单包或多包/workspace）转译为 Go2Cpp 运行时上的 C++20 代码。
 //
 // 用法：
 //
 //	go2cpp-transpile <src-dir> -o <out-dir>
 //
-// 输入必须是 module（含 go.mod）；Phase B 支持多包与项目内 import，
+// 输入必须是 module（含 go.mod）或 workspace（含 go.work）；Phase B 支持多包与项目内 import，
 // 遇到范围外语法时输出 `<file>:<line>: unsupported: <feature>` 并以非 0 退出，
 // 不落盘任何半成品。
 package main
@@ -75,6 +75,7 @@ func run(args []string) error {
 	}
 
 	// Phase D：import net/http 的包走模式化转译（bento HttpServer），不经过通用 IR。
+	// 该模式按单包处理，workspace 多 module 输入不支持（见 docs/plans/transpiler-project-org-2026-12-01.md §6）。
 	for _, path := range set.Order {
 		for _, imp := range set.StdImports[path] {
 			switch imp {
@@ -117,11 +118,15 @@ func run(args []string) error {
 		}
 	}
 
-	// 命名空间在整组包内统一计算：module 路径 + 包相对路径。
+	// 命名空间在整组包内统一计算：包自己的 module 路径 + 包相对路径。
+	// workspace 下不同包属于不同 module，必须逐个包取 module（不能用 set.Module）。
 	namespaces := make(map[string]string, len(set.Order))
 	seenNS := make(map[string]string, len(set.Order))
+	modules := make(map[string]bool, len(set.Order))
 	for _, path := range set.Order {
-		ns := Namespace(set.Module, path)
+		module := set.Modules[path]
+		modules[module] = true
+		ns := Namespace(module, path)
 		if ns == "" {
 			ns = "g2c_" + sanitizeIdent(path)
 		}
@@ -131,6 +136,7 @@ func run(args []string) error {
 		seenNS[ns] = path
 		namespaces[path] = ns
 	}
+	multiModule := len(modules) > 1
 
 	cpps := make([]*CppPackage, 0, len(set.Order))
 	funcCount := 0
@@ -143,18 +149,18 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		cpp.Module = set.Module
+		cpp.Module = set.Modules[path]
 		cpp.Deps = set.Deps[path]
 		cpp.StdImports = set.StdImports[path]
 		funcCount += len(cpp.Funcs)
 		cpps = append(cpps, cpp)
 	}
 
-	if err := EmitProject(cpps, set.Module, outDir); err != nil {
+	if err := EmitProject(cpps, multiModule, outDir); err != nil {
 		return err
 	}
-	fmt.Printf("go2cpp-transpile: %s -> %s（包 %d，函数 %d，输出文件 %d）\n",
-		srcDir, outDir, len(cpps), funcCount, len(cpps)*2+1)
+	fmt.Printf("go2cpp-transpile: %s -> %s（包 %d，函数 %d，module %d，输出文件 %d）\n",
+		srcDir, outDir, len(cpps), funcCount, len(modules), len(cpps)*2+1)
 	return nil
 }
 
