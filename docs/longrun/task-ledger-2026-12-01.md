@@ -27,6 +27,7 @@
 | F1 | 修 P0：发布页标签校验与失败反馈 | 子 agent `c27d1b7a` | `static/app.js`、`styles.css`、`scripts/verify_publish_guard.py` | `verify_publish_guard.py` → 17/0；变异 17/4 红 | 完成（已验收） | `82474836` | 我复跑 17/0；A6/A7 无 POST、D2=202 |
 | F2 | 修 P2-1：播放统计不增长 | 子 agent `7a070f4a` | `static/app.js`、`server/handlers.cpp`、`store/dao*`、`scripts/verify_play_count.py` | `verify_play_count.py` → 11/0；e2e 0 错误 | 完成（已验收） | `342a64b5` | 我复跑 11/0 + e2e 0/0/0；变异 2/3 failures 红 |
 | F3 | 修 P3：返回按钮 / 通知跳转 / 自己视频关注 | 子 agent `58c238dc` | `static/app.js`、`styles.css`、`scripts/verify_ux3.py`、`model/models.h`、`store/dao.cpp` | `verify_ux3.py` → 29/0 + ninja 8/8 + e2e 0/0/0 | 完成（已验收） | `e99dcef7` | 我复跑 29/0 + e2e 0/0/0；P3-2 复核为误报 |
+| U5 | 抖音第五轮回归复测 | 子 agent `ac9d57f9` | `docs/reports/douyin-user-bugs-5-*`（不 commit） | 4 组 ≥18 操作 + 报告 ≤150 行 + 截图 ≤15 | 派单中 | - | 19:41 派单；单 agent、30010、登录限流用 XFF |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
 
 ## 决策记录
