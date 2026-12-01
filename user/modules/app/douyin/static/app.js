@@ -3180,6 +3180,10 @@ async function logout() {
 
 /* ---------------- 发布 ---------------- */
 
+/* P2-1：通用提示抽成常量，syncPublishButtons 只在该提示仍是默认值时补写，
+   不再覆盖 handlePublishFile 写入的「非视频 / 超过 30 MB」等具体原因。 */
+const PUBLISH_NOTICE_DEFAULT = '请先选择视频文件（短视频 ≤60 秒；长视频 1–60 分钟，超过 60 分钟不能上传）；标题 2–100 字、标签 1–5 个。';
+
 async function publishPage() {
   const tags = await ensureTags();
   state.publishTags = tags;
@@ -3214,7 +3218,7 @@ async function publishPage() {
           </label>`).join('')}
         </div>
       </div>
-      <div class="notice" id="publishNotice">请先选择视频文件（短视频 ≤60 秒；长视频 1–60 分钟，超过 60 分钟不能上传）；标题 2–100 字、标签 1–5 个。</div>
+      <div class="notice" id="publishNotice">${PUBLISH_NOTICE_DEFAULT}</div>
       <div class="form-actions">
         <button class="primary-btn" type="submit" id="publishSubmit" disabled>上传并保存草稿</button>
         <button class="ghost-btn" type="button" data-action="publish-video" id="publishToFeed"
@@ -3247,8 +3251,12 @@ function syncPublishButtons() {
   }
   const notice = $('#publishNotice');
   if (notice && !state.publishFile) {
-    notice.className = 'notice';
-    notice.textContent = '请先选择视频文件（短视频 ≤60 秒；长视频 1–60 分钟，超过 60 分钟不能上传）；标题 2–100 字、标签 1–5 个。';
+    const text = (notice.textContent || '').trim();
+    // P2-1：只补默认提示；非视频 / 超 30 MB 等具体原因已由 handlePublishFile 写入，不得覆盖。
+    if (!text || text === PUBLISH_NOTICE_DEFAULT) {
+      notice.className = 'notice';
+      notice.textContent = PUBLISH_NOTICE_DEFAULT;
+    }
   }
 }
 
