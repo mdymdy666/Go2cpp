@@ -26,7 +26,7 @@
 | U4 | 抖音第四轮核心功能测试（重派） | 子 agent `412b8390` | `docs/reports/douyin-user-bugs-4a-*` | 5 类 + 报告 108 行 + 截图 15 | 完成（已验收） | - | P0 根因经我复现：未选标签 + 提示弱，非链路坏 |
 | F1 | 修 P0：发布页标签校验与失败反馈 | 子 agent `c27d1b7a` | `static/app.js`、`styles.css`、`scripts/verify_publish_guard.py` | `verify_publish_guard.py` → 17/0；变异 17/4 红 | 完成（已验收） | `82474836` | 我复跑 17/0；A6/A7 无 POST、D2=202 |
 | F2 | 修 P2-1：播放统计不增长 | 子 agent `7a070f4a` | `static/app.js`、`server/handlers.cpp`、`store/dao*`、`scripts/verify_play_count.py` | `verify_play_count.py` → 11/0；e2e 0 错误 | 完成（已验收） | `342a64b5` | 我复跑 11/0 + e2e 0/0/0；变异 2/3 failures 红 |
-| F3 | 修 P3：返回按钮 / 通知跳转 / 自己视频关注 | 子 agent `58c238dc` | `static/app.js`、`styles.css`、`scripts/verify_ux3.py` | `verify_ux3.py` → checks/0 + 变异 | 派单中 | - | 19:12 派单；只改前端 |
+| F3 | 修 P3：返回按钮 / 通知跳转 / 自己视频关注 | 子 agent `58c238dc` | `static/app.js`、`styles.css`、`scripts/verify_ux3.py`、`model/models.h`、`store/dao.cpp`、`server/handlers.cpp`（仅通知 JSON 字段） | `verify_ux3.py` → checks/0 + `ninja` + e2e 0 错误 + 变异 | 派单中 | - | 19:14 裁决 A：授权最小后端暴露 video_id/actor_id |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
 
 ## 决策记录
@@ -44,6 +44,7 @@
 | 2026-12-01 | 放弃 GC 方向并退役转译器（`gc-abandoned` + `retire-prompt`） | 继续做三档分类器 | 用户决策「太难了，放弃」：工业无完备实现、所有权推断不可判定、GC 运行时工程量大 | E4（三档分类器）取消；转译器收口为「值语义子集」并退役归档；资源回流库+抖音 |
 | 2026-12-01 | 全面优先抖音，库侧 examples 暂停 | 继续 C6 补 logging/frame 示例 | 用户指令：接下来格外重视 bug 与功能正确性，让子 agent 完全从用户角度提 bug/性能/体验 | UA/UB 两路黑盒测试并行（30010/30011、独立 DB 副本、media symlink 只读）；C6 暂缓 |
 | 2026-12-01 | 两路并行测试失败后改单 agent、缩范围 | 再派两路并行 | UA/UB 均崩溃无报告（28/2 张截图、0 报告），疑并发资源或平台问题 | U4 单 agent、5 类核心、40 分钟、报告优先；若再崩由协调者自己跑 |
+| 2026-12-01 | F3 授权最小后端暴露（通知 video_id/actor_id） | 只改前端启发式（搜索反查/时间匹配） | 通知 API 不返回目标 id，前端反查受昵称重名与时间匹配影响，不可靠；暴露两列约 6 行且不改业务逻辑 | F3 可改 models.h/dao.cpp/handlers.cpp 的 JSON 字段；验收加 ninja + e2e 0 错误 |
 
 ## 风险登记
 
