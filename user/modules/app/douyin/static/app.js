@@ -2511,7 +2511,7 @@ async function publishPage() {
         <textarea id="descInput" rows="3" maxlength="120" placeholder="补充说明、拍摄地点…"></textarea>
       </div>
       <div class="field">
-        <label>标签 <small>1–5 个</small></label>
+        <label>标签（至少 1 个，最多 5 个）</label>
         <div class="tag-picker" id="tagPicker">
           ${tags.slice(0, 18).map((tag) => `<label>
             <input type="checkbox" value="${esc(tag.name)}" data-tag> #${esc(tag.name)}
@@ -2520,7 +2520,7 @@ async function publishPage() {
       </div>
       <div class="notice" id="publishNotice">请先选择视频文件（短视频 ≤60 秒；长视频 1–60 分钟，超过 60 分钟不能上传）；标题 2–100 字、标签 1–5 个。</div>
       <div class="form-actions">
-        <button class="primary-btn" type="submit" id="publishSubmit" ${(AUTH.token && state.publishFile) ? '' : 'disabled'}>上传并保存草稿</button>
+        <button class="primary-btn" type="submit" id="publishSubmit" disabled>上传并保存草稿</button>
         <button class="ghost-btn" type="button" data-action="publish-video" id="publishToFeed"
           ${state.publishVideoId ? '' : 'disabled'} data-id="${state.publishVideoId}">发布到 Feed</button>
         <button class="ghost-btn" type="button" data-action="reset-publish">重新选择</button>
@@ -2528,13 +2528,21 @@ async function publishPage() {
     </form>`;
 }
 
-/* BUG-8：按「已选文件 / 已有草稿」同步按钮可用性，避免空点无反馈。 */
+/* BUG-8 / F1：按「登录 + 已选文件 + 时长 + 标签」同步按钮可用性，避免空点无反馈。
+   标签是上传的硬前置：未选标签时按钮直接禁用，并用 title 说明原因；
+   发布到 Feed 必须先有草稿 id，未上传时禁用并提示。 */
 function syncPublishButtons() {
   const submit = $('#publishSubmit');
+  const tagCount = selectedTags().length;
+  const blockedReason = !AUTH.token ? '请先登录'
+    : !state.publishFile ? '请先选择视频文件'
+      : state.publishTooLong ? '视频超过 60 分钟，请裁剪后再上传'
+        : tagCount === 0 ? '请至少选择 1 个标签'
+          : tagCount > 5 ? '最多选择 5 个标签'
+            : '';
   if (submit) {
-    submit.disabled = !AUTH.token || !state.publishFile || state.publishTooLong;
-    submit.title = !AUTH.token ? '请先登录' : !state.publishFile ? '请先选择视频文件'
-      : state.publishTooLong ? '视频超过 60 分钟' : '';
+    submit.disabled = Boolean(blockedReason);
+    submit.title = blockedReason;
   }
   const toFeed = $('#publishToFeed');
   if (toFeed) {
@@ -2691,16 +2699,23 @@ async function uploadVideo(form) {
     }
     toast('上传成功，已保存草稿', 'ok');
   } catch (error) {
-    if (notice) { notice.className = 'notice err'; notice.textContent = '上传失败：' + error.message; }
+    if (notice) {
+      notice.className = 'notice err';
+      notice.textContent = '上传失败：' + error.message;
+      // F1：页内红字若在视口外，滚动到提示，避免「点了没反应」。
+      notice.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
     toast('上传失败：' + error.message, 'err');
   } finally {
-    if (button) { button.disabled = false; button.textContent = '上传并保存草稿'; }
+    if (button) button.textContent = '上传并保存草稿';
+    // F1：恢复按钮时重走守卫，避免失败后绕过标签/文件校验。
+    syncPublishButtons();
   }
 }
 
 async function publishVideo(id) {
   if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
-  if (!id) return;
+  if (!id) { toast('请先上传并保存草稿，再发布到 Feed', 'err'); return; }
   try {
     const data = await api(`/api/videos/${id}/publish`, { method: 'POST' });
     state.allVideos = null;
@@ -2760,6 +2775,8 @@ function bindPublish() {
       const box = label.querySelector('input');
       label.classList.toggle('checked', Boolean(box && box.checked));
     });
+    // F1：标签勾选变化实时同步上传按钮的 disabled/title。
+    syncPublishButtons();
   }));
   $('#publishForm')?.addEventListener('submit', (event) => {
     event.preventDefault();

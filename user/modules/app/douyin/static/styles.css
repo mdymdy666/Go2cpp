@@ -213,6 +213,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
   border: 1px solid var(--line);
 }
 .ghost-btn:hover { border-color: var(--line-strong); }
+.ghost-btn:disabled { opacity: 0.45; cursor: not-allowed; border-color: var(--line); }
 
 /* ---------- Feed 卡片 ---------- */
 .feed-grid { display: grid; grid-template-columns: 1fr; gap: 14px; padding: 4px 16px 8px; }
