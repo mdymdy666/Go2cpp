@@ -1,6 +1,6 @@
 # GC 分类内存模型 PoC（线 B · 阶段 3：六类最小场景）
 
-> 分支 `feat/isolated` ｜ 开工 HEAD  ｜ PoC commit `0b01501d` ｜ 规范：`docs/plans/gc-memory-model-2026-12-01.md`（A2 分类表 + §3.3 变量级策略 + §4 M9 三级策略）
+> 分支 `feat/isolated` ｜ 开工 HEAD `0b01501d` ｜ PoC commit `5d91f60c` ｜ 规范：`docs/plans/gc-memory-model-2026-12-01.md`（A2 分类表 + §3.3 变量级策略 + §4 M9 三级策略）
 > 产物：`tools/go2cpp-transpile/gc_model.go`（分类分派）、`testdata/mem_m*`（六类用例）、`run_golden.sh`（259 checks）、`scripts/gc_classified.sh`（分配/LSan）
 > 本文所有数字由 `scripts/gc_classified.sh` 产出、可原样复跑；快照 2026-12-01，loadavg 0.73。
 
