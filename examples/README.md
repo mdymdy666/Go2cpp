@@ -1,9 +1,9 @@
-# examples 索引：简单入口 → 深入示例
+# examples 索引：简单入口 → 链接/平台依赖 → 单文件直编
 
 `examples/` 不移动目录分层（移动会破坏各示例 `add_subdirectory` / `build_and_run.sh` 的相对路径），分类由本索引与各示例 README 承担：
 
 - **简单入口 `minimal/`**：只验证「一个裁剪后的 target 能单独使用」，独立 CMake（自带 `add_subdirectory`），不需要预构建目录；
-- **深入示例**：真实链路（音频/视频/文件/SDL 窗口）或完整机制（背压/RSS），默认复用主构建；
+- **需要链接或平台依赖**：真实链路（音频/视频/文件/SDL 窗口）或完整机制（背压/调度/存储/网络），必须链接主构建库或走独立 CMake，**不能单文件直编**；
 - **单文件直编**：补齐原先无独立示例的模块（config/reflect/distributed），一条 `g++` 命令编译，**不加入根 CMake 构建图**。
 
 ## 简单入口（minimal/）
@@ -14,15 +14,31 @@
 | `minimal/net_addr` | 地址层 `go2cpp_net_addr` 零 go2cpp 依赖 | 独立 CMake | [README](minimal/net_addr/README.md) |
 | `minimal/platform` | `go2cpp_platform` 零依赖（WakeEvent/SteadyClock/LastError/AtomicRename） | 独立 CMake | [README](minimal/platform/README.md) |
 
-## 深入示例
+## 需要链接或平台依赖的示例
 
-| 示例 | 验证什么 | 构建方式 | README |
+这些示例不能按「单文件直编」处理：要么链接主构建产出的 `libgo2cpp_*`，要么需要独立
+CMake 工程与平台依赖（PulseAudio/Opus、SDL2/X11、UDP/TCP 回环），要么只由测试入口
+覆盖。先按「共同前置」构建主工程，再按各目录 README 的命令运行。
+
+| 目录 | 用途 | 构建方式 | README |
 | --- | --- | --- | --- |
-| `audio_e2e` | 音频 采集→编码→RTP→抖动缓冲→解码→播放 全链路 | 独立 CMake + 主构建 | [README](audio_e2e/README.md) |
-| `media_e2e` | 视频 采集→编码→1200B 分片→UDP→重组→解码→渲染 | 独立 CMake + 主构建 | [README](media_e2e/README.md) |
-| `file_transfer` | 512 KiB 分块 + SHA-256 + 断点续传 | 脚本直编 / 独立 CMake | [README](file_transfer/README.md) |
-| `sdl_render` | 真实 SDL 窗口 + vsync 渲染延迟 | 独立 CMake + 主构建 | [README](sdl_render/README.md) |
-| `bounded_queue` | 有界队列背压与 RSS 稳定性 | `build_and_run.sh` 直编（链接主构建库） | [README](bounded_queue/README.md) |
+| `audio_e2e/` | 音频 采集→编码（Opus/G.711/PCM）→RTP 分包→抖动缓冲→解码→播放 全链路 | 独立 CMake（`.build-audio-e2e`）或 `examples/audio_e2e/build_and_run.sh` | [README](audio_e2e/README.md) |
+| `bento/` | bento 最小入口索引（HTTP / UDP Link / Relay 三条路径，无独立 demo） | 无独立可执行文件；按 README 构建主工程后 `ctest -R bento_omni_server` | [README](bento/README.md) |
+| `bounded_queue/` | 有界 Channel 背压：TrySend 丢弃、阻塞 Send 限速、RSS 稳定 | `examples/bounded_queue/build_and_run.sh`（链接主构建 `libgo2cpp_*`） | [README](bounded_queue/README.md) |
+| `concurrency/` | Scheduler/Fiber/Channel/Select/sync/Future 五条主线最小闭环 | `examples/concurrency/build_and_run.sh`（链接主构建 `libgo2cpp_*`） | [README](concurrency/README.md) |
+| `file_transfer/` | 512 KiB 分块 + SHA-256 + 断点续传（内存/TCP 两种通道） | `examples/file_transfer/build_and_run.sh --suite` 或独立 CMake（`.build-file-transfer`） | [README](file_transfer/README.md) |
+| `kv/` | `storage::KV` 的 Open/Put/Get/Delete + 有序迭代 | `BUILD_DIR=.build-p204 examples/kv/build_and_run.sh`（链接 `libgo2cpp_kv`） | [README](kv/README.md) |
+| `logging/` | 日志级别过滤、自定义 worker/Sink、4 KiB 轮转 | `BUILD_DIR=.build-t3-logging examples/logging/build_and_run.sh` | [README](logging/README.md) |
+| `media_e2e/` | 视频 采集→编码→1200B 分片→UDP→重组→解码→渲染（X11/SDL） | `bash examples/media_e2e/build_and_run.sh` 或独立 CMake（`.build-media-e2e`） | [README](media_e2e/README.md) |
+| `network/` | 最小 HTTP/1.1 server + client（只依赖 `go2cpp_network`） | `examples/network/build_and_run.sh` 或独立 CMake；库目标 `go2cpp_network` | [README](network/README.md) |
+| `p2p/` | 同进程双端 P2P 回环打洞 + 收发（无 STUN/TURN） | 无脚本；按 README 手工 `g++` 链接 `libgo2cpp_p2p.so` | [README](p2p/README.md) |
+| `rpc/` | unary / NOT_FOUND / 取消 / 服务端流四场景 | `BUILD_DIR=.build examples/rpc/build_and_run.sh`（链接 `go2cpp_rpc`） | [README](rpc/README.md) |
+| `sdl_render/` | 真实 SDL2 窗口 + vsync 的渲染延迟与像素校验 | `bash examples/sdl_render/build_and_run.sh` 或独立 CMake（`.build-sdl-render`）；需 WSLg/SDL2 | [README](sdl_render/README.md) |
+| `storage/` | KV Watch、Queue Append/Consume/Ack、MemCache TTL | 无脚本；按 README 手工 `g++` 链接 `libgo2cpp_kv` | [README](storage/README.md) |
+
+> `minimal/` 没有顶层 README（3 个子入口见上节）；`webrtc_min/` 也没有 README（目标
+> `webrtc_min_demo` 由 `cmake/Go2CppTests.cmake` 注册，需 media+p2p）。二者不在 27 个
+> `examples/*/README.md` 内，故不列入本表。
 
 ## 单文件直编（config / reflect / compress / bufio / hash / encoding / distributed / error / container / os / json / cache / frame / app）
 
