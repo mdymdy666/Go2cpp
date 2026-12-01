@@ -19,6 +19,7 @@
 | D1 | GC 分配计数 + ASan/LSan + 吞吐 | 子 agent `36def7c6` | `testdata/gc_alloc/**`、`scripts/gc_perf.sh`、`docs/plans/gc-perf-evidence-*` | `bash gc_perf.sh` → new 次数 + LSan 0 + 5 轮中位 | 完成（已验收） | `0b01501d` | `checks=9 failures=0`；3 vs 0 次 new；B 组 27.6×；cycle_leak 80B 如实报 |
 | A1 | 抖音第三轮 8 bug 复核 | 待派 | `user/modules/app/douyin/**` | `python3 scripts/e2e_flow.py` → 0 错误 | 待派 | `4bb301f9`/`98add0bf` | 8 bug 已修并本地+公网验证，差 e2e 基线复核 |
 | C1 | 库侧 examples 续（error/container） | 子 agent `50144357` | `examples/**`、`examples/README.md` | `g++ ... && ./demo` → rc=0 + 变异红绿 | 完成（已验收） | `100110c3` | error/container 已补；余 json/os 等排队 |
+| C6 | 库侧 cache 模块示例 | 子 agent `02f378a0` | `examples/cache/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 派单中 | - | 23:42 派单；LRU 淘汰演示 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
 | UA | 抖音第四轮功能黑盒测试 | 子 agent `e8ee9805` | `docs/reports/douyin-user-bugs-4a-*`（不 commit） | 10 类覆盖 + 截图 ≥10 + 问题清单 | 失败（无报告） | - | 留 28 张截图；服务已清理；原因未知 |
