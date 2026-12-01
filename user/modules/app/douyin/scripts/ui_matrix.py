@@ -1081,12 +1081,11 @@ async def case_report_modal(s):
         body = await s.page.evaluate("() => document.body.innerText")
         url = s.page.url
         on_login = url.endswith("#/login") and ("登录抖音" in body)
-        ok = (not problems) and on_login
-        check("report-modal", s.role, s.device, "error", "未登录点举报跳登录", ok,
-              "; ".join(problems) or f"url_tail={url.rsplit('/', 1)[-1]}")
-        if ok and "请先登录" not in body:
-            xfail("report-modal", s.role, s.device, "error", "未登录提示 toast 可见",
-                  "toast 被 render() 的 clearToast 清掉，用户只看到跳转登录页", "P3-1")
+        # P3-1：提示改在登录页展示（toast 会被 render() 的 clearToast 清掉），断言登录页可见。
+        prompt_visible = "请先登录" in body
+        ok = (not problems) and on_login and prompt_visible
+        check("report-modal", s.role, s.device, "error", "未登录点举报跳登录并提示", ok,
+              "; ".join(problems) or f"url_tail={url.rsplit('/', 1)[-1]} prompt={prompt_visible}")
         return
 
     problems, body = await s.goto(f"#/video/{vid}", ".detail-title")

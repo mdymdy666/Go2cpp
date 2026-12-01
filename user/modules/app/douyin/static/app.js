@@ -93,6 +93,8 @@ const state = {
   publishKey: '',
   publishVideoId: 0,
   authMode: 'login',
+  // P3-1：未登录被拦截后的原因，带到登录页显示（toast 会被导航清掉）。
+  loginNotice: '',
   replyTo: 0,
   replyUser: '',
   replyVideoId: 0,
@@ -2765,7 +2767,8 @@ function reportTargetLabel(type) {
 
 function openReportDialog(type, id, label) {
   if (!AUTH.token) {
-    toast('请先登录');
+    // P3-1：toast 会被随后的 render()→clearToast() 清掉，把原因带到登录页展示。
+    state.loginNotice = '请先登录后再举报。';
     location.hash = '#/login';
     return;
   }
@@ -3107,8 +3110,12 @@ async function handleReport(id, action) {
 
 function authPage() {
   const register = state.authMode === 'register';
+  // P3-1：消费一次「需要登录」的跳转提示（如举报拦截），渲染后即清，避免下次进入登录页残留。
+  const loginNotice = state.loginNotice;
+  state.loginNotice = '';
   return `<div class="auth-card">
     <h1>${register ? '注册抖音账号' : '登录抖音'}</h1>
+    ${loginNotice ? `<div class="notice err" id="loginNotice" role="alert">${esc(loginNotice)}</div>` : ''}
     <p class="hint">${register ? '手机号（6-20 位数字）或邮箱 + 密码' : '演示账号：user01 / Passw0rd!'}</p>
     <form id="authForm">
       <label>手机号 / 邮箱<input id="authAccount" autocomplete="username" required
