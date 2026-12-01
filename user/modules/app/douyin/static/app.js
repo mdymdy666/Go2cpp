@@ -2122,8 +2122,18 @@ function updateUnreadBadge(count) {
 
 /* ---------------- 直播（L1 MVP：房间 + 弹幕 + 占位流） ---------------- */
 
+/* L5：举报按钮固定在弹幕行末（不覆盖正文、不改变行高），默认透明、
+   hover/focus 才显形，触摸端常显半透明——降低滚动/点正文时的误触概率。 */
 function liveMessagesHtml(items) {
-  return (items || []).map((m) => `<div class="live-msg"><b>${esc(m.user)}</b> ${esc(m.content)}</div>`).join('');
+  return (items || []).map((m) => {
+    const id = Number(m.id) || 0;
+    const report = id
+      ? `<button class="live-msg-report" type="button" data-action="report"
+           data-type="live_message" data-id="${id}" title="举报该弹幕"
+           aria-label="举报该弹幕">⚑</button>`
+      : '';
+    return `<div class="live-msg"><b>${esc(m.user)}</b> <span class="live-msg-text">${esc(m.content)}</span>${report}</div>`;
+  }).join('');
 }
 
 /* L3：在线数 = 后端 60s 内活跃 distinct user_id 数，是近似值，不是真实并发观众。 */
@@ -2671,6 +2681,15 @@ function closeModal() {
   document.getElementById('liveViewersModal')?.remove();
 }
 
+/* L5：举报目标类型的中文名；新增 live_message，避免后台/弹窗直出英文枚举。 */
+const REPORT_TARGET_LABELS = {
+  video: '视频', comment: '评论', user: '用户', live_message: '直播弹幕',
+};
+
+function reportTargetLabel(type) {
+  return REPORT_TARGET_LABELS[type] || '内容';
+}
+
 function openReportDialog(type, id, label) {
   if (!AUTH.token) {
     toast('请先登录');
@@ -2687,7 +2706,7 @@ function openReportDialog(type, id, label) {
   backdrop.style.cssText = 'position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;padding:18px';
   backdrop.innerHTML = `<form id="reportForm" data-type="${esc(type)}" data-id="${Number(id) || 0}"
       style="width:min(420px,100%);background:#181820;border:1px solid #2e2e3a;border-radius:14px;padding:18px;color:#eee">
-    <h2 style="margin:0 0 6px;font-size:17px">举报${type === 'comment' ? '评论' : '视频'}</h2>
+    <h2 style="margin:0 0 6px;font-size:17px">举报${reportTargetLabel(type)}</h2>
     <p class="hint" style="margin:0 0 12px">目标 #${Number(id) || 0}${label ? ' · ' + esc(label) : ''} · 24 小时内处理</p>
     ${reasons.map(([value, text]) => `<label style="display:flex;gap:8px;align-items:center;margin:8px 0">
       <input type="radio" name="reason" value="${value}"> ${text}</label>`).join('')}
@@ -2897,7 +2916,7 @@ function adminReportsHtml() {
   return items.map((report) => `<article class="notif" data-report-id="${report.id}">
     <div class="notif-body">
       <p><b>${esc(report.receipt || 'R-' + report.id)}</b> · ${esc(report.reason_label || report.reason)}
-        · ${esc(report.target_type)} #${report.target_id} · 举报人 ${esc(report.reporter)}</p>
+        · ${esc(reportTargetLabel(report.target_type))} #${report.target_id} · 举报人 ${esc(report.reporter)}</p>
       <p>${esc(report.detail || '（无补充说明）')}</p>
       <time>24h 时限：${new Date(Number(report.due_at) * 1000).toLocaleString('zh-CN')}</time>
       <div class="form-actions">
