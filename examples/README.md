@@ -24,7 +24,7 @@
 | `sdl_render` | 真实 SDL 窗口 + vsync 渲染延迟 | 独立 CMake + 主构建 | [README](sdl_render/README.md) |
 | `bounded_queue` | 有界队列背压与 RSS 稳定性 | `build_and_run.sh` 直编（链接主构建库） | [README](bounded_queue/README.md) |
 
-## 单文件直编（config / reflect / distributed / hash / encoding / error / container / os / json）
+## 单文件直编（config / reflect / distributed / hash / encoding / error / container / os / json / cache）
 
 | 示例 | 验证什么 | 源文件（含模块实现） | README |
 | --- | --- | --- | --- |
@@ -39,6 +39,7 @@
 | `container/unified_map_demo.cpp` | `UnifiedMap` 插入/查找/遍历/erase（`std::unordered_map` 别名，header-only） | 示例（无 `src/` 源文件） | [README](container/README.md) |
 | `os/file_env_demo.cpp` | `Setenv`→`Getenv` 往返 + `WriteFile`→`ReadFile` 往返与临时文件清理 | 示例 + `src/os/{file,config}.cpp` + `src/config/{config,config_codec}.cpp` + `src/reflect/json.cpp` | [README](os/README.md) |
 | `json/sax_stream_demo.cpp` | SAX + NDJSON 流式统计（记录数/key 数/最大深度），固定 3 行输入 | 示例（header-only，无 `src/` 源文件） | [README](json/README.md) |
+| `cache/lru_demo.cpp` | `LruCache` 容量 2 的命中/淘汰次序 + `CacheStats` 计数 | 示例（header-only，无 `src/` 源文件） | [README](cache/README.md) |
 
 以下命令均从仓库根目录执行，**不需要 CMake**；输出目录 `.build-example-*` 已被 `.gitignore` 忽略：
 
@@ -119,6 +120,11 @@ mkdir -p .build-example-json && g++ -std=c++17 -O2 -Iinclude \
   examples/json/sax_stream_demo.cpp -o .build-example-json/sax_stream_demo
 printf '%s\n' '{"id":1,"tags":["a","b"]}' '{"id":2,"tags":[]}' '{"id":3,"nested":{"x":1}}' \
   | ./.build-example-json/sax_stream_demo
+
+# cache：LRU 容量 2 的命中 / 淘汰次序 + stats 计数（header-only，无需 src/*.cpp）
+mkdir -p .build-example-cache && g++ -std=c++17 -O2 -Iinclude \
+  examples/cache/lru_demo.cpp -pthread -o .build-example-cache/lru_demo
+./.build-example-cache/lru_demo
 ```
 
 ### 不补示例：debug（书面理由）
