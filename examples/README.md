@@ -24,7 +24,7 @@
 | `sdl_render` | 真实 SDL 窗口 + vsync 渲染延迟 | 独立 CMake + 主构建 | [README](sdl_render/README.md) |
 | `bounded_queue` | 有界队列背压与 RSS 稳定性 | `build_and_run.sh` 直编（链接主构建库） | [README](bounded_queue/README.md) |
 
-## 单文件直编（config / reflect / distributed / hash / encoding / error / container / os / json / cache / frame）
+## 单文件直编（config / reflect / distributed / hash / encoding / error / container / os / json / cache / frame / app）
 
 | 示例 | 验证什么 | 源文件（含模块实现） | README |
 | --- | --- | --- | --- |
@@ -41,6 +41,7 @@
 | `json/sax_stream_demo.cpp` | SAX + NDJSON 流式统计（记录数/key 数/最大深度），固定 3 行输入 | 示例（header-only，无 `src/` 源文件） | [README](json/README.md) |
 | `cache/lru_demo.cpp` | `LruCache` 容量 2 的命中/淘汰次序 + `CacheStats` 计数 | 示例（header-only，无 `src/` 源文件） | [README](cache/README.md) |
 | `frame/frame_demo.cpp` | `FrameSpec` + Encode/Feed 往返 + payload/CRC 篡改的失败路径 | 示例 + `src/frame/frame_codec.cpp` + `src/hash/crc32.cpp` | [README](frame/README.md) |
+| `app/kv_demo.cpp` | `app::KvTable` 文本解析（顺序/空值）+ 覆盖语义 + 二进制编解码往返 | 示例 + `src/app/{kv,frame}.cpp` | [README](app/README.md) |
 
 以下命令均从仓库根目录执行，**不需要 CMake**；输出目录 `.build-example-*` 已被 `.gitignore` 忽略：
 
@@ -132,6 +133,10 @@ mkdir -p .build-example-frame && g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iincl
   examples/frame/frame_demo.cpp src/frame/frame_codec.cpp src/hash/crc32.cpp \
   -pthread -o .build-example-frame/frame_demo
 ./.build-example-frame/frame_demo
+
+# app：KvTable 文本解析 + 覆盖语义 + 二进制编解码往返（app 核心只需 kv/frame 两个 TU）
+mkdir -p .build-example-app && g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude examples/app/kv_demo.cpp src/app/kv.cpp src/app/frame.cpp -pthread -o .build-example-app/kv_demo
+./.build-example-app/kv_demo
 ```
 
 ### 不补示例：debug（书面理由）
