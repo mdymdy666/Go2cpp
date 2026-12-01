@@ -32,7 +32,7 @@
 | U6 | 抖音第六轮新场景（私信/举报/长视频/移动端/分享） | 子 agent `dd047c0e` | `docs/reports/douyin-user-bugs-6-2026-12-01.md` | 23 操作 + 报告 90 行 + 截图 12 | 完成（已验收） | - | P2×4/P3×4；测试 media 残留已清理 |
 | F5 | 修 P2：私信最小闭环 + 站内转发 | 子 agent `7a077002` | `static/app.js`、`styles.css`、`scripts/verify_dm.py` | `verify_dm.py` → 16/0 + e2e 0/0/0 | 完成（已验收） | `1aad8e3b` | 后端已够用、C++ 0 行；我复跑 16/0 + e2e |
 | L1 | 直播 MVP：房间/弹幕/开播状态/占位流 | 协调者（子 agent `64f19001` 失败接手） | `user/modules/app/douyin/**`（server/store/model/static/scripts） | `verify_live.py` → 10/0 + e2e 0/0/0 | 完成（已验收） | `90a9a0ff`/`a7f41e5f` | 后端 6 路由 + 前端房间页/弹幕 2s 轮询；占位流非真实推流 |
-| F6 | 修第六轮剩余 P2/P3（青少年/举报默认/toast/系统分享） | 子 agent `df4645ca` | `static/app.js`、`styles.css`、`scripts/verify_f6.py` | `verify_f6.py` → A–E + 变异 | 派单中 | - | 21:33 派单；只改前端 |
+| F6 | 修第六轮剩余 P2/P3（青少年/举报默认/toast/系统分享） | 子 agent `df4645ca` | `static/app.js`、`styles.css`、`scripts/verify_f6.py` | `verify_f6.py` → A–E + 变异 | running | `25b01ce0`/`94bf7a1b`/`504ac51c`/`36329a79` | 21:41 检查：4 笔已提交，verify_f6.py 未提交 |
 | L2 | 直播在线人数（后端计数） | 子 agent `b72f076c` | `server/handlers.cpp`、`store/dao*`、`schema.sql`、`scripts/verify_live_viewers.py` | `verify_live_viewers.py` → 15/0 + e2e 0/0/0 | 完成（已验收） | `5def9452` | 我在 30012 独立副本复跑 15/0；60s 窗口与 join 幂等已覆盖 |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
 
