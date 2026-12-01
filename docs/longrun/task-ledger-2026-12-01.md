@@ -25,7 +25,8 @@
 | UB | 抖音第四轮体验/性能测试 | 子 agent `7640da68` | `docs/reports/douyin-user-bugs-4b-*`（不 commit） | 性能 ≥5 轮中位 + 两视口截图 + 问题清单 | 失败（无报告） | - | 仅 2 张截图；服务已清理 |
 | U4 | 抖音第四轮核心功能测试（重派） | 子 agent `412b8390` | `docs/reports/douyin-user-bugs-4a-*` | 5 类 + 报告 108 行 + 截图 15 | 完成（已验收） | - | P0 根因经我复现：未选标签 + 提示弱，非链路坏 |
 | F1 | 修 P0：发布页标签校验与失败反馈 | 子 agent `c27d1b7a` | `static/app.js`、`styles.css`、`scripts/verify_publish_guard.py` | `verify_publish_guard.py` → 17/0；变异 17/4 红 | 完成（已验收） | `82474836` | 我复跑 17/0；A6/A7 无 POST、D2=202 |
-| F2 | 修 P2-1：播放统计不增长 | 子 agent `7a070f4a` | `static/app.js`、`server/handlers.cpp`（如需）、`scripts/verify_play_count.py` | `verify_play_count.py` → checks≥3/0 + 变异 | 派单中 | - | 19:01 派单；口径 ≥3s 或 10% |
+| F2 | 修 P2-1：播放统计不增长 | 子 agent `7a070f4a` | `static/app.js`、`server/handlers.cpp`、`store/dao*`、`scripts/verify_play_count.py` | `verify_play_count.py` → 11/0；e2e 0 错误 | 完成（已验收） | `342a64b5` | 我复跑 11/0 + e2e 0/0/0；变异 2/3 failures 红 |
+| F3 | 修 P3：返回按钮 / 通知跳转 / 自己视频关注 | 子 agent `58c238dc` | `static/app.js`、`styles.css`、`scripts/verify_ux3.py` | `verify_ux3.py` → checks/0 + 变异 | 派单中 | - | 19:12 派单；只改前端 |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
 
 ## 决策记录
