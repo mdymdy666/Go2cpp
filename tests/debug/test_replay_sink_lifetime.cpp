@@ -36,6 +36,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <iostream>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -224,9 +225,15 @@ void TestInstallUninstallStress() {
         producers.emplace_back([&stop] {
             while (!stop.load(std::memory_order_acquire)) {
                 RecordResourceEvent(MakeEvent());
-                // Keep the producer cooperative: an unbounded spin would
-                // starve the uninstall thread on a busy CI host.
-                std::this_thread::yield();
+                // Yield the CPU *and* the replay-record mutex between events.
+                // `yield()` alone is not enough on Windows: the 500us callback
+                // window is rounded up to the 15.6ms timer tick, and four
+                // producers that immediately re-acquire the non-fair lock can
+                // starve the main thread for hundreds of ms per round (60
+                // rounds -> ctest 120s timeout). A real 1ms sleep still keeps
+                // ~1k events/s per producer on Linux (enough churn) while
+                // giving install/uninstall a bounded wait on both platforms.
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         });
     }
@@ -259,6 +266,12 @@ void TestInstallUninstallStress() {
 }  // namespace
 
 int main() {
+    // CI runs the exe with stdout redirected to a pipe/file, where the CRT
+    // buffers until exit; a watchdog abort or a hang then leaves no trace of
+    // which scenario was running. Disable buffering so the per-scenario
+    // timing lines are visible while the process is still alive.
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::cout << std::unitbuf;
     // Force every debug category on: environment variables may disable the
     // primitives category, which would drop the recorded events.
     DebugConfig::Set(DebugConfig{});
