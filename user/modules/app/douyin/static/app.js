@@ -1229,7 +1229,7 @@ async function settingsPage() {
       <p style="color:#999;font-size:12px;margin:0 0 8px">注销后立即退出登录并拒绝再次登录；30 天冷静期内数据保留（软删除），可联系管理员恢复（1.5）。</p>
       <label style="display:block">输入密码确认
         <input type="password" id="deletePassword" autocomplete="current-password" placeholder="账号密码"></label>
-      <div class="form-actions"><button class="ghost-btn" type="button" data-action="delete-account" style="color:#d00;border-color:#d00">注销账号</button></div>
+      <div class="form-actions"><button class="ghost-btn danger-btn" type="button" data-action="delete-account">注销账号</button></div>
     </section>
     ${isAdmin ? `<section style="${panelStyle()}">
       <h2 style="font-size:15px;margin:0 0 10px">运营</h2>

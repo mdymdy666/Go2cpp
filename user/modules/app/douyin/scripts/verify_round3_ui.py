@@ -210,7 +210,11 @@ async def main():
         check("通知含回复", "回复了你的评论" in msg_text, "")
         await shot(page, "r3_messages.png", full=True)
         # 切到 user02 检查「新粉丝」通知（被关注者是 user02，user01 页面查不到）。
+        # 只删 localStorage 不够：AUTH 还在内存里，改 hash 会被登录页弹回 feed。
+        # 必须先 reload 文档，让 app.js 重新从 localStorage 初始化未登录态。
         await page.evaluate("localStorage.removeItem('douyin_token')")
+        await page.reload(wait_until="domcontentloaded")
+        await page.wait_for_timeout(600)
         await goto(page, "#/login")
         await page.fill("#authAccount", "user02")
         await page.fill("#authPassword", "Passw0rd!")

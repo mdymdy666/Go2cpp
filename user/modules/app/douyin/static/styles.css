@@ -10,7 +10,7 @@
   --card-2: #1d1d29;
   --text: #f3f3f8;
   --muted: #9b9bac;
-  --faint: #6f6f80;
+  --faint: #9a9aac;
   --line: rgba(255, 255, 255, 0.08);
   --line-strong: rgba(255, 255, 255, 0.16);
   --accent: #fe2c55;
@@ -919,9 +919,12 @@ html[data-theme="light"] .share-sheet { background: var(--card); color: var(--te
   border: 1px solid var(--line-strong); color: var(--muted);
 }
 .theme-btn.active {
-  border-color: var(--accent); color: var(--text);
-  background: rgba(254, 44, 85, 0.12); font-weight: 600;
+  border-color: #c81e45; color: #fff;
+  background: #c81e45; font-weight: 600;
 }
+/* BUG-5：注销等危险动作在深色卡片上需 ≥4.5:1（原 #d00 仅 3.23:1）。 */
+.danger-btn { color: #ff7a7a; border-color: #ff7a7a; }
+html[data-theme="light"] .danger-btn { color: #c00; border-color: #c00; }
 
 .history-bar { display: flex; align-items: center; gap: 10px; padding: 0 16px 12px; }
 .history-bar .seg { flex: 1; }

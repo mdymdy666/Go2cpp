@@ -7,6 +7,36 @@
 - **本轮定位**：只测上一轮未覆盖场景，重点是发布全流程、多用户互动、关注闭环、搜索边界、历史/稍后再看、夜间模式、断网与异常、长文本
 - **一句话结论**：**“能刷不能发、互动不通知、夜间模式花屏”**——浏览/播放/历史等基础体验可用，但**发布链路 100% 阻断**，社交通知存在错发与漏发，夜间模式设置页不可读，普通用户还能进入审核后台。
 
+---
+
+## 〇、修复状态（2026-12-01 复核，全部已修）
+
+> 复核环境：`feat/isolated` @ `e14f7d3a`（代码），本地 30011 端口 + headless Chromium。
+> 命令：`DOUYIN_BASE=http://127.0.0.1:30011 python3 user/modules/app/douyin/scripts/verify_round3.py`
+> 与 `BASE=http://127.0.0.1:30011 python3 user/modules/app/douyin/scripts/verify_round3_ui.py`。
+
+| BUG | 状态 | 修复提交 | 复核证据（命令输出） |
+|---|---|---|---|
+| BUG-1 上传 100% 失败 / ffprobe 泄漏 | ✅ 已修 | `e14f7d3a`（错误脱敏）+ 服务器 ffmpeg 6.1.1 | `upload=202 video=86 transcode=done publish=200 in_feed=True`；伪 mp4 `status=400 detail=文件魔数不是 mp4/mov（拒绝伪装扩展名）` |
+| BUG-2 无法取消关注 | ✅ 已修 | `e14f7d3a` | `DELETE=200 removed=True is_following=False`；UI `已关注->关注 fans 10->9 toast=已取消关注` |
+| BUG-3 回复通知发给自己 | ✅ 已修 | `e14f7d3a` | `u01_reply=1 u02_wrong=0` |
+| BUG-4 点赞不通知作者 | ✅ 已修 | `e14f7d3a` | `like_notify=4 unread 20->21` |
+| BUG-5 夜间设置页白底白字 | ✅ 已修 | `e14f7d3a` + 本轮 `styles.css/app.js`（注销按钮 / 夜间按钮 / `--faint`） | 设置页 section 内对比度 <4.5 的元素 **0 个**（修前标题 1.11:1，现标题 16.38:1） |
+| BUG-6 普通用户可进审核后台 | ✅ 已修 | `e14f7d3a` | 5 个 `/api/admin/*` 全部 `403`，`whoami=False`；UI 入口 `links=0`、直达 `#/admin` 显示「无权限」 |
+| BUG-7 feed 混入坏视频 | ✅ 已修 | `e14f7d3a` | 插入缺文件 / 转码失败视频后 `in_feed=False/False` |
+| BUG-8 断网页暴露内网信息 | ✅ 已修 | `e14f7d3a` | `leaks=[]`，页面显示「网络连接不可用 / 请检查网络连接后重试」 |
+| BUG-9 新增粉丝无通知 | ✅ 已修 | `e14f7d3a` | `unread 22->23`，UI 侧 `通知含新粉丝` PASS |
+| BUG-10 通知缺主语 | ✅ 已修 | `e14f7d3a` | UI `通知含点赞主语` / `通知含回复` PASS |
+| BUG-11 空搜索无反馈 | ✅ 已修 | `e14f7d3a` | `search-submit` 空值 toast「请输入搜索关键词」 |
+| BUG-12 发布按钮 disabled 无原因 | ✅ 已修 | `e14f7d3a` | 按钮 `title` 给出「请先选择视频文件 / 请先上传并保存草稿」 |
+| BUG-13 弹窗 Esc 不关闭 | ✅ 已修 | `e14f7d3a` | 全局 `keydown` Esc → `closeModal()` |
+| BUG-14 个人页无稍后再看入口 | ✅ 已修 | `e14f7d3a` | 个人页新增 `#/history?tab=later` |
+
+**复核汇总**：后端 `total=8 passed=8 failed=0`；UI `total=16 passed=16 failed=0`，`CONSOLE_ERRORS=0 PAGE_ERRORS=0`。
+本表由 2026-12-01 接任 agent 在本地 30011 端口实测填写；当天公网服务未启动（用户要求不再常驻）。
+
+---
+
 > 说明：受环境限制，Playwright 自带 Chromium headless shell 未安装，改用系统 Edge 的 headless 通道（`channel=msedge`），仍是 Playwright 无头模式，无窗口、不抢焦点。
 
 ---
