@@ -256,13 +256,17 @@ int main() {
 #endif  // GO2CPP_BENCH_INDUSTRY_FRAME
 
 // ===== 同口径工业库帧编解码基准（独立入口）=====
-// 编译：g++ -O3 -DNDEBUG -std=c++20 -Iinclude -DGO2CPP_BENCH_INDUSTRY_FRAME \
-//   tests/bento/bench_bento_bc.cpp src/bento/net/frame.cpp src/hash/crc32.cpp \
-//   -I$HOME/bento11-deps/root/usr/include \
-//   -L$HOME/bento11-deps/root/usr/lib/x86_64-linux-gnu \
-//   -Wl,-rpath,$HOME/bento11-deps/root/usr/lib/x86_64-linux-gnu \
-//   -lprotobuf -lflatbuffers -lmsgpackc -o /tmp/bench_bento11
-// 运行：taskset -c 2 /tmp/bench_bento11
+// 用块注释保留可直接复制的续行命令：C++20 把行尾反斜杠的行注释视为续行，
+// GCC 13 会报 -Wcomment（multi-line comment），C++17 不报。
+/*
+编译：g++ -O3 -DNDEBUG -std=c++20 -Iinclude -DGO2CPP_BENCH_INDUSTRY_FRAME \
+  tests/bento/bench_bento_bc.cpp src/bento/net/frame.cpp src/hash/crc32.cpp \
+  -I$HOME/bento11-deps/root/usr/include \
+  -L$HOME/bento11-deps/root/usr/lib/x86_64-linux-gnu \
+  -Wl,-rpath,$HOME/bento11-deps/root/usr/lib/x86_64-linux-gnu \
+  -lprotobuf -lflatbuffers -lmsgpackc -o /tmp/bench_bento11
+运行：taskset -c 2 /tmp/bench_bento11
+*/
 
 #ifdef GO2CPP_BENCH_INDUSTRY_FRAME
 #include <algorithm>
