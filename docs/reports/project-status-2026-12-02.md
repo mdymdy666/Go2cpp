@@ -1,14 +1,14 @@
 # 全项目阶段总览（2026-12-02）
 
-> 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`；HEAD `bf96d56d`（开工 `2b438e04`，本报告不改代码）。
-> 口径：只汇总现有报告，不跑测试、不改代码；数字均为各报告/台账在其 HEAD 时点的实测值。
+> 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`；HEAD `97950c44`（C22 复核；开工 `56c65785`，`97950c44` 仅 docs/longrun 差异）。
+> 口径：汇总现有报告与 C22 Linux 全量复核（C22 只跑测试 + 更新本文件，不改代码）；数字均为各报告/台账在其时点的实测值。
 > 阅读顺序：§1 总表 → §2 里程碑 → §3 遗留 → §4 下一步。
 
 ## §1 总表
 
 | 线 | 状态 | 关键数字 | 证据 |
 |---|---|---|---|
-| 库侧 | 绿：Linux 双标准就绪；Windows 默认口径可构建可跑 | ctest `396/0/8`（C++17 同窗，C++20 同集）；MSVC `1,287,393 checks / 0 failures`（5 exe）；examples 单文件直编 `14` 示例（标题索引 `12` 模块） | `cpp20-c17-baseline-2026-12-02.md` §C++17 结果；`cpp20-windows-msvc-2026-12-02.md` §结果；`examples/README.md` §单文件直编 |
+| 库侧 | 绿：Linux 双标准就绪；Windows (MSVC) ctest 已注册全绿 | Linux ctest `396/0/8`（C++17 同窗，C++20 同集；C22 复核 `396/0/8`、395.36s）；Windows (MSVC) 构建 0 error；ctest `211 tests / 208 passed / 3 skipped / 0 failed`（332s）；examples 单文件直编 `14` 示例（标题索引 `12` 模块） | `cpp20-c17-baseline-2026-12-02.md` §结果；`cpp20-windows-msvc-2026-12-02.md` §ctest；C22 ctest summary；`examples/README.md` §单文件直编 |
 | 抖音 | 绿：回归全绿；直播 L1–L6 + HLS 本地演示；真实推流阻塞 | `341 checks / 0 failures`、`17/17` 脚本 EXIT=0；直播 L1–L6 `10/15/14/17/17/21` checks 全 0 失败；HLS 演示 `12/0` | `status-2026-12-02.md` §汇总；`douyin-live-2026-12-01.md` §六；`douyin-live-hls-2026-12-02.md` §四 |
 | 转译器 | 已退役（终止，非完成）：代码保留、不扩展 | `278` golden checks 保留可跑（早期基线 `205`） | `transpiler-retired-2026-12-01.md` §一/§三 |
 
@@ -24,6 +24,10 @@
 | C16 app/kv 示例 | `7895268e` | `checks=21 / 0`；examples 索引 +1 | 提交 `7895268e`；`examples/README.md` §单文件直编 |
 | C11/C15 CI 双标准 + Windows job | `e3287106` / `4992114f` | matrix 17/20、windows-build 5 exe，**远程未验证** | `cpp20-ci-2026-12-02.md` §改动/§未验证 |
 | 抖音黑盒十轮 | —（报告不入 commit） | 10 份（bugs `1/2/3/4a/5/6/7/8/9/10`）；末轮 `12/12` 通过；F1–F12（缺 F7，共 `11` 项）修复全验收 | `douyin-user-bugs-10-2026-12-02.md` §未完成项；`task-ledger-2026-12-01.md` F 行 |
+| C19 MSVC ctest 注册 | `b9768d4c` | `213 tests / 206 passed / 7 failed`（4 target 编译失败，3 个 Not Run）；419.27s | `cpp20-windows-msvc-2026-12-02.md` §ctest |
+| C20 MSVC 编译修复 | `1aa60b9e` | `0 error`；4 类 target 修复；213→211（2 个 POSIX-only 移除）；`211 tests / 206 passed / 3 skipped / 2 failed`；372.58s | 同上 §C20 修复/§ctest |
+| C21 MSVC 运行期修复 | `0b8b2f2a` | `211 tests / 208 passed / 3 skipped / 0 failed`；332.10s；replay 3.6s / config 8.14s | 同上 §C21 |
+| C22 Linux 全量复核 | 本文档（未 commit） | `396 tests / 0 failed / 8 skipped`、395.36s（wall 406.01s）；8 skip 与 C10 名单逐条一致；C21 两目标 Passed（replay 0.34s / config 3.39s） | 本文档 §1；`.build-p204` ctest summary |
 
 ## §3 遗留 / 未完成
 
@@ -32,15 +36,15 @@
 | 真实推流（MediaMTX） | 未完成：无 mediamtx/srs、无免密 sudo、WSL GitHub 不可达、Windows 下载 240s 超时 | `douyin-live-phase2-2026-12-01.md` §一/§三 |
 | C++20 默认切换 | 决策未下：默认仍 `GO2CPP_CXX_STD=17`，升级由用户决定 | `task-ledger-2026-12-01.md` 2026-12-02 行；`cpp20-c17-baseline-2026-12-02.md` §结论 |
 | CI 远程验证 | 未验证：仅本地 YAML/configure 探测；`continue-on-error: true` 保留 | `cpp20-ci-2026-12-02.md` §未验证 |
-| MSVC 396 全量 | 未验证：只跑 5 个测试 exe（默认测试集），ctest 未注册 | `cpp20-windows-msvc-2026-12-02.md` §限制 |
+| Windows 全量（211） | 已验证：ctest `211 tests / 208 passed / 3 skipped / 0 failed`（332s）；213→211 因 2 个 POSIX-only 用例条件移除 | `cpp20-windows-msvc-2026-12-02.md` §ctest；commit `0b8b2f2a` |
 | 抖音 P3-4 产品决策 | 待定：第六轮「用户主页无举报入口」待产品确认；第七轮「已结束直播列表入口」未修 | `douyin-user-bugs-6-2026-12-01.md` §修复状态；`douyin-user-bugs-7-2026-12-01.md` §二·补 |
 | 转译器退役状态 | 终止：不加 lowering、不修 missing、不扩 278 checks | `transpiler-retired-2026-12-01.md` §一/§四 |
 
 ## §4 下一步建议（按优先级）
 
-1. **C++20 默认切换**：由用户拍板；若切，先补 MSVC 396 全量注册 + CI 首跑绿。
+1. **C++20 默认切换**：由用户拍板；MSVC 全量 ctest 已注册（`211/208/0`），若切需 CI 首跑绿。
 2. **CI 首跑**：push 触发 `cxx-matrix` / `windows-build`，按日志收紧依赖与超时；全绿后去掉 `continue-on-error`。
 3. **抖音真实推流**：需先获授权从 Windows 导入 MediaMTX（按需启停、不常驻）；否则维持 HLS 本地演示口径。
 4. **抖音 P3-4**：产品决策后（举报入口 / 已结束房间入口）再排期。
-5. **examples 索引对齐**：标题列 12 模块、表内 14 行（compress/bufio 未列入标题），建议标题与表对齐。
+5. **examples 索引**：已对齐（C17：`check_index.py` → `OK direct=14 link=13 total=27`；`694cf5e7`/`493a54cd`），无需再动。
 6. **转译器**：保持退役，不新增开发；资源继续回流库 + 抖音。
