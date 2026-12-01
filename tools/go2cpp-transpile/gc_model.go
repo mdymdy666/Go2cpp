@@ -852,7 +852,11 @@ func gcBuildSource(def *Project, structs []*gcStruct, byName map[string]*gcStruc
 	fmt.Fprintf(&b, "// 所有权模型: %s（分类分派）\n", GCModelClassified)
 	fmt.Fprintf(&b, "//   M1/M2 不逃逸局部值 -> 栈上值语义（0 分配、0 RC）\n")
 	fmt.Fprintf(&b, "//   M3 逃逸单所有者 -> std::unique_ptr（无 RC；进字段时 std::move）\n")
-	fmt.Fprintf(&b, "//   M4 共享（闭包写捕获/跨函数边界）-> std::shared_ptr（仅此处 RC）\n")
+	if len(ana.sharedVars) > 0 || len(ana.boxedVars) > 0 || len(ana.sharedFunc) > 0 {
+		fmt.Fprintf(&b, "//   M4 共享（闭包写捕获/跨函数边界）-> std::shared_ptr（仅此处 RC）\n")
+	} else {
+		fmt.Fprintf(&b, "//   M4 共享（闭包写捕获/跨函数边界）-> 本包无写捕获/共享：只读捕获按值拷贝（0 分配）\n")
+	}
 	fmt.Fprintf(&b, "//   M5 循环内批量 -> std::pmr::monotonic_buffer_resource（scope 结束整体释放）\n")
 	fmt.Fprintf(&b, "//   M9 循环引用 -> 生成期拒绝（//go2cpp:weak 标注解析未实现）\n")
 	fmt.Fprintf(&b, "#include <cstdint>\n#include <functional>\n#include <iostream>\n#include <memory>\n#include <memory_resource>\n#include <string>\n\n")
@@ -893,7 +897,7 @@ func gcBuildSource(def *Project, structs []*gcStruct, byName map[string]*gcStruc
 		fmt.Fprintf(&b, "%s {\n", decl)
 		l.indent = 1
 		l.curFunc = fn
-		l.boxed = map[*types.Var]bool{}
+		l.boxed = ana.boxedVars
 		if ana.arenaFunc[fn.Name] {
 			l.emitf("std::pmr::monotonic_buffer_resource arena;  // M5 arena：所有批量对象在函数 scope 末整体释放（trivial 类型不调析构）")
 		}
@@ -1702,13 +1706,8 @@ func (l *gcLower) funcLit(x *ast.FuncLit) (string, error) {
 
 	// 保存外层上下文，lambda 体内只对写捕获标量做 (*x)。
 	oldBoxed, oldB, oldIndent, oldCur := l.boxed, l.b, l.indent, l.curFunc
-	boxed := map[*types.Var]bool{}
-	for v := range writes {
-		if !gcIsPtrType(v.Type()) {
-			boxed[v] = true
-		}
-	}
-	l.boxed = boxed
+	// 装箱变量在 lambda 内外都按 (*x) 访问：闭包捕获的是 shared_ptr 拷贝，解引用才共享同一堆变量。
+	l.boxed = l.ana.boxedVars
 	var tmp strings.Builder
 	l.b = &tmp
 	l.indent = 1

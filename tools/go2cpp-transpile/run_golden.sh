@@ -763,6 +763,47 @@ M9L="$OUT/mem_m9/transpile.log"
 if grep -q 'unsupported' "$M9L" 2>/dev/null && grep -q '循环引用 M9' "$M9L" 2>/dev/null; then
   pass "gc M9 cycle rejected"; else fail "gc M9 cycle rejected"; fi
 
+
+# ---------- M4 只读 / 双写捕获回归（线 B·阶段 4） ----------
+# 只读捕获（-m: capturing by value, assign=false）必须是值捕获：0 分配、产物无 shared_ptr；
+# 两个闭包写同一变量（-m: capturing by ref, assign=true）必须共享同一堆变量：shared_ptr 装箱。
+gc_positive mem_m4_ro
+gc_positive mem_m4_shared
+
+M4RO="$OUT/mem_m4_ro/gen/gc_model.cpp"
+M4SH="$OUT/mem_m4_shared/gen/gc_model.cpp"
+RO_ESC="$OUT/mem_m4_ro/escape.txt"
+SH_ESC="$OUT/mem_m4_shared/escape.txt"
+(cd "$HERE/testdata/mem_m4_ro" && "$GO_BIN" build -gcflags='-m -m -l' -o /dev/null . 2>"$RO_ESC") || true
+(cd "$HERE/testdata/mem_m4_shared" && "$GO_BIN" build -gcflags='-m -m -l' -o /dev/null . 2>"$SH_ESC") || true
+if grep -q 'capturing by value: base (addr=false assign=false' "$RO_ESC" 2>/dev/null; then
+  pass "gc M4-RO go -m capturing by value"; else fail "gc M4-RO go -m capturing by value"; fi
+if [ "$(grep -c 'shared_ptr' "$M4RO" 2>/dev/null)" = "0" ]; then
+  pass "gc M4-RO no shared_ptr"; else fail "gc M4-RO no shared_ptr"; fi
+if grep -q '\[base\](std::int64_t d)' "$M4RO" 2>/dev/null && ! grep -q 'make_shared<std::int64_t>(base)' "$M4RO" 2>/dev/null; then
+  pass "gc M4-RO value capture [base]"; else fail "gc M4-RO value capture [base]"; fi
+if grep -q 'capturing by ref: x (addr=false assign=true' "$SH_ESC" 2>/dev/null; then
+  pass "gc M4-SH go -m capturing by ref"; else fail "gc M4-SH go -m capturing by ref"; fi
+if grep -q 'std::shared_ptr<std::int64_t> x = std::make_shared<std::int64_t>(0)' "$M4SH" 2>/dev/null; then
+  pass "gc M4-SH boxed shared_ptr"; else fail "gc M4-SH boxed shared_ptr"; fi
+
+# 分配计数（operator new 桩）：只读用例 0；双写用例 4 = 1 次 make_shared + 3 个
+# std::function 闭包环境（libstdc++ 对 16B 捕获的 lambda 不满足 SBO，1 次/个）。
+RO_CNT="$OUT/mem_m4_ro/gen/bin.cnt"
+SH_CNT="$OUT/mem_m4_shared/gen/bin.cnt"
+RO_NEW=""
+SH_NEW=""
+if "$CXX" -std=c++20 -O0 -I"$ROOT/include" "$M4RO" "$HERE/testdata/gc_alloc/new_counter.cpp" -o "$RO_CNT" >"$OUT/mem_m4_ro/gen/cnt.log" 2>&1; then
+  RO_NEW=$("$RO_CNT" 2>&1 | sed -n 's/.*\[gc_alloc\] new=\([0-9][0-9]*\).*/\1/p' | head -n1)
+fi
+if [ "${RO_NEW:-x}" = "0" ]; then
+  pass "gc M4-RO zero alloc"; else fail "gc M4-RO zero alloc (new=${RO_NEW:-build-fail})"; fi
+if "$CXX" -std=c++20 -O0 -I"$ROOT/include" "$M4SH" "$HERE/testdata/gc_alloc/new_counter.cpp" -o "$SH_CNT" >"$OUT/mem_m4_shared/gen/cnt.log" 2>&1; then
+  SH_NEW=$("$SH_CNT" 2>&1 | sed -n 's/.*\[gc_alloc\] new=\([0-9][0-9]*\).*/\1/p' | head -n1)
+fi
+if [ "${SH_NEW:-x}" = "4" ]; then
+  pass "gc M4-SH shared alloc new=4"; else fail "gc M4-SH shared alloc (new=${SH_NEW:-build-fail}, want 4)"; fi
+
 echo "checks=$checks failures=$failures"
 if [ "$failures" -ne 0 ]; then
   exit 1
