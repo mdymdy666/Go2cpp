@@ -80,8 +80,9 @@ http::Response ErrorJson(http::Status status, std::string code,
 }
 
 http::Response Unauthorized() {
-    return ErrorJson(http::Status::Unauthorized, "unauthorized",
-                     "请先登录（Authorization: Bearer <token>）");
+    // F10/P3-1：401 文案只给用户可执行的信息；Bearer 示例属于实现细节，
+    // 会被前端 toast 原样展示，普通用户不可读。
+    return ErrorJson(http::Status::Unauthorized, "unauthorized", "请先登录");
 }
 
 http::Response TooMany(int retry_after) {
