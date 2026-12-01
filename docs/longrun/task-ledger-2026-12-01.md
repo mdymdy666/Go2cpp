@@ -26,7 +26,7 @@
 | C10 | C++17 同窗口测试基线复核 | 子 agent `0e4bc216` | `docs/plans/cpp20-c17-baseline-2026-12-02.md` | ctest .build-p204 全量 + 与 C++20 对照 | 完成（已验收） | `f3c1681e` | 17/20 均 396/0/8、同集同 skip；我抽验旧失败记录已 Passed |
 | 2026-12-02 | C++20 Linux 侧就绪：17/20 同窗口 396/0/8 | 立即切默认 20 | C7 编译 0 error → C8 矩阵 396/0/8 → C9 原生修复两处告警 → C10 17 基线同窗口 396/0/8；Windows/MSVC 与 CI 双标准未验 | 默认仍 17（`GO2CPP_CXX_STD=17`）；升级由用户决定；剩余项：Windows/MSVC、CI 双标准 |
 | U9 | 抖音第八轮黑盒（F9 修复验证 + 全链路回归） | 子 agent `8d59cb85` | `docs/reports/douyin-user-bugs-8-2026-12-02.md` | 22 操作 + 报告 81 行 + 截图 14 | 完成（已验收） | - | A4/4 + B6/8 + C7/7 + D3/3；P2×3/P3×1（抽验：1 设计边界/1 媒体缺失/2 真问题） |
-| F10 | 修第八轮真问题（401 文案/直播举报入口） | 子 agent `c328ea87` | `server/handlers.cpp`、`store/dao_social.cpp`、`static/app.js`、`styles.css`、`scripts/verify_u9_fix.py` | `verify_u9_fix.py` → checks≥5/0 + L5/U8/e2e 回归 | 派单中 | - | 02:35 派单；30094 隔离 |
+| F10 | 修第八轮真问题（401 文案/直播举报入口） | 子 agent `c328ea87` | `server/handlers.cpp`、`store/dao_social.cpp`、`static/app.js`、`styles.css`、`scripts/verify_u9_fix.py` | `verify_u9_fix.py` → 21/0 + L5 17/0 + U8 109/0 + e2e 0/0/0 | 完成（已验收） | `6e65b4cf`/`a6aceb48`/`61079766`/`440f7331` | 我复跑 21/0 + e2e；live_session 举报已接后台 |
 | C11 | CI 双标准（C++17/20 matrix） | 子 agent `47c426f1` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | CI matrix 结构 + 本地 configure 探测 | 完成（已验收） | `e3287106` | PyYAML 解析通过；matrix cxx_std 17/20；远程 Actions 未跑 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |

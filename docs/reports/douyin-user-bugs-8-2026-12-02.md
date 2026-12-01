@@ -88,3 +88,12 @@
 | P2-2 直播页无举报入口 | **部分成立**：入口存在但只在弹幕行 hover 时显形（`static/app.js:2156`），黑盒不可发现 | 代码定位 + U8 断言 `button.live-msg-report`；F10 修可发现性 |
 | P2-3 播放数 0→0 | **非统计 bug**：video 103 的媒体文件缺失（`media/videos/d97ba9d01a37da87_t.mp4` 不存在），无法播放故不上报 | 直接查 `videos.video_path` 与磁盘；测试素材遗留问题 |
 | P3-1 401 文案暴露 header 示例 | **确认**：`server/handlers.cpp:84` 文案含「（Authorization: Bearer <token>）」 | 代码定位；F10 修 |
+
+## 十一、修复状态（2026-12-02 02:00 复核）
+
+| 问题 | 状态 | 提交 | 验证 |
+|---|---|---|---|
+| P2-2 直播举报入口不可发现 | ✅ 已修 | `61079766`/`a6aceb48` | `verify_u9_fix.py` B1/B5（opacity 0.55、可点击、20×20）、C4–C6（`live_session` 举报 201 + 回执）、F1（后台「直播 #id」） |
+| P3-1 401 文案暴露 header 示例 | ✅ 已修 | `6e65b4cf` | A2：toast 不含「Authorization」；文案「请先登录」 |
+| P2-1 在线数不计游客 | ⏸ 设计边界 | - | `viewer_count` 只计登录 join 观众；游客未 join |
+| P2-3 播放数 0→0 | ⏸ 测试素材缺失 | - | video 103 媒体文件不存在，非统计缺陷 |
