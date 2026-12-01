@@ -2085,6 +2085,9 @@ const NOTIFY_META = {
   follow: { icon: '关', label: '关注' },
   system: { icon: '系', label: '系统' },
   review: { icon: '审', label: '审核' },
+  // P2-1：审核通知在上游/历史数据里也可能叫 audit/approve，展示与跳转按同一类处理。
+  audit: { icon: '审', label: '审核' },
+  approve: { icon: '审', label: '审核' },
 };
 
 function notificationItemsHtml(items) {
@@ -2095,7 +2098,12 @@ function notificationItemsHtml(items) {
     const meta = NOTIFY_META[item.type] || { icon: '•', label: item.type };
     const content = item.content || meta.label;
     const actor = item.actor && !String(content).startsWith(item.actor) ? item.actor + ' ' : '';
-    return `<article class="notif${item.is_read ? '' : ' unread'}" data-action="read-notification" data-id="${item.id}">
+    // P2-1：把跳转目标写进 DOM。4s 轮询重渲染期间 state 可能已换新，点击仍按当前节点跳转，
+    // 不再依赖「点击瞬间 state.notifications 里还 find 得到同一条」。
+    const videoId = Number(item.video_id) || 0;
+    const actorId = Number(item.actor_id) || 0;
+    return `<article class="notif${item.is_read ? '' : ' unread'}" data-action="read-notification"
+      data-id="${item.id}" data-type="${esc(item.type)}" data-video-id="${videoId}" data-actor-id="${actorId}">
       <span class="notif-icon ${esc(item.type)}">${meta.icon}</span>
       <div class="notif-body"><p>${esc(actor + content)}</p><time>${timeAgo(item.created_at)}</time></div>
       ${item.is_read ? '' : '<span class="unread-dot"></span>'}
@@ -2474,16 +2482,25 @@ async function refreshUnread() {
   }
 }
 
-const NOTIFICATION_VIDEO_TYPES = new Set(['like', 'comment', 'reply', 'favorite']);
+// P2-1：审核通知（review/audit/approve）与互动通知一样带 video_id，必须跳详情。
+const NOTIFICATION_VIDEO_TYPES = new Set([
+  'like', 'comment', 'reply', 'favorite', 'review', 'audit', 'approve',
+]);
 
-/// P3-3：按通知类型解析跳转目标；字段缺失（null）时返回空串，只标记已读避免死链。
+/// P3-3：按通知类型解析跳转目标；字段缺失（null）时返回空串，由调用方给 toast，禁止静默。
 function notificationTarget(item) {
   if (!item) return '';
-  if (item.type === 'follow') {
+  const type = String(item.type || '');
+  if (type === 'follow' || type === 'follower') {
     const actorId = Number(item.actor_id);
     return actorId > 0 ? `#/profile/${actorId}` : '';
   }
-  if (NOTIFICATION_VIDEO_TYPES.has(item.type)) {
+  if (NOTIFICATION_VIDEO_TYPES.has(type)) {
+    const videoId = Number(item.video_id);
+    return videoId > 0 ? `#/video/${videoId}` : '';
+  }
+  // 历史审核通知可能落成 system 类型，只带内容不带 type：按内容兜底到视频详情。
+  if (String(item.content || '').includes('通过审核')) {
     const videoId = Number(item.video_id);
     return videoId > 0 ? `#/video/${videoId}` : '';
   }
@@ -2493,7 +2510,13 @@ function notificationTarget(item) {
 async function markNotificationRead(trigger) {
   if (!AUTH.token) return;
   const id = trigger.dataset.id;
-  const item = state.notifications.find((entry) => Number(entry.id) === Number(id));
+  // P2-1：优先用节点上的 data-* 还原目标（轮询重渲染后 state 可能已不含该条），state 仅作兜底。
+  const item = state.notifications.find((entry) => Number(entry.id) === Number(id)) || {
+    type: trigger.dataset.type || '',
+    video_id: Number(trigger.dataset.videoId) || 0,
+    actor_id: Number(trigger.dataset.actorId) || 0,
+    content: '',
+  };
   const href = notificationTarget(item);
   try {
     const data = await api(`/api/notifications/${id}/read`, { method: 'POST' });
@@ -2510,6 +2533,7 @@ async function markNotificationRead(trigger) {
     }
     // 标记已读成功后再跳转：保留未读数同步，也避免导航打断请求。
     if (href) location.hash = href;
+    else toast('该通知没有可跳转的内容', 'err');
   } catch (error) {
     toast('标记已读失败：' + error.message, 'err');
   }
