@@ -2482,7 +2482,7 @@ function openReportDialog(type, id, label) {
     <h2 style="margin:0 0 6px;font-size:17px">举报${type === 'comment' ? '评论' : '视频'}</h2>
     <p class="hint" style="margin:0 0 12px">目标 #${Number(id) || 0}${label ? ' · ' + esc(label) : ''} · 24 小时内处理</p>
     ${reasons.map(([value, text]) => `<label style="display:flex;gap:8px;align-items:center;margin:8px 0">
-      <input type="radio" name="reason" value="${value}" ${value === 'spam' ? 'checked' : ''}> ${text}</label>`).join('')}
+      <input type="radio" name="reason" value="${value}"> ${text}</label>`).join('')}
     <label style="display:block;margin:10px 0 4px">补充说明（≤200 字）</label>
     <textarea id="reportDetail" rows="3" maxlength="200"
       style="width:100%;box-sizing:border-box;background:#101018;color:#eee;border:1px solid #333;border-radius:8px;padding:8px"></textarea>
@@ -2497,7 +2497,13 @@ function openReportDialog(type, id, label) {
 async function submitReport(event) {
   event.preventDefault();
   const form = event.target;
-  const reason = form.querySelector('input[name="reason"]:checked')?.value || 'spam';
+  const checked = form.querySelector('input[name="reason"]:checked');
+  if (!checked) {
+    // P2-4：不允许静默按「垃圾广告」提交，先让用户明确选择。
+    toast('请选择举报原因', 'err');
+    return;
+  }
+  const reason = checked.value;
   const detail = ($('#reportDetail')?.value || '').trim();
   const type = form.dataset.type || 'video';
   const id = Number(form.dataset.id) || 0;
