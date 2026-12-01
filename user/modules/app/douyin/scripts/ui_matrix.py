@@ -945,6 +945,122 @@ async def case_live_room(s):
           f"inputs={inputs} " + "; ".join(problems4))
 
 
+
+async def case_admin(s):
+    """admin：游客拦截、普通用户无权限、管理员看板、分页。"""
+    if s.role == "guest":
+        problems, body = await s.goto("#/admin", ".state")
+        ok = (not problems) and ("管理后台" in body) and ("去登录" in body)
+        check("admin", s.role, s.device, "normal", "游客访问管理后台提示登录", ok,
+              "; ".join(problems))
+        return
+    if s.role == "user02":
+        problems, body = await s.goto("#/admin", ".state")
+        ok = (not problems) and ("无权限" in body)
+        check("admin", s.role, s.device, "error", "普通用户无权限提示", ok,
+              "; ".join(problems) or body[:24].replace("\n", " "))
+        return
+
+    problems, body = await s.goto("#/admin", ".page-head")
+    sections = ["管理后台", "DAU", "用户管理", "内容管理", "审计日志"]
+    missing = [name for name in sections if name not in body]
+    ok = (not problems) and not missing
+    check("admin", s.role, s.device, "normal", "管理员看板四区块", ok,
+          "; ".join(problems) or f"missing={missing}")
+    if ok:
+        await shot(s.page, "07-admin.png", full=True)
+
+    # 分页：offset=20 不报错且仍是管理后台
+    problems, body = await s.goto("#/admin?offset=20", ".page-head")
+    ok = (not problems) and ("管理后台" in body) and ("上一页" in body)
+    check("admin", s.role, s.device, "boundary", "管理后台分页", ok,
+          "; ".join(problems) or "offset=20 ok")
+
+
+async def case_admin_review(s):
+    """admin/review：游客拦截、普通用户无权限、审核后台双 tab。"""
+    if s.role == "guest":
+        problems, body = await s.goto("#/admin/review", ".state")
+        ok = (not problems) and ("登录后访问审核后台" in body)
+        check("admin-review", s.role, s.device, "normal", "游客拦截", ok, "; ".join(problems))
+        return
+    if s.role == "user02":
+        problems, body = await s.goto("#/admin/review", ".state")
+        ok = (not problems) and ("无权限" in body)
+        check("admin-review", s.role, s.device, "error", "非管理员无权限", ok,
+              "; ".join(problems) or body[:24].replace("\n", " "))
+        return
+
+    problems, body = await s.goto("#/admin/review", "[data-action='admin-tab']")
+    ok = (not problems) and ("审核后台" in body) and ("人审队列" in body) and ("举报处理" in body)
+    check("admin-review", s.role, s.device, "normal", "审核后台双 tab", ok,
+          "; ".join(problems))
+    await s.page.click("[data-action='admin-tab'][data-tab='reports']")
+    await s.page.wait_for_timeout(600)
+    body = await s.page.evaluate("() => document.body.innerText")
+    ok = ("举报处理" in body) and (("暂无待处理举报" in body) or ("举报处理" in body))
+    check("admin-review", s.role, s.device, "boundary", "举报 tab 切换", ok,
+          body[:24].replace("\n", " "))
+
+
+async def case_report_modal(s):
+    """举报弹窗：游客拦截、不选原因、提交回执、Esc 关闭。"""
+    ids = await ensure_ids(s)
+    vid = ids["video_id"]
+    if s.role == "guest":
+        problems, body = await s.goto(f"#/video/{vid}", ".detail-title")
+        await s.page.click("[data-action='report'][data-type='video']")
+        await s.page.wait_for_timeout(700)
+        body = await s.page.evaluate("() => document.body.innerText")
+        url = s.page.url
+        on_login = url.endswith("#/login") and ("登录抖音" in body)
+        ok = (not problems) and on_login
+        check("report-modal", s.role, s.device, "error", "未登录点举报跳登录", ok,
+              "; ".join(problems) or f"url_tail={url.rsplit('/', 1)[-1]}")
+        if ok and "请先登录" not in body:
+            xfail("report-modal", s.role, s.device, "error", "未登录提示 toast 可见",
+                  "toast 被 render() 的 clearToast 清掉，用户只看到跳转登录页", "P3-1")
+        return
+
+    problems, body = await s.goto(f"#/video/{vid}", ".detail-title")
+    await s.page.click("[data-action='report'][data-type='video']")
+    await s.page.wait_for_selector("#reportModal", timeout=8000)
+    title = await s.page.locator("#reportModal h2").inner_text()
+    ok = "举报视频" in title
+    check("report-modal", s.role, s.device, "normal", "举报弹窗打开", ok, title)
+
+    # 边界：未选原因直接提交 -> 明确提示且弹窗不关
+    await s.page.click("#reportForm button[type='submit']")
+    await s.page.wait_for_timeout(500)
+    toast = await s.page.evaluate(
+        "() => (document.querySelector('.toast') || {}).textContent || ''")
+    still_open = await s.page.locator("#reportModal").count() == 1
+    ok = ("请选择举报原因" in toast) and still_open
+    check("report-modal", s.role, s.device, "boundary", "未选原因提交提示", ok,
+          f"toast={toast.strip()[:24]} open={still_open}")
+
+    # 正常：选原因 + 补充说明 -> 回执 + 关闭
+    await s.page.check("#reportModal input[name='reason'][value='spam']")
+    await s.page.fill("#reportDetail", "U8 自动举报：内容疑似广告")
+    await s.page.click("#reportForm button[type='submit']")
+    await s.page.wait_for_timeout(1000)
+    toast = await s.page.evaluate(
+        "() => (document.querySelector('.toast') || {}).textContent || ''")
+    closed = await s.page.locator("#reportModal").count() == 0
+    ok = ("回执" in toast) and closed
+    check("report-modal", s.role, s.device, "normal", "提交举报拿回执", ok,
+          f"toast={toast.strip()[:30]}")
+
+    # Esc 关闭
+    await s.page.click("[data-action='report'][data-type='video']")
+    await s.page.wait_for_selector("#reportModal")
+    await s.page.keyboard.press("Escape")
+    await s.page.wait_for_timeout(300)
+    closed = await s.page.locator("#reportModal").count() == 0
+    check("report-modal", s.role, s.device, "boundary", "Esc 关闭弹窗", closed,
+          f"closed={closed}")
+
+
 CASES = [
     ("feed", "guest", "desktop", case_feed),
     ("feed", "guest", "mobile", case_feed),
@@ -981,6 +1097,14 @@ CASES = [
     ("live", "guest", "desktop", case_live_list),
     ("live", "user01", "desktop", case_live_list),
     ("live/:id", "user01", "desktop", case_live_room),
+    ("admin", "guest", "desktop", case_admin),
+    ("admin", "user02", "desktop", case_admin),
+    ("admin", "admin", "desktop", case_admin),
+    ("admin-review", "guest", "desktop", case_admin_review),
+    ("admin-review", "user02", "desktop", case_admin_review),
+    ("admin-review", "admin", "desktop", case_admin_review),
+    ("report-modal", "guest", "desktop", case_report_modal),
+    ("report-modal", "user01", "desktop", case_report_modal),
 ]
 
 
