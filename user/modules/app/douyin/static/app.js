@@ -2193,7 +2193,7 @@ function appendLiveMessages(items) {
 
 /* L3：在线数 = 后端 60s 内活跃 distinct user_id 数，是近似值，不是真实并发观众。 */
 function liveViewerText(count) {
-  return `在线 ${Math.max(0, Number(count) || 0)}`;
+  return `在线 ${Math.max(0, Number(count) || 0)} 人`;
 }
 
 /* L4：在线列表沿用同一条 60s 活跃窗口（后端 ListLiveViewers），

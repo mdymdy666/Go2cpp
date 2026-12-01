@@ -961,8 +961,9 @@ async def case_live_room(s):
     # 在线数 >= 2
     viewers = (await page.locator("#liveViewers").inner_text()).strip()
     count = int(re.sub(r"\D", "", viewers) or 0)
-    check("live/:id", s.role, s.device, "boundary", "在线数随观众进入增长", count >= 2,
-          f"viewers={viewers}")
+    # P3-2：文案补「人」单位；数字解析用 \D 不受影响，这里显式断言单位存在。
+    check("live/:id", s.role, s.device, "boundary", "在线数随观众进入增长且带单位",
+          count >= 2 and "人" in viewers, f"viewers={viewers}")
 
     # 观众举报弹幕
     await u2.page.click("[data-action='report'][data-type='live_message']")
