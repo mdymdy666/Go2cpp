@@ -91,9 +91,9 @@
 | # | 改坏点 | 红（输出摘要） | 还原 |
 |---|---|---|---|
 | A | 断掉 401 预期放行（`Monitor.problems` 不再豁免 `status of 401`） | `checks=3 failures=1`：`FAIL [login][guest][desktop][error] … console=…status of 401` | `checks=3 failures=0` |
-| B | 横向溢出阈值反向（`sw <= iw + 1` → `sw <= iw - 1`） | `checks=6 failures=3`：feed 三设备全部 `overflow scrollWidth=…` | `checks=6 failures=0` |
+| B | 横向溢出阈值反向（`sw <= iw + 1` → `sw <= iw - 1`） | `checks=7 failures=3`：feed 三设备全部 `overflow scrollWidth=…` | `checks=7 failures=0` |
 
-命令：`python3 /var/tmp/u8_mutate.py`（日志 `/tmp/u8_mut_A_red.log`、`/tmp/u8_mut_B_red.log`），脚本自动还原并复跑绿。
+命令：临时变异脚本 `/var/tmp/u8_mutate2.py`（改坏→跑子集→还原→复跑）；日志 `/tmp/u8_mut_A_red.log`、`/tmp/u8_mut_B_red.log`。
 
 ## 六、未覆盖项与理由
 
