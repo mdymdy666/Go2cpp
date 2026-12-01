@@ -130,6 +130,8 @@ const state = {
   liveSeenIds: new Set(),
   // P3-2：header「弹幕 N」的当前值，发送/轮询时同步更新，不用等页面刷新。
   liveMessageCount: 0,
+  // P3-1：发送中互斥标记——Enter 连按 / Enter+点「发送」不会重复提交同一条弹幕。
+  liveSending: false,
   editVideoId: 0,
   // 应用内 hash 跳转计数：详情页「返回」据此判断能否 history.back()。
   internalNav: 0,
@@ -2191,6 +2193,25 @@ function appendLiveMessages(items) {
   return fresh.length;
 }
 
+/* P3-1：Enter 与「发送」按钮共用的唯一发送入口。
+   - 发送中（state.liveSending）直接忽略，连按 Enter 或 Enter+点按只提交一次；
+   - 成功才清空输入并本地回显；失败保留原文，用户可直接重试；
+   - 未登录时 api() 的 401 仍由 catch 转成「发送失败：请先登录」toast。 */
+function sendLiveMessage(rawId) {
+  const id = Number(rawId) || 0;
+  const input = $('#liveInput');
+  const content = input ? input.value.trim() : '';
+  if (!id || !content || state.liveSending) return;
+  state.liveSending = true;
+  api(`/api/live/${id}/messages`, { method: 'POST', body: JSON.stringify({ content }) })
+    .then((data) => {
+      if (input && input.isConnected) input.value = '';
+      if (data && data.message) appendLiveMessages([data.message]);
+    })
+    .catch((error) => toast('发送失败：' + error.message, 'err'))
+    .finally(() => { state.liveSending = false; });
+}
+
 /* L3：在线数 = 后端 60s 内活跃 distinct user_id 数，是近似值，不是真实并发观众。 */
 function liveViewerText(count) {
   return `在线 ${Math.max(0, Number(count) || 0)} 人`;
@@ -3574,6 +3595,7 @@ async function render() {
   stopMessagesPolling();
   stopLivePolling();
   state.liveActive = false;
+  state.liveSending = false;
   state.liveViewers = [];
   state.liveViewerCount = 0;
   state.liveKnownViewers = new Set();
@@ -3610,8 +3632,25 @@ async function render() {
   }
 }
 
+/* P3-1：弹幕输入框 Enter 发送。与「发送」按钮共用 sendLiveMessage()。
+   Shift+Enter / Ctrl+Enter / Alt+Enter 不发送：Shift+Enter 保留「换行」语义
+   （当前是单行 input，即不动作且不拦截原生行为）；输入法组合态的回车
+   （isComposing / keyCode 229）用于确认候选词，必须放行，否则中文用户无法选词。 */
+function bindLiveComposer() {
+  const input = $('#liveInput');
+  if (!input) return;
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    sendLiveMessage(Number(state.route && state.route.id) || 0);
+  });
+}
+
 function afterRender(route) {
   if (route.name === 'live' && Number(route.id) > 0 && state.liveActive) startLivePolling(Number(route.id));
+  if (route.name === 'live') bindLiveComposer();
   if (route.name === 'feed') {
     setupFeedObserver();
     if (state.feedRestore) {
@@ -3981,17 +4020,8 @@ document.addEventListener('click', (event) => {
       break;
     }
     case 'live-send': {
-      const id = Number(trigger.dataset.id) || 0;
-      const input = $('#liveInput');
-      const content = input ? input.value.trim() : '';
-      if (!id || !content) break;
-      api(`/api/live/${id}/messages`, { method: 'POST', body: JSON.stringify({ content }) })
-        .then((data) => {
-          if (input) input.value = '';
-          // P3-1：本地回显也走 id 去重入口，2s 轮询再拉到时不会重复渲染。
-          if (data && data.message) appendLiveMessages([data.message]);
-        })
-        .catch((error) => toast('发送失败：' + error.message, 'err'));
+      // P3-1：与输入框 Enter 共用同一发送入口（含发送中互斥）。
+      sendLiveMessage(trigger.dataset.id);
       break;
     }
     case 'live-viewers-all': {
