@@ -20,7 +20,11 @@ func EmitProject(pkgs []*CppPackage, module, outDir string) error {
 	}
 	files := make(map[string]string, len(pkgs)*2+1)
 	for _, p := range pkgs {
-		files[p.FileBase+".hpp"] = p.buildHeader(depFiles)
+		hpp, err := p.buildHeader(depFiles)
+		if err != nil {
+			return fmt.Errorf("包 %s: %w", p.ImportPath, err)
+		}
+		files[p.FileBase+".hpp"] = hpp
 		files[p.FileBase+".cpp"] = p.buildSource()
 	}
 	files["CMakeLists.txt"] = buildProjectCMake(pkgs, module)
@@ -43,7 +47,7 @@ func EmitProject(pkgs []*CppPackage, module, outDir string) error {
 	return nil
 }
 
-func (p *CppPackage) buildHeader(depFiles map[string]string) string {
+func (p *CppPackage) buildHeader(depFiles map[string]string) (string, error) {
 	var b strings.Builder
 	guard := "GO2CPP_GENERATED_" + strings.ToUpper(sanitizeIdent(p.FileBase)) + "_HPP"
 	fmt.Fprintf(&b, "// 由 tools/go2cpp-transpile 生成，请勿手改。\n")
@@ -83,7 +87,8 @@ func (p *CppPackage) buildHeader(depFiles map[string]string) string {
 		for _, f := range st.Fields {
 			ft, err := cppType(f.Type, Pos{})
 			if err != nil {
-				ft = "std::int64_t"
+				// 不支持的类型必须让转译失败：静默回退成 int64_t 会生成能编译但语义错误的 C++。
+				return "", fmt.Errorf("结构体 %s 字段 %s: %w", st.Name, f.Name, err)
 			}
 			fmt.Fprintf(&b, "  %s %s;\n", ft, cppIdent(f.Name))
 		}
@@ -104,7 +109,7 @@ func (p *CppPackage) buildHeader(depFiles map[string]string) string {
 	}
 	fmt.Fprintf(&b, "\n}  // namespace %s\n\n", p.Namespace)
 	fmt.Fprintf(&b, "#endif  // %s\n", guard)
-	return b.String()
+	return b.String(), nil
 }
 
 func (p *CppPackage) buildSource() string {
