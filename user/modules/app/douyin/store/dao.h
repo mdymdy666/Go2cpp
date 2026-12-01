@@ -75,6 +75,31 @@ struct Conversation {
     std::int64_t unread = 0;
 };
 
+
+/// @brief 直播场次（live_sessions）。
+struct LiveSession {
+    std::int64_t id = 0;
+    std::int64_t host_id = 0;
+    std::string host_nickname;
+    std::string host_avatar;
+    std::string title;
+    std::string status;  ///< live / ended
+    std::int64_t started_at = 0;
+    std::int64_t ended_at = 0;
+    std::int64_t viewer_count = 0;
+    std::int64_t message_count = 0;
+};
+
+/// @brief 直播弹幕（live_messages）。
+struct LiveMessage {
+    std::int64_t id = 0;
+    std::int64_t session_id = 0;
+    std::int64_t user_id = 0;
+    std::string nickname;
+    std::string content;
+    std::int64_t created_at = 0;
+};
+
 /// @brief 免打扰设置（只存储；推送通道待接，见 README）。
 struct NotificationSettings {
     std::int64_t user_id = 0;
@@ -223,6 +248,23 @@ public:
 
     /// @brief 幂等补齐本轮所需的列/表（启动时调用一次）。
     bool EnsureAccountSchema(std::string* error);
+
+    // 直播 MVP（L1）
+    bool EnsureLiveSchema(std::string* error);
+    std::optional<LiveSession> CreateLiveSession(std::int64_t host_id,
+                                                 const std::string& title,
+                                                 std::string* error);
+    bool EndLiveSession(std::int64_t session_id, std::int64_t host_id,
+                        std::string* error);
+    std::vector<LiveSession> ListLiveRooms(int limit);
+    std::optional<LiveSession> GetLiveSession(std::int64_t session_id);
+    std::vector<LiveMessage> ListLiveMessages(std::int64_t session_id,
+                                              std::int64_t after_id, int limit);
+    std::optional<LiveMessage> SendLiveMessage(std::int64_t session_id,
+                                               std::int64_t user_id,
+                                               const std::string& content,
+                                               std::string* error);
+
 
     /// @brief 上次登录快照（1.4 异常登录提示用）。
     struct LoginMeta {

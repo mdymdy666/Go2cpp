@@ -127,6 +127,29 @@ CREATE TABLE IF NOT EXISTS notifications (
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, created_at);
 
 -- schema 版本（S7.4 迁移用）
+-- 直播 MVP（L1）：房间与弹幕；EnsureLiveSchema 亦幂等补齐。
+CREATE TABLE IF NOT EXISTS live_sessions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    host_id      INTEGER NOT NULL REFERENCES users(id),
+    title        TEXT    NOT NULL DEFAULT '',
+    status       TEXT    NOT NULL DEFAULT 'live' CHECK (status IN ('live', 'ended')),
+    started_at   INTEGER NOT NULL,
+    ended_at     INTEGER NOT NULL DEFAULT 0,
+    viewer_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_live_status ON live_sessions(status, started_at);
+
+CREATE TABLE IF NOT EXISTS live_messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES live_sessions(id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    content    TEXT    NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_live_msg ON live_messages(session_id, id);
+
 PRAGMA user_version = 2;
 
 -- ---- 本轮新增（v2：上传幂等键 + 转码状态） ----

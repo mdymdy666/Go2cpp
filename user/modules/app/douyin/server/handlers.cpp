@@ -845,6 +845,29 @@ std::string DirectMessageJson(const DirectMessage& message) {
            ",\"created_at\":" + std::to_string(message.created_at) + "}";
 }
 
+
+std::string LiveSessionJson(const LiveSession& session) {
+    return "{\"id\":" + std::to_string(session.id) +
+           ",\"host_id\":" + std::to_string(session.host_id) +
+           ",\"host\":\"" + JsonEscape(session.host_nickname) + "\"" +
+           ",\"host_avatar\":\"" + JsonEscape(session.host_avatar) + "\"" +
+           ",\"title\":\"" + JsonEscape(session.title) + "\"" +
+           ",\"status\":\"" + JsonEscape(session.status) + "\"" +
+           ",\"started_at\":" + std::to_string(session.started_at) +
+           ",\"ended_at\":" + std::to_string(session.ended_at) +
+           ",\"viewer_count\":" + std::to_string(session.viewer_count) +
+           ",\"message_count\":" + std::to_string(session.message_count) + "}";
+}
+
+std::string LiveMessageJson(const LiveMessage& message) {
+    return "{\"id\":" + std::to_string(message.id) +
+           ",\"session_id\":" + std::to_string(message.session_id) +
+           ",\"user_id\":" + std::to_string(message.user_id) +
+           ",\"user\":\"" + JsonEscape(message.nickname) + "\"" +
+           ",\"content\":\"" + JsonEscape(message.content) + "\"" +
+           ",\"created_at\":" + std::to_string(message.created_at) + "}";
+}
+
 std::string ConversationJson(const Conversation& conversation) {
     return "{\"user_id\":" + std::to_string(conversation.user_id) +
            ",\"nickname\":\"" + JsonEscape(conversation.nickname) +
@@ -1132,6 +1155,14 @@ void Api::Register(Router& router) {
                          schema_error.c_str());
         }
     }
+    {
+        std::string live_schema_error;
+        if (!dao().EnsureLiveSchema(&live_schema_error)) {
+            std::fprintf(stderr, "[douyin] 直播 schema 补齐失败: %s\n",
+                         live_schema_error.c_str());
+        }
+    }
+
     // ---------------- 基础/只读 ----------------
 
     router.Add(http::Method::Get, "/healthz", [](const http::Request&, const PathParams&) {
@@ -3479,6 +3510,132 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok,
                                "{\"ok\":true,\"unread\":" +
                                    std::to_string(dao().UnreadMessages(auth->user_id)) +
+                                   "}");
+               });
+
+
+    // ================= 6.5 直播（L1 MVP：房间 + 弹幕 + 开播状态） =================
+
+    router.Add(http::Method::Get, "/api/live/rooms",
+               [this](const http::Request& request, const PathParams&) {
+                   const int limit = static_cast<int>(QueryInt(request, "limit", 20));
+                   const auto rooms = dao().ListLiveRooms(limit);
+                   std::string body =
+                       "{\"count\":" + std::to_string(rooms.size()) + ",\"items\":[";
+                   for (std::size_t i = 0; i < rooms.size(); ++i) {
+                       if (i != 0) body += ',';
+                       body += LiveSessionJson(rooms[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, body);
+               });
+
+    router.Add(http::Method::Post, "/api/live/rooms",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::string title = Trim(JsonField(request.body, "title"));
+                   const int length = Utf8Length(title);
+                   if (length < 1 || length > 30) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_title",
+                                        "直播标题需 1-30 个字符");
+                   }
+                   std::string error;
+                   const auto session = dao().CreateLiveSession(auth->user_id, title,
+                                                                &error);
+                   if (!session) {
+                       return ErrorJson(http::Status::InternalError,
+                                        error.empty() ? "create_failed" : error,
+                                        "开播失败");
+                   }
+                   return Json(http::Status::Created,
+                               "{\"ok\":true,\"session\":" + LiveSessionJson(*session) +
+                                   "}");
+               });
+
+    router.Add(http::Method::Post, "/api/live/:id/end",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t session_id = ParamInt(params, "id");
+                   if (!dao().GetLiveSession(session_id)) {
+                       return ErrorJson(http::Status::NotFound, "session_not_found");
+                   }
+                   std::string error;
+                   if (!dao().EndLiveSession(session_id, auth->user_id, &error)) {
+                       return ErrorJson(http::Status::Forbidden,
+                                        error.empty() ? "end_failed" : error,
+                                        "结束直播失败（仅主播可结束且需直播中）");
+                   }
+                   const auto session = dao().GetLiveSession(session_id);
+                   return Json(http::Status::Ok,
+                               "{\"ok\":true,\"session\":" +
+                                   (session ? LiveSessionJson(*session)
+                                            : std::string("null")) + "}");
+               });
+
+    router.Add(http::Method::Get, "/api/live/:id",
+               [this](const http::Request&, const PathParams& params) {
+                   const auto session = dao().GetLiveSession(ParamInt(params, "id"));
+                   if (!session) {
+                       return ErrorJson(http::Status::NotFound, "session_not_found");
+                   }
+                   return Json(http::Status::Ok, LiveSessionJson(*session));
+               });
+
+    router.Add(http::Method::Get, "/api/live/:id/messages",
+               [this](const http::Request& request, const PathParams& params) {
+                   const std::int64_t session_id = ParamInt(params, "id");
+                   const std::int64_t after_id = QueryInt(request, "after_id", 0);
+                   const int limit = static_cast<int>(QueryInt(request, "limit", 50));
+                   const auto messages =
+                       dao().ListLiveMessages(session_id, after_id, limit);
+                   std::string body = "{\"count\":" + std::to_string(messages.size()) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < messages.size(); ++i) {
+                       if (i != 0) body += ',';
+                       body += LiveMessageJson(messages[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, body);
+               });
+
+    router.Add(http::Method::Post, "/api/live/:id/messages",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t session_id = ParamInt(params, "id");
+                   const std::string content =
+                       Trim(JsonField(request.body, "content"));
+                   const int length = Utf8Length(content);
+                   if (length < 1 || length > 200) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_content",
+                                        "弹幕需 1-200 个字符");
+                   }
+                   std::string error;
+                   const auto message = dao().SendLiveMessage(
+                       session_id, auth->user_id, content, &error);
+                   if (!message) {
+                       const http::Status status =
+                           error == "session_not_found" ? http::Status::NotFound
+                           : error == "live_ended" ? http::Status::Conflict
+                                                   : http::Status::InternalError;
+                       return ErrorJson(status,
+                                        error.empty() ? "send_failed" : error,
+                                        error == "live_ended" ? "直播已结束"
+                                                              : "发送失败");
+                   }
+                   return Json(http::Status::Created,
+                               "{\"ok\":true,\"message\":" + LiveMessageJson(*message) +
                                    "}");
                });
 

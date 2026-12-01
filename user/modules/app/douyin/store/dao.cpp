@@ -724,6 +724,35 @@ bool Dao::EnsureAccountSchema(std::string* error) {
     return true;
 }
 
+
+bool Dao::EnsureLiveSchema(std::string* error) {
+    const char* tables =
+        "CREATE TABLE IF NOT EXISTS live_sessions ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  host_id INTEGER NOT NULL,"
+        "  title TEXT NOT NULL DEFAULT '',"
+        "  status TEXT NOT NULL DEFAULT 'live',"
+        "  started_at INTEGER NOT NULL,"
+        "  ended_at INTEGER NOT NULL DEFAULT 0,"
+        "  viewer_count INTEGER NOT NULL DEFAULT 0);"
+        "CREATE INDEX IF NOT EXISTS idx_live_status ON live_sessions(status, started_at);"
+        "CREATE TABLE IF NOT EXISTS live_messages ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  session_id INTEGER NOT NULL,"
+        "  user_id INTEGER NOT NULL,"
+        "  content TEXT NOT NULL,"
+        "  created_at INTEGER NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS idx_live_msg ON live_messages(session_id, id);";
+    auto created = m_db.raw()->Exec(tables);
+    if (!created) {
+        if (error != nullptr) {
+            *error = created.Err().ToString();
+        }
+        return false;
+    }
+    return true;
+}
+
 bool Dao::GetLoginMeta(std::int64_t user_id, LoginMeta* meta) {
     auto result = m_db.raw()->Query(
         "SELECT last_login_at, last_login_ip FROM users WHERE id = ?", user_id);

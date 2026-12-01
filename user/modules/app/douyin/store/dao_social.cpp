@@ -2236,4 +2236,199 @@ bool Dao::RemoveCommentLike(std::int64_t user_id, std::int64_t comment_id, bool*
     return true;
 }
 
+
+std::optional<LiveSession> Dao::CreateLiveSession(std::int64_t host_id,
+                                                  const std::string& title,
+                                                  std::string* error) {
+    auto user = m_db.raw()->Query("SELECT 1 FROM users WHERE id = ?", host_id);
+    if (!user) {
+        m_last_error = user.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return std::nullopt;
+    }
+    auto user_rows = std::move(user).Value();
+    if (!user_rows.Next()) {
+        if (error != nullptr) {
+            *error = "user_not_found";
+        }
+        return std::nullopt;
+    }
+    auto inserted = m_db.raw()->Exec(
+        "INSERT INTO live_sessions(host_id, title, status, started_at) "
+        "VALUES(?, ?, 'live', strftime('%s','now'))",
+        host_id, std::string(title));
+    if (!inserted) {
+        m_last_error = inserted.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return std::nullopt;
+    }
+    return GetLiveSession(m_db.raw()->LastInsertRowId());
+}
+
+bool Dao::EndLiveSession(std::int64_t session_id, std::int64_t host_id,
+                         std::string* error) {
+    auto updated = m_db.raw()->Exec(
+        "UPDATE live_sessions SET status = 'ended', ended_at = strftime('%s','now') "
+        "WHERE id = ? AND host_id = ? AND status = 'live'",
+        session_id, host_id);
+    if (!updated) {
+        m_last_error = updated.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    if (updated.Value().changes == 0) {
+        if (error != nullptr) {
+            *error = "not_live_or_not_host";
+        }
+        return false;
+    }
+    return true;
+}
+
+std::vector<LiveSession> Dao::ListLiveRooms(int limit) {
+    std::vector<LiveSession> rooms;
+    auto result = m_db.raw()->Query(
+        "SELECT s.id, s.host_id, s.title, s.status, s.started_at, s.ended_at, "
+        "s.viewer_count, u.nickname, u.avatar_path, "
+        "(SELECT COUNT(*) FROM live_messages m WHERE m.session_id = s.id) "
+        "FROM live_sessions s JOIN users u ON u.id = s.host_id "
+        "WHERE s.status = 'live' ORDER BY s.started_at DESC LIMIT ?",
+        limit);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return rooms;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        LiveSession room;
+        room.id = rows.Int64(0);
+        room.host_id = rows.Int64(1);
+        room.title = rows.Text(2);
+        room.status = rows.Text(3);
+        room.started_at = rows.Int64(4);
+        room.ended_at = rows.Int64(5);
+        room.viewer_count = rows.Int64(6);
+        room.host_nickname = rows.Text(7);
+        room.host_avatar = rows.Text(8);
+        room.message_count = rows.Int64(9);
+        rooms.push_back(std::move(room));
+    }
+    return rooms;
+}
+
+std::optional<LiveSession> Dao::GetLiveSession(std::int64_t session_id) {
+    auto result = m_db.raw()->Query(
+        "SELECT s.id, s.host_id, s.title, s.status, s.started_at, s.ended_at, "
+        "s.viewer_count, u.nickname, u.avatar_path, "
+        "(SELECT COUNT(*) FROM live_messages m WHERE m.session_id = s.id) "
+        "FROM live_sessions s JOIN users u ON u.id = s.host_id WHERE s.id = ?",
+        session_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return std::nullopt;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return std::nullopt;
+    }
+    LiveSession room;
+    room.id = rows.Int64(0);
+    room.host_id = rows.Int64(1);
+    room.title = rows.Text(2);
+    room.status = rows.Text(3);
+    room.started_at = rows.Int64(4);
+    room.ended_at = rows.Int64(5);
+    room.viewer_count = rows.Int64(6);
+    room.host_nickname = rows.Text(7);
+    room.host_avatar = rows.Text(8);
+    room.message_count = rows.Int64(9);
+    return room;
+}
+
+std::vector<LiveMessage> Dao::ListLiveMessages(std::int64_t session_id,
+                                               std::int64_t after_id, int limit) {
+    std::vector<LiveMessage> messages;
+    auto result = m_db.raw()->Query(
+        "SELECT m.id, m.session_id, m.user_id, m.content, m.created_at, u.nickname "
+        "FROM live_messages m JOIN users u ON u.id = m.user_id "
+        "WHERE m.session_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT ?",
+        session_id, after_id, limit);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return messages;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        LiveMessage message;
+        message.id = rows.Int64(0);
+        message.session_id = rows.Int64(1);
+        message.user_id = rows.Int64(2);
+        message.content = rows.Text(3);
+        message.created_at = rows.Int64(4);
+        message.nickname = rows.Text(5);
+        messages.push_back(std::move(message));
+    }
+    return messages;
+}
+
+std::optional<LiveMessage> Dao::SendLiveMessage(std::int64_t session_id,
+                                                std::int64_t user_id,
+                                                const std::string& content,
+                                                std::string* error) {
+    const auto session = GetLiveSession(session_id);
+    if (!session) {
+        if (error != nullptr) {
+            *error = "session_not_found";
+        }
+        return std::nullopt;
+    }
+    if (session->status != "live") {
+        if (error != nullptr) {
+            *error = "live_ended";
+        }
+        return std::nullopt;
+    }
+    auto inserted = m_db.raw()->Exec(
+        "INSERT INTO live_messages(session_id, user_id, content, created_at) "
+        "VALUES(?, ?, ?, strftime('%s','now'))",
+        session_id, user_id, std::string(content));
+    if (!inserted) {
+        m_last_error = inserted.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return std::nullopt;
+    }
+    const std::int64_t message_id = m_db.raw()->LastInsertRowId();
+    auto back = m_db.raw()->Query(
+        "SELECT m.id, m.session_id, m.user_id, m.content, m.created_at, u.nickname "
+        "FROM live_messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?",
+        message_id);
+    if (!back) {
+        m_last_error = back.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return std::nullopt;
+    }
+    auto rows = std::move(back).Value();
+    if (!rows.Next()) {
+        return std::nullopt;
+    }
+    LiveMessage message;
+    message.id = rows.Int64(0);
+    message.session_id = rows.Int64(1);
+    message.user_id = rows.Int64(2);
+    message.content = rows.Text(3);
+    message.created_at = rows.Int64(4);
+    message.nickname = rows.Text(5);
+    return message;
+}
+
 }  // namespace douyin
