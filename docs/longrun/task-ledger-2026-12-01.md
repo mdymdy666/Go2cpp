@@ -1,7 +1,7 @@
 # 任务台账（2026-12-01）
 
 > 协调者维护；每轮更新。真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`。
-> 基线（2026-12-01 15:30 实测）：run_golden `checks=205 failures=0`；ctest 见下轮补记。
+> 基线（2026-12-01 15:35 实测）：run_golden `checks=205 failures=0`；ctest `396 tests / 0 failed / 3 skipped`（exit 0）。
 
 ## 任务表
 
