@@ -24,7 +24,7 @@
 | UA | 抖音第四轮功能黑盒测试 | 子 agent `e8ee9805` | `docs/reports/douyin-user-bugs-4a-*`（不 commit） | 10 类覆盖 + 截图 ≥10 + 问题清单 | 失败（无报告） | - | 留 28 张截图；服务已清理；原因未知 |
 | UB | 抖音第四轮体验/性能测试 | 子 agent `7640da68` | `docs/reports/douyin-user-bugs-4b-*`（不 commit） | 性能 ≥5 轮中位 + 两视口截图 + 问题清单 | 失败（无报告） | - | 仅 2 张截图；服务已清理 |
 | U4 | 抖音第四轮核心功能测试（重派） | 子 agent `412b8390` | `docs/reports/douyin-user-bugs-4a-*` | 5 类 + 报告 108 行 + 截图 15 | 完成（已验收） | - | P0 根因经我复现：未选标签 + 提示弱，非链路坏 |
-| F1 | 修 P0：发布页标签校验与失败反馈 | 子 agent `c27d1b7a` | `user/modules/app/douyin/static/app.js`、`styles.css` | 不选标签→明确提示/禁用；选标签→202→草稿；变异红绿 | 派单中 | - | 18:36 派单；我复现：选标签后上传成功 #93 |
+| F1 | 修 P0：发布页标签校验与失败反馈 | 子 agent `c27d1b7a` | `static/app.js`、`styles.css`、`scripts/verify_publish_guard.py` | `verify_publish_guard.py` → 17/0；变异 17/4 红 | 完成（已验收） | `82474836` | 我复跑 17/0；A6/A7 无 POST、D2=202 |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
 
 ## 决策记录
