@@ -101,6 +101,21 @@ std::string Escape(std::string_view text) {
     return out;
 }
 
+/// Path -> UTF-8 bytes. C++20 changed `path::u8string()` to return
+/// `std::u8string` (char8_t), which does not convert implicitly to
+/// `std::string`; C++17 and older return `std::string` and are left untouched.
+/// Only the Windows branch below needs it, so POSIX builds do not see it.
+#if defined(_WIN32)
+std::string PathUtf8(const std::filesystem::path& path) {
+#if defined(__cpp_char8_t)
+    const std::u8string text = path.u8string();
+    return std::string(reinterpret_cast<const char*>(text.data()), text.size());
+#else
+    return path.u8string();
+#endif
+}
+#endif  // _WIN32
+
 #define CHECK(cond)                                                       \
     do {                                                                  \
         ++g_checks;                                                       \
@@ -461,7 +476,7 @@ void TestAbsNonAsciiCwd() {
         return;
     }
 
-    const std::string want_cwd = dir.u8string();
+    const std::string want_cwd = PathUtf8(dir);
     CheckEq(CurrentDirectoryUtf8(), want_cwd,
             "cwd after switching to a non-ASCII directory");
     std::string out;
