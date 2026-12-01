@@ -22,7 +22,7 @@
 | C6 | 库侧 cache 模块示例 | 子 agent `02f378a0` | `examples/cache/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `c7cad786` | header-only；我复跑输出 hits=3/misses=1/evictions=1 |
 | C7 | C++20 升级评估 + 协程 PoC | 子 agent `18cf46e0` | `cmake/**`（只加选项）、`tests/cpp20/**`、`docs/plans/cpp20-*` | 默认 17 + `.build-c20` 0 error/33 warning + 协程 PoC | 完成（已验收） | `92d72878`/`1a2e47f7` | 我复跑协程 PoC；选项默认 17 保留 |
 | C8 | C++20 测试矩阵验证（BUILD_TESTS=ON + ctest） | 子 agent `3d01f892` | `docs/plans/cpp20-test-matrix-2026-12-02.md` | `.build-c20-tests` 构建 + ctest 数字 + 失败清单 | 完成（已验收） | `e38008e9` | 396/0/8 但依赖 2 处手工 -Wno-error；结论「不能升级」；我抽验 ebpf/bench 双 Passed |
-| C9 | 修 C++20 两处 -Werror 告警（原生构建） | 子 agent `dda051c0` | `tests/bento/bench_bento_bc.cpp`、`tests/media/test_rtcp.cpp`、`tests/media/CMakeLists.txt`、`cmake/Go2CppTests.cmake` | 原生 build 0 error + ctest 396/0/8 + 默认 17 不变 | 派单中 | - | 00:52 派单；.build-c20-fix 隔离 |
+| C9 | 修 C++20 两处 -Werror 告警（原生构建） | 子 agent `dda051c0` | `tests/bento/bench_bento_bc.cpp`、`tests/media/test_rtcp.cpp`、`tests/media/CMakeLists.txt`、`cmake/Go2CppTests.cmake` | 原生 build 0 error + ctest 396/0/8 + 默认 17 不变 | running | `2c9e17e3` | 01:00 检查：RTCP fixture 已修，注释/验证待完成 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
 | UA | 抖音第四轮功能黑盒测试 | 子 agent `e8ee9805` | `docs/reports/douyin-user-bugs-4a-*`（不 commit） | 10 类覆盖 + 截图 ≥10 + 问题清单 | 失败（无报告） | - | 留 28 张截图；服务已清理；原因未知 |
@@ -67,7 +67,7 @@
 | 2026-12-02 | 所有阶段性任务验收统一按「大任务 1」口径 | 各任务各自定标准 | 用户明确要求：验收证据密度/可复跑/变异/性能五轮/未做项理由必须齐全；子 agent 验证要能直接支撑验收 | 标准文档 `docs/longrun/acceptance-standard-2026-12-02.md`；子 agent 汇报须附自检表 |
 | 2026-12-02 | UI 部分按「全功能多场景覆盖」标准验收 | 只跑主流程 e2e | 用户明确要求：全部功能多场景覆盖、尽量全面模拟用户行为、几乎零问题 | 标准 `docs/longrun/ui-coverage-standard-2026-12-02.md`（四维：页面/角色/设备/场景 + 断言基线）；U8 专项执行 |
 | U8 | UI 全功能多场景覆盖矩阵 | 子 agent `87da0f3d` | `scripts/ui_matrix.py`、`docs/reports/ui-coverage-2026-12-02.md` | `ui_matrix.py` → 105/0/5 + 变异 + e2e | 完成（已验收） | `042af114` 等 10 笔 | 我复跑 105/0（shots=11）；18 页×4 角色×3 设备×3 场景 |
-| F9 | 修 U8 P2/P3（上传提示/举报 toast/在线单位） | 子 agent `bd3ee121` | `static/app.js`、`scripts/ui_matrix.py`、`scripts/verify_u8_fix.py` | `verify_u8_fix.py` → checks≥3/0 + ui_matrix 105/0/≤2 | 派单中 | - | 00:55 派单；30093 隔离 |
+| F9 | 修 U8 P2/P3（上传提示/举报 toast/在线单位） | 子 agent `bd3ee121` | `static/app.js`、`scripts/ui_matrix.py`、`scripts/verify_u8_fix.py` | `verify_u8_fix.py` → checks≥3/0 + ui_matrix 105/0/≤2 | running | `1dbb15c6`/`3c0e5164`/`401dfc19`/`fdb2128a` | 01:00 检查：3 修 + 脚本已提交，验证中 |
 
 ## 风险登记
 
