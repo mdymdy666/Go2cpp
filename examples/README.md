@@ -30,6 +30,7 @@
 | --- | --- | --- | --- |
 | `config/config_hot_reload.cpp` | `ConfigVar<T>` + 校验器 + INI 加载 + `StartWatcher` 热更新 | 示例 + `src/config/config.cpp` + 4 个 reflect 源文件 | [README](config/README.md) |
 | `reflect/reflect_json_demo.cpp` | `GO2CPP_REFLECT_FIELD` 字段枚举 + JSON 文本编解码往返 | 示例 + `src/reflect/{type,json,compress,codec}.cpp` | [README](reflect/README.md) |
+| `compress/flate_demo.cpp` | flate 压缩→解压→逐字节比对 + 压缩比断言 | 示例 + `src/compress/*.cpp` | [README](compress/README.md) |
 | `bufio/reader_demo.cpp` | Reader.ReadLine + Scanner 逐行读，CRLF/空行边界 | 示例 + `src/bufio/bufio.cpp` | [README](bufio/README.md) |
 | `hash/sha256_demo.cpp` | SHA-256 一次性摘要 + 流式摘要，与 FIPS 向量对拍 | 示例 + `src/hash/{sha256,hash}.cpp` | [README](hash/README.md) |
 | `encoding/hex_base64_demo.cpp` | hex 大小写兼容往返 + std/raw-url base64 往返 | 示例 + `src/encoding/{hex,base64}.cpp` | [README](encoding/README.md) |
@@ -54,6 +55,14 @@ mkdir -p .build-example-reflect && g++ -std=c++17 -O2 -Iinclude \
   src/reflect/codec.cpp -pthread \
   -o .build-example-reflect/reflect_json_demo
 ./.build-example-reflect/reflect_json_demo
+
+# compress：flate 压缩 -> 解压 -> 逐字节比对
+mkdir -p .build-example-compress && g++ -std=c++17 -O2 -Iinclude \
+  examples/compress/flate_demo.cpp src/compress/compress.cpp \
+  src/compress/deflater.cpp src/compress/inflater.cpp \
+  src/compress/errors.cpp src/error/legacy.cpp src/hash/crc32.cpp src/hash/hash.cpp -pthread \
+  -o .build-example-compress/flate_demo
+./.build-example-compress/flate_demo
 
 # bufio：Reader.ReadLine + Scanner 逐行读
 mkdir -p .build-example-bufio && g++ -std=c++17 -O2 -Iinclude \
