@@ -833,6 +833,37 @@ async def case_profile(s):
     check("profile", s.role, s.device, "normal", "他人主页关注/私信/拉黑", ok,
           f"follow={has_follow} dm={has_dm} block={has_block}")
 
+    # 被拉黑/拉黑对方：拉黑后按钮变「取消拉黑」，再取消恢复（净效果为零）。
+    # 用按钮文案作为状态同步锚点，避免 render 未完成时二次点击又发一次拉黑。
+    block_btn = "[data-action='block'][data-id='1']"
+    await s.page.click(block_btn)
+    blocked = False
+    try:
+        await s.page.wait_for_function(
+            """(sel) => {
+              const el = document.querySelector(sel);
+              return el && el.textContent.includes('取消拉黑');
+            }""", arg=block_btn, timeout=6000)
+        blocked = True
+    except Exception:
+        blocked = False
+    toast = await s.page.evaluate(
+        "() => (document.querySelector('.toast') || {}).textContent || ''")
+    await s.page.click(block_btn)
+    restored = False
+    try:
+        await s.page.wait_for_function(
+            """(sel) => {
+              const el = document.querySelector(sel);
+              return el && !el.textContent.includes('取消');
+            }""", arg=block_btn, timeout=6000)
+        restored = True
+    except Exception:
+        restored = False
+    check("profile", s.role, s.device, "boundary", "拉黑/取消拉黑状态切换",
+          blocked and restored,
+          f"blocked={blocked} restored={restored} toast={toast.strip()[:16]}")
+
 
 async def case_live_list(s):
     """live：游客看列表、登录后开播表单、空列表空态。"""
@@ -1097,7 +1128,9 @@ async def case_polling(s):
     page = s.page
 
     def on_request(req):
-        if "/api/notifications" in req.url:
+        # 只统计消息页 4s 轮询（limit=50）；全局未读轮询是 30s 一次（limit=1），
+        # 它不属于页面轮询，混进来会把「离开停止」误判为失败。
+        if "/api/notifications?limit=50" in req.url:
             hits.append(req.url)
 
     page.on("request", on_request)
