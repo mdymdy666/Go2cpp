@@ -149,7 +149,7 @@ PATH=/usr/local/go/bin:$PATH go build -gcflags='-m -m -l' -o /tmp/gc-analysis-bi
 - **找环**：Tarjan SCC（O(V+E)），SCC 大小 >1 或自环即命中；命中后要求环上至少一条边被 `//go2cpp:weak` 标注，否则 **`file:line: unsupported: 循环引用未标注` 并拒绝生成**（不静默生成会泄漏的代码）。
 - **标注语法**：字段级 `//go2cpp:weak`（标在字段声明上一行）或类型级 `//go2cpp:weak`（该类型所有出边降为 weak）。
 - **误报/漏报**：类型图有环但实例无环 → 保守拒绝（可接受）；经 `interface{}` / `unsafe` 间接持有 → 类型图覆盖不到，归入 M12 拒绝或要求显式标注。
-- **现状**：`tools/go2cpp-transpile/gc_model.go:154 gcCheckCycles` 已实现「struct 指针字段环 → unsupported」，是策略 1 的拒绝子集；标注解析尚未实现（PoC 范围外）。
+- **现状**：`tools/go2cpp-transpile/gc_model.go:156 gcCheckCycles` 已实现「struct 指针字段环 → unsupported」，是策略 1 的拒绝子集；标注解析尚未实现（PoC 范围外）。
 
 ### 4.2 策略 2（次优）：弱引用约定 —— 父 `shared_ptr` / 子 `weak_ptr` 模式化生成
 
