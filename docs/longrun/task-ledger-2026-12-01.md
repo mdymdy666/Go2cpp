@@ -7,9 +7,10 @@
 
 | # | 任务 | 负责 | 文件边界 | 验收命令 | 状态 | commit | 备注 |
 |---|---|---|---|---|---|---|---|
-| B1 | 转译器 GC 所有权 PoC | 子 agent B | `tools/go2cpp-transpile/**`、`docs/plans/transpiler-*` | `bash run_golden.sh` → `checks>=210 failures=0` | 进行中 | - | 2026-12-01 15:35 派单 |
+| B1 | 转译器 GC 所有权 PoC | 子 agent `ea5a51ef` | `tools/go2cpp-transpile/**`、`docs/plans/transpiler-*` | `bash run_golden.sh` → `checks=218 failures=0` | 完成（已验收） | `8eaabae9` | 旁路 `-gc-model`；纯 shared_ptr 对照，未接主流程 |
 | A2 | GC 分类表 + 逃逸分析 | 子 agent `9590b1c6` | `docs/plans/gc-memory-model-2026-12-01.md` | `grep -c '^| M'` = 12 + `-gcflags=-m` 对齐 ≥10 变量 | running | - | 2026-12-01 15:50 派单；只读 tools |
 | C3 | 项目组织（go.work/internal） | 子 agent `c30af744` | `/tmp/wt-org`（worktree，feat/org） | `bash run_org.sh` + `go vet/test` + 负向退出码≠0 | running | - | 2026-12-01 15:50 派单；主树只读 |
+| D1 | GC 分配计数 + ASan/LSan + 吞吐 | 子 agent `36def7c6` | `testdata/gc_alloc/**`、`scripts/gc_perf.sh`、`docs/plans/gc-perf-evidence-*` | `bash gc_perf.sh` → new 次数 + LSan 0 + 5 轮中位 | running | - | 2026-12-01 15:55 派单；补 B1 缺口 |
 | A1 | 抖音第三轮 8 bug 复核 | 待派 | `user/modules/app/douyin/**` | `python3 scripts/e2e_flow.py` → 0 错误 | 待派 | `4bb301f9`/`98add0bf` | 8 bug 已修并本地+公网验证，差 e2e 基线复核 |
 | C1 | 库侧 examples 续（error/container/json） | 待派 | `examples/**`、`examples/README.md` | `g++ ... && ./demo` → rc=0 + 变异红绿 | 暂停 | `207b86a4`/`d70a281e`/`266fb002` | hash/encoding/bufio/compress 已完成，余模块排队 |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
@@ -22,6 +23,7 @@
 | 2026-12-01 | 子 agent 用 `subagent`（新上下文）而非 fork | `subagent_fork` | 避免继承旧对话与循环输出；新上下文只读文档更干净 | prompt 必须自包含（真树/边界/验收全写死） |
 | 2026-12-01 | 授权子 agent 自己 commit（指名文件） | 父 agent 代 commit | 子 agent 产出在自己的 worktree/同一树，代 commit 易扫进别人改动 | 父验收时用 `git show --stat` 查边界 |
 | 2026-12-01 | 3 个 agent 并行（B1 主树 tools、A2 主树 docs、C3 独立 worktree） | 串行派 | 用户要求 GC 先行多阶段分析；三者文件集不相交：B1 写 tools+gc 文档，A2 只写 gc-memory-model 文档，C3 在 /tmp/wt-org | 合并时只 cherry-pick C3 的 feat/org；冲突面 = 0（不同文件） |
+| 2026-12-01 | B1 的 shared_ptr PoC 不接主流程 | 直接接 `cppType` Pointer 分支 | 用户明确禁止全量 RC；B1 的纯 shared_ptr 只作对照，接主流程要先有 A2 的 M1–M12 分类表 | 接主流程改为「按分类分派」的独立任务，等 A2 交付后派 |
 
 ## 风险登记
 
@@ -33,3 +35,4 @@
 | 子 agent 自建定时任务失败（depth 限制） | 中 | 少一条自动推进 | 汇报里允许跳过；由我下一轮补派 |
 | C3 worktree 与主树 HEAD 漂移导致 cherry-pick 冲突 | 中 | 合并返工 | 固定从 e866b95b 建 worktree；合并前先 `git log` 对齐 |
 | 三个 agent 同时跑 go build 抢 2 核 | 高 | 耗时翻倍 | A2 不跑构建、C3 不跑 run_golden；B1 独占 run_golden |
+| B1 的 PoC 是「全量 shared_ptr」方向，与用户分类要求相反 | 高 | 若误接主流程等于引入全量 RC | 台账与汇报明确标注「仅对照」；主流程接入由 A2 分类表驱动 |
