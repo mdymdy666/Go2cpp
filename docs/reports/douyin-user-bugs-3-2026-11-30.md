@@ -33,7 +33,7 @@
 | BUG-14 个人页无稍后再看入口 | ✅ 已修 | `e14f7d3a` | 个人页新增 `#/history?tab=later` |
 
 **复核汇总**：后端 `total=8 passed=8 failed=0`；UI `total=16 passed=16 failed=0`，`CONSOLE_ERRORS=0 PAGE_ERRORS=0`。
-本表由 2026-12-01 接任 agent 在本地 30011 端口实测填写；当天公网服务未启动（用户要求不再常驻）。
+本表由 2026-12-01 接任 agent 在本地 30011 端口实测填写；同日已在公网 30001 复验 16/16（见第七节），验完即关闭（用户要求不常驻）。
 
 ---
 
@@ -229,3 +229,18 @@
 ---
 
 *报告完。所有结论均来自 2026-11-30 当轮 Playwright headless 实际操作与截图；未读取项目代码、文档或数据库。*
+
+
+---
+
+## 七、公网复验（2026-12-01，部署 → 16/16 → 关闭）
+
+- **部署版本**：`4bb301f9`（二进制由 `e14f7d3a` 构建，static 取最新 `app.js/styles.css/index.html` + 本地 `data/douyin.db`）。
+- **首跑结果**：UI `16/16 PASS`，但 `CONSOLE_ERRORS=11`——11 个 `/media/covers/*.jpg` 返回 404。
+- **根因**：部署包只打包了二进制 + 3 个静态文件 + db，**没带 media 差量**；本地 media 3752 videos / 1905 covers，服务器 3715 / 1887，缺的正是本地测试上传产生的封面（新 db 记录引用了服务器上不存在的文件）。
+- **处置**：`rsync -a --ignore-existing data/media/ root@…:/opt/douyin/user/modules/app/douyin/data/media/` 补传 71 MB（37 videos + 18 covers）；抽查 `a2e089d43f58b116`、`2c2d93636e553d6c`、`c0356222dc1d3b10` 三个封面均 `200`。
+- **复跑结果**：`16/16 PASS`、`CONSOLE_ERRORS=0 PAGE_ERRORS=0`，含取关、403、夜间对比度、断网、上传→转码→发布→feed、三类通知。
+- **收尾**：`pkill -x douyin` + `pgrep -x douyin` → `no_douyin`，30001 无监听（已关闭，不常驻）。
+- **教训（写入部署清单）**：以后部署必须同步 `data/media/` 差量（`rsync --ignore-existing`），否则新 db 引用的封面/视频在服务器 404；仅打包 db 不够。
+
+*公网复验证据：`CONSOLE_ERRORS=0 PAGE_ERRORS=0 SUMMARY total=16 passed=16 failed=0`。*
