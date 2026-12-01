@@ -28,7 +28,7 @@
 | F2 | 修 P2-1：播放统计不增长 | 子 agent `7a070f4a` | `static/app.js`、`server/handlers.cpp`、`store/dao*`、`scripts/verify_play_count.py` | `verify_play_count.py` → 11/0；e2e 0 错误 | 完成（已验收） | `342a64b5` | 我复跑 11/0 + e2e 0/0/0；变异 2/3 failures 红 |
 | F3 | 修 P3：返回按钮 / 通知跳转 / 自己视频关注 | 子 agent `58c238dc` | `static/app.js`、`styles.css`、`scripts/verify_ux3.py`、`model/models.h`、`store/dao.cpp` | `verify_ux3.py` → 29/0 + ninja 8/8 + e2e 0/0/0 | 完成（已验收） | `e99dcef7` | 我复跑 29/0 + e2e 0/0/0；P3-2 复核为误报 |
 | U5 | 抖音第五轮回归复测 | 子 agent `ac9d57f9` | `docs/reports/douyin-user-bugs-5-2026-12-01.md` | 4 组 20 操作 + 报告 84 行 + 截图 15 | 完成（已验收） | - | 18/20 通过；我复跑三脚本 17/0、11/0、29/0；2 项 P3 交 F4 |
-| F4 | 修第五轮 P3：搜索内联关注 + 通知延迟 | 子 agent `b70b9d3b` | `static/app.js`、`styles.css`（如需）、`server/handlers.cpp`（如需） | `verify_r6.py` → 搜索关注可点 + 评论 5s 内未读 +1 + 变异 | running | - | 20:01 检查：app.js/styles.css 已改、verify_r6.py 已建，未提交 |
+| F4 | 修第五轮 P3：搜索内联关注 + 通知延迟 | 子 agent `b70b9d3b` | `static/app.js`、`styles.css`、`scripts/verify_r6.py` | `verify_r6.py` → 13/0 + e2e 0/0/0 | 完成（已验收） | `595521a8` | 我复跑 13/0 + e2e；根因=前端只在 render 拉取 |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
 
 ## 决策记录
