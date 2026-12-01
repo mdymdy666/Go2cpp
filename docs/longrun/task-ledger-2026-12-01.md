@@ -18,7 +18,7 @@
 | R1 | 工业级 Go 转译器/非 GC 生态调研 | 子 agent `6500d11d` | `docs/plans/gc-industry-survey-2026-12-01.md` | 200 行 + 16 项目 + 20 URL | 完成（已验收） | `1cdae820` | 结论：无现成替代；TinyGo leaking / xyproto go2cpp 均不满足 |
 | D1 | GC 分配计数 + ASan/LSan + 吞吐 | 子 agent `36def7c6` | `testdata/gc_alloc/**`、`scripts/gc_perf.sh`、`docs/plans/gc-perf-evidence-*` | `bash gc_perf.sh` → new 次数 + LSan 0 + 5 轮中位 | 完成（已验收） | `0b01501d` | `checks=9 failures=0`；3 vs 0 次 new；B 组 27.6×；cycle_leak 80B 如实报 |
 | A1 | 抖音第三轮 8 bug 复核 | 待派 | `user/modules/app/douyin/**` | `python3 scripts/e2e_flow.py` → 0 错误 | 待派 | `4bb301f9`/`98add0bf` | 8 bug 已修并本地+公网验证，差 e2e 基线复核 |
-| C1 | 库侧 examples 续（error/container/json） | 待派 | `examples/**`、`examples/README.md` | `g++ ... && ./demo` → rc=0 + 变异红绿 | 暂停 | `207b86a4`/`d70a281e`/`266fb002` | hash/encoding/bufio/compress 已完成，余模块排队 |
+| C1 | 库侧 examples 续（error/container） | 子 agent `50144357` | `examples/**`、`examples/README.md` | `g++ ... && ./demo` → rc=0 + 变异红绿 | 完成（已验收） | `100110c3` | error/container 已补；余 json/os 等排队 |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
 
 ## 决策记录

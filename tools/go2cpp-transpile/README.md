@@ -161,6 +161,8 @@ drained false
 
 ## 7. 下一刀（P1 第三刀建议）
 
+> **已冻结（2026-12-01 退役）**：本节是退役前的后续计划，**不再实施**，仅作历史记录。
+
 1. **`case <-time.After(d)`**：放开 `import "time"` 的最小映射，`time.After` -> `go::AfterCase`，
    `time.Second` -> `go::Second`（`time.go.hpp` 已具备）；
 2. **`defer close(ch)`**：`go2cpp::defer`（需 `mutable` lambda 捕获）；
@@ -171,6 +173,8 @@ drained false
 7. **API 冻结**：把 `Scheduler::spawn`、`Chan<T>`、`Select/SelectCase/SelectResult`、`defer`、`ErrorPtr` 写进编译门禁清单，防 README 式 API 漂移（P0 §5 风险 1）。
 
 ## 多包（Phase B）
+
+> **已冻结（2026-12-01 退役）**：Phase B 之后的扩展计划随退役一并停止；本节只描述已实现能力。
 
 Phase B 起支持一个 module 内的多包工程，示例见 `testdata/multipkg`。
 
