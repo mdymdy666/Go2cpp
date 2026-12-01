@@ -24,7 +24,7 @@
 | `sdl_render` | 真实 SDL 窗口 + vsync 渲染延迟 | 独立 CMake + 主构建 | [README](sdl_render/README.md) |
 | `bounded_queue` | 有界队列背压与 RSS 稳定性 | `build_and_run.sh` 直编（链接主构建库） | [README](bounded_queue/README.md) |
 
-## 单文件直编（config / reflect / distributed / hash / encoding / error / container）
+## 单文件直编（config / reflect / distributed / hash / encoding / error / container / os）
 
 | 示例 | 验证什么 | 源文件（含模块实现） | README |
 | --- | --- | --- | --- |
@@ -37,6 +37,7 @@
 | `distributed/metadata_store_demo.cpp` | 内存 `MetadataStore` 的 Put/Get/List/Watch/Delete | 示例 + `src/distributed/metadata_store.cpp` | [README](distributed/README.md) |
 | `error/error_chain_demo.cpp` | NewError + Wrap 错误链，`Is` 身份匹配 + `UnwrapAll` 逐层展开 | 示例 + `src/error/legacy.cpp` | [README](error/README.md) |
 | `container/unified_map_demo.cpp` | `UnifiedMap` 插入/查找/遍历/erase（`std::unordered_map` 别名，header-only） | 示例（无 `src/` 源文件） | [README](container/README.md) |
+| `os/file_env_demo.cpp` | `Setenv`→`Getenv` 往返 + `WriteFile`→`ReadFile` 往返与临时文件清理 | 示例 + `src/os/{file,config}.cpp` + `src/config/{config,config_codec}.cpp` + `src/reflect/json.cpp` | [README](os/README.md) |
 
 以下命令均从仓库根目录执行，**不需要 CMake**；输出目录 `.build-example-*` 已被 `.gitignore` 忽略：
 
@@ -103,6 +104,14 @@ mkdir -p .build-example-container && g++ -std=c++17 -O2 -Iinclude \
   examples/container/unified_map_demo.cpp -pthread \
   -o .build-example-container/unified_map_demo
 ./.build-example-container/unified_map_demo
+
+# os：环境变量 Setenv/Getenv 往返 + WriteFile/ReadFile 往返（含临时文件清理）
+mkdir -p .build-example-os && g++ -std=c++17 -O2 -Iinclude \
+  examples/os/file_env_demo.cpp src/os/file.cpp src/os/config.cpp \
+  src/config/config.cpp src/config/config_codec.cpp src/reflect/json.cpp \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread \
+  -o .build-example-os/file_env_demo
+./.build-example-os/file_env_demo
 ```
 
 ### 不补示例：debug（书面理由）
