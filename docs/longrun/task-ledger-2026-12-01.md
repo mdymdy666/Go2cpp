@@ -21,6 +21,8 @@
 | C1 | 库侧 examples 续（error/container） | 子 agent `50144357` | `examples/**`、`examples/README.md` | `g++ ... && ./demo` → rc=0 + 变异红绿 | 完成（已验收） | `100110c3` | error/container 已补；余 json/os 等排队 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
+| UA | 抖音第四轮功能黑盒测试 | 子 agent `e8ee9805` | `docs/reports/douyin-user-bugs-4a-*`（不 commit） | 10 类覆盖 + 截图 ≥10 + 问题清单 | 派单中 | - | 17:52 派单；端口 30010 + 独立 DB 副本 |
+| UB | 抖音第四轮体验/性能测试 | 子 agent `7640da68` | `docs/reports/douyin-user-bugs-4b-*`（不 commit） | 性能 ≥5 轮中位 + 两视口截图 + 问题清单 | 派单中 | - | 17:52 派单；端口 30011 + 独立 DB 副本 |
 | C2 | C++20 升级评估 + 协程试点 | 待派 | `docs/plans/cpp20-*`、`tests/cpp20/**`、`cmake/`（只加选项） | `g++ -std=c++20 -fcoroutines` 编译 + `ctest -R cpp20` | 未开始 | - | 三线文档线 C 任务 B |
 
 ## 决策记录
@@ -36,6 +38,7 @@
 | 2026-12-01 | 维持自研分类模型，不引入外部 GC/转译器 | 换 TinyGo/llgo/xyproto/go2cpp | R1 一手证据：TinyGo 只有 leaking/none，llgo 默认 bdwgc，xyproto/go2cpp 只支持简单样例且无内存模型 | 继续 M1–M12；M9 与 Swift/Rust/WinRT 同构；先写「只读闭包不得判 M4」回归 |
 | 2026-12-01 | 按 `f2b07664` 砍 L1（全自动完备）保 L2（受限子集+标注+RC） | 继续承诺全自动 | 用户决策：全程序所有权推断不可判定，工业界也无人做到；承诺 L1 等于骗人 | 转译器改为三档 A 自动 / B 需标注 / C 拒绝；先做分类器与 need-annotation 诊断；E3 的 M4 回归仍属 A/B 判定核心 |
 | 2026-12-01 | 放弃 GC 方向并退役转译器（`gc-abandoned` + `retire-prompt`） | 继续做三档分类器 | 用户决策「太难了，放弃」：工业无完备实现、所有权推断不可判定、GC 运行时工程量大 | E4（三档分类器）取消；转译器收口为「值语义子集」并退役归档；资源回流库+抖音 |
+| 2026-12-01 | 全面优先抖音，库侧 examples 暂停 | 继续 C6 补 logging/frame 示例 | 用户指令：接下来格外重视 bug 与功能正确性，让子 agent 完全从用户角度提 bug/性能/体验 | UA/UB 两路黑盒测试并行（30010/30011、独立 DB 副本、media symlink 只读）；C6 暂缓 |
 
 ## 风险登记
 
