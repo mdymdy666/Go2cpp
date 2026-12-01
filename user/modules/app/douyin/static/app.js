@@ -2226,7 +2226,7 @@ function dmDialogHtml() {
   const peer = state.dmPeerUser || { id: state.dmPeer, nickname: '用户' };
   return `<div class="page-head"><div>
       <button class="ghost-btn" type="button" data-action="dm-back">← 返回会话</button>
-      <h1>${esc(peer.nickname)}</h1><p>私信已读/新消息约 4 秒轮询同步</p>
+      <h1>${esc(peer.nickname)}</h1><p>私信已读/新消息约 2 秒轮询同步</p>
     </div></div>
     <div class="dm-dialog" id="dmList">${dmMessagesHtml()}</div>
     <form class="comment-form" id="dmForm">
@@ -2309,13 +2309,13 @@ async function refreshDmTab() {
   return true;
 }
 
-/// F5：私信 tab 驻留轮询 4s（≤5s 验收）。无 WS 推送通道，轮询是唯一不引入新依赖的方案。
+/// F5：私信 tab 驻留轮询 2s（验收上限 5s，给无头浏览器定时器抖动留余量）。
 function startDmPolling() {
   stopDmPolling();
   state.dmTimer = window.setInterval(() => {
     if (document.visibilityState !== 'visible') return;
     refreshDmTab().catch(() => { /* 轮询失败静默重试 */ });
-  }, 4000);
+  }, 2000);
 }
 
 function stopDmPolling() {
