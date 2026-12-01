@@ -107,7 +107,10 @@ const state = {
   dmPeer: 0,
   dmPeerUser: null,
   dmMessages: [],
+  dmDraft: '',
   dmTimer: 0,
+  // F5：详情页分享需要作者 id / 标题，视频页加载时缓存，避免分享弹窗再查一次。
+  lastVideo: null,
   blockedIds: [],
   isAdmin: false,
   adminTab: 'queue',
@@ -659,6 +662,7 @@ async function videoPage(route) {
   const watched = watchState || {};
   const watchLater = Boolean(watched.watch_later);
   const user = userOf(video);
+  state.lastVideo = video;
   const authorAvatar = user ? avatar(user.nickname, asset(user.avatar)) : avatar(video.author, '');
   const tags = (video.tags || [])
     .map((tag) => `<a class="tag" href="#/topic/${encodeURIComponent(tag)}">#${esc(tag)}</a>`)
@@ -696,7 +700,8 @@ async function videoPage(route) {
       <div class="author-row">
         <a href="#/profile/${video.author_id}">${authorAvatar}</a>
         <div class="who"><b>${esc(video.author)}</b><span>@${esc(user ? user.username : 'user' + video.author_id)}</span></div>
-        ${isMine ? '' : `<button class="ghost-btn" type="button" data-action="follow" data-id="${video.author_id}"
+        ${isMine ? '' : `${AUTH.user ? `<button class="ghost-btn" type="button" data-action="dm-open" data-id="${video.author_id}">私信</button>` : ''}
+          <button class="ghost-btn" type="button" data-action="follow" data-id="${video.author_id}"
           data-following="${following ? 'true' : 'false'}">${following ? '已关注' : '关注'}</button>`}
       </div>
       ${isMine ? `<div class="owner-bar">
@@ -863,9 +868,17 @@ function copyText(text) {
   return Promise.resolve();
 }
 
-function shareVideo(id) {
+async function shareVideo(id) {
+  // F5：站内转发需要真实视频标题与作者；详情页已缓存，直接打开分享时再查一次。
+  let video = state.lastVideo && Number(state.lastVideo.id) === Number(id)
+    ? state.lastVideo : null;
+  if (!video) {
+    try { video = await api(`/api/videos/${id}`); } catch { video = null; }
+  }
   const url = `${location.origin}${location.pathname}#/video/${id}`;
-  const title = document.title || '抖音视频';
+  const title = (video && video.title) || document.title || '抖音视频';
+  const authorId = Number(video && video.author_id) || 0;
+  const canForward = Boolean(AUTH.user) && authorId > 0 && authorId !== Number(AUTH.user.id);
   closeModal();
   const backdrop = document.createElement('div');
   backdrop.id = 'reportModal';
@@ -876,10 +889,11 @@ function shareVideo(id) {
     <div class="share-actions">
       <button class="primary-btn" type="button" data-share="link">复制链接</button>
       <button class="ghost-btn" type="button" data-share="text">复制文案</button>
+      ${canForward ? '<button class="ghost-btn" type="button" data-share="dm">站内转发</button>' : ''}
       ${navigator.share ? '<button class="ghost-btn" type="button" data-share="native">系统分享</button>' : ''}
       <button class="ghost-btn" type="button" data-share="cancel">取消</button>
     </div>
-    <p class="hint">分享链接可直接在浏览器打开；站内转发可在消息页粘贴。</p>
+    <p class="hint">分享链接可直接在浏览器打开；站内转发会打开与作者的私信并预填文案。</p>
   </div>`;
   document.body.appendChild(backdrop);
   backdrop.addEventListener('click', (event) => {
@@ -890,6 +904,18 @@ function shareVideo(id) {
     }
     const mode = button.dataset.share;
     if (mode === 'cancel') { closeModal(); return; }
+    if (mode === 'dm') {
+      if (!AUTH.user) { closeModal(); toast('请先登录'); location.hash = '#/login'; return; }
+      const text = `分享视频：${title} ${url}`;
+      state.msgTab = 'dm';
+      state.dmPeer = authorId;
+      state.dmPeerUser = null;
+      state.dmMessages = [];
+      state.dmDraft = text;
+      closeModal();
+      location.hash = `#/messages?dm=${authorId}&text=${encodeURIComponent(text)}`;
+      return;
+    }
     if (mode === 'native') {
       navigator.share({ title, text: `${title} ${url}`, url }).catch(() => {});
       closeModal();
@@ -1154,6 +1180,7 @@ async function profilePage(route) {
            <button class="ghost-btn" type="button" data-action="logout">退出登录</button>`
         : `<button class="primary-btn" type="button" data-action="follow" data-id="${id}"
              data-following="${user.is_following ? 'true' : 'false'}">${user.is_following ? '已关注' : '关注'}</button>
+            ${AUTH.user ? `<button class="ghost-btn" type="button" data-action="dm-open" data-id="${id}">私信</button>` : ''}
            <button class="ghost-btn" type="button" data-action="block" data-id="${id}"
              data-blocked="${state.blockedIds.includes(Number(id)) ? 'true' : 'false'}">${state.blockedIds.includes(Number(id)) ? '取消拉黑' : '拉黑'}</button>`}
       <button class="ghost-btn" type="button" data-action="profile-share" data-id="${id}">分享主页</button>
@@ -2002,8 +2029,26 @@ function updateUnreadBadge(count) {
   dot.textContent = n > 9 ? '9+' : String(n);
 }
 
-async function messagesPage() {
+async function messagesPage(route) {
   if (!AUTH.token) return loginPrompt('登录后查看消息');
+  // F5：以 URL 为准处理私信会话，刷新/直达也能恢复；?text= 用于站内转发预填。
+  const dmParam = route && route.query ? route.query.get('dm') : null;
+  if (dmParam) {
+    const peer = Number(dmParam) || 0;
+    state.msgTab = 'dm';
+    if (peer > 0 && peer !== state.dmPeer) {
+      state.dmPeer = peer;
+      state.dmPeerUser = null;
+      state.dmMessages = [];
+    }
+    const draft = route.query.get('text');
+    if (draft) state.dmDraft = draft;
+  } else {
+    state.dmPeer = 0;
+    state.dmPeerUser = null;
+    state.dmMessages = [];
+    state.dmDraft = '';
+  }
   const data = await api(`/api/notifications?limit=50`);
   state.notifications = data.items || [];
   state.notifUnread = Number(data.unread) || 0;
@@ -2150,19 +2195,23 @@ function dmMessagesHtml() {
   }).join('');
 }
 
-function dmListHtml() {
+function dmThreadsHtml() {
   const items = state.conversations || [];
+  if (!items.length) {
+    return emptyView('信', '还没有私信', '在个人主页或视频作者处点「私信」发起会话。', '');
+  }
+  return `<div class="dm-list">${items.map((item) => `<button class="notif dm-item" type="button"
+      data-action="open-dm" data-id="${item.user_id}">
+      ${avatar(item.nickname, asset(item.avatar))}
+      <div class="notif-body"><p><b>${esc(item.nickname)}</b> ${esc(item.last_message)}</p>
+      <time>${timeAgo(item.last_at)}</time></div>
+      ${item.unread ? `<span class="unread-dot">${item.unread > 99 ? '99+' : item.unread}</span>` : ''}
+    </button>`).join('')}</div>`;
+}
+
+function dmListHtml() {
   const notifUnread = Number(state.notifUnread) || 0;
   const dmUnread = Number(state.conversationUnread) || 0;
-  const list = items.length
-    ? `<div class="dm-list">${items.map((item) => `<button class="notif dm-item" type="button"
-        data-action="open-dm" data-id="${item.user_id}">
-        ${avatar(item.nickname, asset(item.avatar))}
-        <div class="notif-body"><p><b>${esc(item.nickname)}</b> ${esc(item.last_message)}</p>
-        <time>${timeAgo(item.last_at)}</time></div>
-        ${item.unread ? `<span class="unread-dot">${item.unread > 99 ? '99+' : item.unread}</span>` : ''}
-      </button>`).join('')}</div>`
-    : emptyView('信', '还没有私信', '在个人主页或视频作者处发起私信。', '');
   return `<div class="page-head"><div><h1>消息</h1><p>通知与私信</p></div>
       <span class="count">私信未读 ${dmUnread}</span></div>
     <div class="seg" id="msgSeg">
@@ -2170,18 +2219,18 @@ function dmListHtml() {
       <button class="active" type="button" data-action="msg-tab" data-tab="dm">私信 ${dmUnread}</button>
     </div>
     ${state.isAdmin ? '<p style="padding:0 16px"><a class="link-btn" href="#/admin/review">进入审核后台 →</a></p>' : ''}
-    ${list}`;
+    <div id="dmThreads">${dmThreadsHtml()}</div>`;
 }
 
 function dmDialogHtml() {
   const peer = state.dmPeerUser || { id: state.dmPeer, nickname: '用户' };
   return `<div class="page-head"><div>
       <button class="ghost-btn" type="button" data-action="dm-back">← 返回会话</button>
-      <h1>${esc(peer.nickname)}</h1><p>WS 断线降级：每 30 秒轮询一次私信</p>
+      <h1>${esc(peer.nickname)}</h1><p>私信已读/新消息约 4 秒轮询同步</p>
     </div></div>
     <div class="dm-dialog" id="dmList">${dmMessagesHtml()}</div>
     <form class="comment-form" id="dmForm">
-      <input id="dmInput" type="text" maxlength="500" placeholder="发私信…" autocomplete="off">
+      <input id="dmInput" type="text" maxlength="500" placeholder="发私信…" autocomplete="off" value="${esc(state.dmDraft || '')}">
       <button class="primary-btn" type="submit">发送</button>
     </form>`;
 }
@@ -2201,7 +2250,11 @@ async function loadDialog(peerId) {
 
 async function refreshDialogOnly() {
   if (!state.dmPeer) return;
-  const data = await api(`/api/messages/${state.dmPeer}?limit=50&mark_read=0`);
+  if (!state.route || state.route.name !== 'messages' || state.msgTab !== 'dm') return;
+  // F5：会话打开即视为已读，轮询用默认 mark_read=1，避免未读数常驻。
+  const data = await api(`/api/messages/${state.dmPeer}?limit=50`);
+  if (!state.route || state.route.name !== 'messages' || state.msgTab !== 'dm') return;
+  if (Number(state.dmPeer) !== Number(data.peer && data.peer.id)) return;
   state.dmMessages = data.items || [];
   const list = $('#dmList');
   if (list) list.innerHTML = dmMessagesHtml();
@@ -2212,6 +2265,8 @@ async function sendDm(form) {
   const content = (input && input.value ? input.value : '').trim();
   if (!content) return;
   if (!state.dmPeer) return;
+  const button = form ? form.querySelector('button[type="submit"]') : null;
+  if (button) button.disabled = true;
   try {
     await api('/api/messages', {
       method: 'POST',
@@ -2219,28 +2274,48 @@ async function sendDm(form) {
       body: JSON.stringify({ to_user_id: state.dmPeer, content }),
     });
     if (input) input.value = '';
+    state.dmDraft = '';
     await loadDialog(state.dmPeer);
     const list = $('#dmList');
     if (list) list.innerHTML = dmMessagesHtml();
-    const view = $('#view');
+    // 回会话列表时必须重新拉取，不能复用发送前的旧列表。
+    state.conversations = null;
     const pageHeadCount = $('.page-head .count');
     if (pageHeadCount) pageHeadCount.textContent = '私信未读 0';
+    const view = $('#view');
     if (view) view.scrollTop = view.scrollHeight;
+    toast('已发送', 'ok');
   } catch (error) {
     toast('发送失败：' + error.message, 'err');
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
+async function refreshDmTab() {
+  if (!AUTH.token || !state.route || state.route.name !== 'messages') return false;
+  if (state.msgTab !== 'dm') return false;
+  if (state.dmPeer > 0) {
+    await refreshDialogOnly();
+    return true;
+  }
+  await loadConversations();
+  const box = $('#dmThreads');
+  if (box) box.innerHTML = dmThreadsHtml();
+  const count = $('.page-head .count');
+  if (count) count.textContent = `私信未读 ${state.conversationUnread || 0}`;
+  const tab = document.querySelector('[data-action="msg-tab"][data-tab="dm"]');
+  if (tab) tab.textContent = `私信 ${state.conversationUnread || 0}`;
+  return true;
+}
+
+/// F5：私信 tab 驻留轮询 4s（≤5s 验收）。无 WS 推送通道，轮询是唯一不引入新依赖的方案。
 function startDmPolling() {
   stopDmPolling();
-  state.dmTimer = window.setInterval(async () => {
-    if (!AUTH.token || !state.route || state.route.name !== 'messages') return;
-    if (state.msgTab !== 'dm') return;
-    try {
-      if (state.dmPeer > 0) await refreshDialogOnly();
-      else await loadConversations();
-    } catch { /* 轮询失败静默重试 */ }
-  }, 30000);
+  state.dmTimer = window.setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    refreshDmTab().catch(() => { /* 轮询失败静默重试 */ });
+  }, 4000);
 }
 
 function stopDmPolling() {
@@ -3025,7 +3100,7 @@ async function render() {
     if (route.name === 'video') html = await videoPage(route);
     else if (route.name === 'profile') html = await profilePage(route);
     else if (route.name === 'search') html = await searchPage(route);
-    else if (route.name === 'messages') html = await messagesPage();
+    else if (route.name === 'messages') html = await messagesPage(route);
     else if (route.name === 'publish') html = await publishPage();
     else if (route.name === 'settings') html = await settingsPage();
     else if (route.name === 'notify-settings') html = await notifySettingsPage();
@@ -3088,6 +3163,17 @@ function afterRender(route) {
       event.preventDefault();
       sendDm(event.target);
     });
+    // F5：站内转发预填只消费一次；把 ?text= 从地址栏去掉，避免刷新后覆盖用户编辑。
+    if (state.dmDraft) {
+      const input = $('#dmInput');
+      if (input) input.value = state.dmDraft;
+      state.dmDraft = '';
+      if (state.dmPeer > 0 && route.query && route.query.get('text')) {
+        history.replaceState(null, '', `#/messages?dm=${state.dmPeer}`);
+      }
+    }
+    const view = $('#view');
+    if (view && $('#dmList')) view.scrollTop = view.scrollHeight;
     startDmPolling();
     startMessagesPolling();
   }
@@ -3381,26 +3467,48 @@ document.addEventListener('click', (event) => {
       }
       break;
     }
+    case 'dm-open': {
+      const peer = Number(trigger.dataset.id) || 0;
+      if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; break; }
+      if (!peer) break;
+      state.msgTab = 'dm';
+      state.dmPeer = peer;
+      state.dmPeerUser = null;
+      state.dmMessages = [];
+      state.dmDraft = '';
+      location.hash = `#/messages?dm=${peer}`;
+      break;
+    }
     case 'msg-tab': {
       state.msgTab = trigger.dataset.tab === 'dm' ? 'dm' : 'notif';
       state.dmPeer = 0;
       state.dmPeerUser = null;
+      state.dmMessages = [];
+      state.dmDraft = '';
       state.conversations = null;
-      render();
+      if (location.hash !== '#/messages') location.hash = '#/messages';
+      else render();
       break;
     }
-    case 'open-dm':
+    case 'open-dm': {
+      const peer = Number(trigger.dataset.id) || 0;
       state.msgTab = 'dm';
-      state.dmPeer = Number(trigger.dataset.id) || 0;
+      state.dmPeer = peer;
       state.dmPeerUser = null;
+      state.dmMessages = [];
+      state.dmDraft = '';
       state.conversations = null;
-      render();
+      location.hash = `#/messages?dm=${peer}`;
       break;
+    }
     case 'dm-back':
       state.dmPeer = 0;
       state.dmPeerUser = null;
       state.dmMessages = [];
-      render();
+      state.dmDraft = '';
+      state.conversations = null;
+      if (location.hash !== '#/messages') location.hash = '#/messages';
+      else render();
       break;
     case 'report':
       openReportDialog(trigger.dataset.type || 'video', Number(trigger.dataset.id) || 0,
