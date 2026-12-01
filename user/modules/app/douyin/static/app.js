@@ -933,7 +933,7 @@ async function shareVideo(id) {
       <button class="primary-btn" type="button" data-share="link">复制链接</button>
       <button class="ghost-btn" type="button" data-share="text">复制文案</button>
       ${canForward ? '<button class="ghost-btn" type="button" data-share="dm">站内转发</button>' : ''}
-      ${navigator.share ? '<button class="ghost-btn" type="button" data-share="native">系统分享</button>' : ''}
+      <button class="ghost-btn" type="button" data-share="native">系统分享</button>
       <button class="ghost-btn" type="button" data-share="cancel">取消</button>
     </div>
     <p class="hint">分享链接可直接在浏览器打开；站内转发会打开与作者的私信并预填文案。</p>
@@ -960,8 +960,34 @@ async function shareVideo(id) {
       return;
     }
     if (mode === 'native') {
-      navigator.share({ title, text: `${title} ${url}`, url }).catch(() => {});
+      const shareText = `${title} ${url}`;
+      // P3-2：不支持 Web Share 的浏览器（多数桌面端/无头环境）也要给明确反馈。
+      if (typeof navigator.share !== 'function') {
+        closeModal();
+        copyText(shareText).then(
+          () => toast('当前浏览器不支持系统分享，已复制链接，可直接粘贴分享', 'ok'),
+          () => toast('当前浏览器不支持系统分享', 'err'));
+        return;
+      }
+      let pending;
+      try {
+        pending = navigator.share({ title, text: shareText, url });
+      } catch (error) {
+        pending = Promise.reject(error);
+      }
       closeModal();
+      Promise.resolve(pending).then(
+        () => toast('已调起系统分享', 'ok'),
+        (error) => {
+          // 用户主动取消不算失败；其它错误回退复制链接，保证还有可用的分享路径。
+          if (error && error.name === 'AbortError') {
+            toast('已取消系统分享');
+            return;
+          }
+          copyText(shareText).then(
+            () => toast('系统分享不可用，已复制链接，可直接粘贴分享', 'err'),
+            () => toast('系统分享不可用', 'err'));
+        });
       return;
     }
     const payload = mode === 'text' ? `${title} ${url}` : url;
