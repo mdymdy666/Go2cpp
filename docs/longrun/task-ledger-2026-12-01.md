@@ -31,7 +31,7 @@
 | F11 | 修第九轮 P3（Enter 发送/⚑ 对比度） | 子 agent `91ed1213` | `static/app.js`、`styles.css`、`scripts/verify_u10_fix.py` | `verify_u10_fix.py` → 12/0 + F10 21/0 + U8 109/0 + e2e 0/0/0 | 完成（已验收） | `17f7ade1`/`e514fe1c`/`d89e5c39` | 我复跑 12/0 与 ui_matrix 109/0/0 |
 | U11 | 抖音第十轮黑盒（F11 复测 + 快照） | 子 agent `80ff2042` | `docs/reports/douyin-user-bugs-10-2026-12-02.md` | 14 操作 + 报告 68 行 + 截图 10 | 完成（已验收） | - | 12/12 通过；唯一 P3-1 ⚑ 对比度交 F12 |
 | F12 | 提升 ⚑ 对比度（0.9 + 底/描边） | 子 agent `904942f2` | `static/styles.css`、`scripts/verify_u10_fix.py` | `verify_u10_fix.py` → 12/0 + ui_matrix 109/0/0 + e2e | 完成（已验收） | `968d6b5c` | 我复跑 12/0（C1 opacity 0.9/bg/border）与 ui_matrix 109/0/0 |
-| C12 | 库侧 frame 模块示例 | 子 agent `21acb684` | `examples/frame/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 派单中 | - | 02:42 派单；frame_codec 往返 + 篡改校验 |
+| C12 | 库侧 frame 模块示例 | 子 agent `21acb684` | `examples/frame/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `73a15a69` | 我复跑：27B 往返、payload/checksum 篡改均 checksum-mismatch(7) |
 | C11 | CI 双标准（C++17/20 matrix） | 子 agent `47c426f1` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | CI matrix 结构 + 本地 configure 探测 | 完成（已验收） | `e3287106` | PyYAML 解析通过；matrix cxx_std 17/20；远程 Actions 未跑 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
