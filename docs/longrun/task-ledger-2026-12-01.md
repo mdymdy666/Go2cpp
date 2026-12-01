@@ -33,6 +33,7 @@
 | F12 | 提升 ⚑ 对比度（0.9 + 底/描边） | 子 agent `904942f2` | `static/styles.css`、`scripts/verify_u10_fix.py` | `verify_u10_fix.py` → 12/0 + ui_matrix 109/0/0 + e2e | 完成（已验收） | `968d6b5c` | 我复跑 12/0（C1 opacity 0.9/bg/border）与 ui_matrix 109/0/0 |
 | C12 | 库侧 frame 模块示例 | 子 agent `21acb684` | `examples/frame/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `73a15a69` | 我复跑：27B 往返、payload/checksum 篡改均 checksum-mismatch(7) |
 | U12 | 全量抖音回归快照（17 脚本汇总） | 子 agent `11089adb` | `docs/reports/status-2026-12-02.md` | 17/17 EXIT=0 + 16 脚本 341/0 + e2e 0/0/0 | 完成（已验收） | - | 我抽验 verify_u8_fix 4/0；无进程、端口空闲 |
+| C13 | Windows/MSVC 构建验证 | 子 agent `6c7186f2` | `docs/plans/cpp20-windows-msvc-2026-12-02.md` | MSVC 17/20 构建结果 + 阻塞点 | 派单中 | - | 03:22 派单；Windows 侧复制源码验证 |
 | C11 | CI 双标准（C++17/20 matrix） | 子 agent `47c426f1` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | CI matrix 结构 + 本地 configure 探测 | 完成（已验收） | `e3287106` | PyYAML 解析通过；matrix cxx_std 17/20；远程 Actions 未跑 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
