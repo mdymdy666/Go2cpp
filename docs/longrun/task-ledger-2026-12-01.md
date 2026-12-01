@@ -35,7 +35,7 @@
 | U12 | 全量抖音回归快照（17 脚本汇总） | 子 agent `11089adb` | `docs/reports/status-2026-12-02.md` | 17/17 EXIT=0 + 16 脚本 341/0 + e2e 0/0/0 | 完成（已验收） | - | 我抽验 verify_u8_fix 4/0；无进程、端口空闲 |
 | C13 | Windows/MSVC 构建验证 | 子 agent `6c7186f2`（崩溃，协调者接手） | `docs/plans/cpp20-windows-msvc-2026-12-02.md` | MSVC 17/20 构建 + 测试运行 | 完成（已验收） | - | 17/20 均 0 error；bufio 252863/0；C13 崩溃后我补跑 build20 |
 | C14 | MSVC 7 个测试 exe 全跑 + ctest | 子 agent `fcd92b2b` | `docs/plans/cpp20-windows-msvc-2026-12-02.md` | 5 exe rc=0（1,287,393 checks/0）+ ctest 0 tests | 完成（已验收） | `8c3610e8` | 我抽验 rpc_api 184/0；tunnel×2 跳过；ctest 未注册非失败 |
-| C15 | CI windows-build 升级 | 子 agent `d2af8bbf` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | windows-build job + 5 exe + YAML 校验 | 派单中 | - | 04:02 派单；远程未验证 |
+| C15 | CI windows-build 升级 | 子 agent `d2af8bbf` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | windows-build job + 5 exe + YAML 校验 | 完成（本地校验，远程未验证） | `4992114f` | 我复验 YAML：6 jobs、windows-build 5 steps、vcvars64 回退 |
 | C11 | CI 双标准（C++17/20 matrix） | 子 agent `47c426f1` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | CI matrix 结构 + 本地 configure 探测 | 完成（已验收） | `e3287106` | PyYAML 解析通过；matrix cxx_std 17/20；远程 Actions 未跑 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
