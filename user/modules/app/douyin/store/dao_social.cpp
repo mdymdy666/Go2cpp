@@ -637,25 +637,37 @@ bool Dao::AddNotification(std::int64_t user_id, std::string_view type,
         return false;
     }
     const std::string type_text(type);
-    // P2-8 去重键：
+    // P2-8 去重键 + F19 时间窗：
     //  - 视频审核：作者 + 视频（发布与管理员审核两条路径可能各写一条，合并成一条）；
-    //  - 互动类：接收者 + type + 触发者 + 视频（同一人反复点赞/回复不再刷屏）；
+    //  - 互动类（点赞/评论/回复/关注）：接收者 + type + 触发者 + 视频，
+    //    只在 kInteractionDedupeWindowSec 内合并；超出窗口重新插入，
+    //    否则同一人第二次互动会被永久吞掉（U28/F16 回归 r6）。
     //  - system 与评论审核（video_id=0）不去重，避免吞掉不同回执/不同评论的处理结果。
+    constexpr std::int64_t kInteractionDedupeWindowSec = 300;
     const bool review_target = type_text == "review" && video_id > 0;
-    const bool dedupe = review_target ||
-                        (type_text != "review" && type_text != "system");
+    const bool interaction = type_text != "review" && type_text != "system";
     std::int64_t existing_id = 0;
-    if (dedupe) {
-        storage::Result<storage::Rows> existing = review_target
-            ? m_db.raw()->Query(
-                  "SELECT id FROM notifications WHERE user_id = ? AND type = 'review' "
-                  "AND IFNULL(video_id, 0) = ? ORDER BY id DESC LIMIT 1",
-                  user_id, video_id)
-            : m_db.raw()->Query(
-                  "SELECT id FROM notifications WHERE user_id = ? AND type = ? "
-                  "AND IFNULL(actor_id, 0) = ? AND IFNULL(video_id, 0) = ? "
-                  "ORDER BY id DESC LIMIT 1",
-                  user_id, type_text, actor_id, video_id);
+    if (review_target) {
+        storage::Result<storage::Rows> existing = m_db.raw()->Query(
+            "SELECT id FROM notifications WHERE user_id = ? AND type = 'review' "
+            "AND IFNULL(video_id, 0) = ? ORDER BY id DESC LIMIT 1",
+            user_id, video_id);
+        if (!existing) {
+            m_last_error = existing.Err().ToString();
+            return false;
+        }
+        auto rows = std::move(existing).Value();
+        if (rows.Next()) {
+            existing_id = rows.Int64(0);
+        }
+    } else if (interaction) {
+        storage::Result<storage::Rows> existing = m_db.raw()->Query(
+            "SELECT id FROM notifications WHERE user_id = ? AND type = ? "
+            "AND IFNULL(actor_id, 0) = ? AND IFNULL(video_id, 0) = ? "
+            "AND created_at >= strftime('%s','now') - ? "
+            "ORDER BY id DESC LIMIT 1",
+            user_id, type_text, actor_id, video_id,
+            kInteractionDedupeWindowSec);
         if (!existing) {
             m_last_error = existing.Err().ToString();
             return false;
@@ -666,7 +678,7 @@ bool Dao::AddNotification(std::int64_t user_id, std::string_view type,
         }
     }
     if (existing_id > 0) {
-        // 合并：刷新正文与时间，并重新点亮未读（用户应看到最新一次互动）。
+        // 窗口内合并：刷新正文与时间，并重新点亮未读（用户应看到最新一次互动）。
         auto merged = m_db.raw()->Exec(
             "UPDATE notifications SET content = ?, "
             "created_at = strftime('%s','now'), is_read = 0 WHERE id = ?",

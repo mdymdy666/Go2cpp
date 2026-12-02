@@ -5,15 +5,19 @@
   A. 搜索「橘猫日记」→ 用户 tab → 结果卡内 [data-action="follow"] 存在 → 点击变「已关注」
      且卡片粉丝数 +1 → 再点取关变「关注」且粉丝数回落（不误跳主页）。
   B. user01 评论 user02 的 #/video/2 → user02 停留在消息页，≤5s 内未读 +1 且列表出现
-     一条评论前不存在的「评论了你的视频」通知（依赖消息页 4s 轮询）。
+     一条评论前不存在的「评论了你的视频」通知（依赖消息页 4s 轮询）；复跑时用 R6_DB
+     把旧通知时间前移到 300s 窗口外，验证「窗口外第二次互动重新通知」，再连发一次
+     验证「300s 窗口内合并不新增」。
   C. 全程无页面 JS 未捕获异常（pageerror）。
 
 用法：python3 user/modules/app/douyin/scripts/verify_r6.py
 前置：douyin --serve 运行在 127.0.0.1:30080（数据副本），账号 user01/user02/Passw0rd!。
+      BASE 指定服务地址；R6_DB 指定该副本的 douyin.db（用于把旧通知移出 300s 窗口）。
 输出：checks=N failures=0，退出码 0（全过）/ 1（有失败）。
 """
 import asyncio
 import os
+import sqlite3
 import sys
 import time
 import traceback
@@ -26,6 +30,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:30080")
+DB_PATH = os.environ.get("R6_DB", "")
 PASSWORD = "Passw0rd!"
 checks = []
 js_errors = []
@@ -167,8 +172,68 @@ async def case_guest(browser):
         await context.close()
 
 
+def expire_comment_notifications(db_path):
+    """把 user01→user02/video2 的评论通知时间前移 301s，制造「300s 去重窗口外」。
+
+    r6 复跑时，上一次留下的通知若仍在窗口内，服务端会合并而不新增，
+    消息页看不到新行；这里显式把旧通知挪出窗口，保证断言的是
+    「窗口外第二次互动必须重新通知」，而不是依赖两次运行的间隔。
+    """
+    con = sqlite3.connect(str(db_path), timeout=10)
+    try:
+        con.execute("PRAGMA busy_timeout = 5000")
+        cursor = con.execute(
+            "UPDATE notifications SET created_at = strftime('%s','now') - 301 "
+            "WHERE user_id = 2 AND type = 'comment' AND actor_id = 1 AND video_id = 2")
+        con.commit()
+        return cursor.rowcount
+    finally:
+        con.close()
+
+
+async def wait_new_comment_notification(page, ids_before, unread_before, deadline_sec=5.4):
+    """等消息页 ≤5.4s 出现评论前不存在的评论通知且未读 +1。
+
+    返回 (ok, detail)；ok=True 表示「新行 + 未读 +1 + 文案对」三者同时成立。
+    """
+    deadline = time.time() + deadline_sec
+    got = False
+    detail = ""
+    unread = unread_before
+    while time.time() < deadline:
+        unread, _ = await read_unread(page)
+        rows = await notification_rows(page)
+        new_rows = [row for row in rows if row["id"] not in ids_before]
+        new_text = new_rows[0]["text"] if new_rows else ""
+        detail = (f"unread={unread} new={new_text[:40]!r} "
+                  f"new_count={len(new_rows)}")
+        if unread == unread_before + 1 and new_rows and "评论了你的视频" in new_text:
+            got = True
+            break
+        await page.wait_for_timeout(100)
+    return got, detail
+
+
+async def post_comment(page, content):
+    """登录态 page 在 user02 的 #/video/2 发一条顶层评论，返回提交耗时（秒）。"""
+    await page.goto(BASE + "/#/video/2")
+    await page.wait_for_selector("#commentForm", timeout=20000)
+    await page.wait_for_selector("#commentInput", timeout=10000)
+    await page.fill("#commentInput", content)
+    started = time.time()
+    await page.click("#commentForm button[type='submit']")
+    # 成功路径会清空输入框；超时也继续按时间窗断言，避免把网络慢误判成功能失败。
+    try:
+        await page.wait_for_function(
+            "() => { const i = document.querySelector('#commentInput');"
+            " return i && i.value.trim() === ''; }", timeout=8000)
+    except PlaywrightTimeoutError:
+        pass
+    return time.time() - started
+
+
 async def case_b(browser):
-    """P3-2：评论后消息页驻留 ≤5s 自动出现新通知与未读 +1。"""
+    """P3-2：二次互动。300s 窗口内合并、窗口外重新通知。"""
     ctx2 = await browser.new_context(
         viewport={"width": 1280, "height": 900},
         extra_http_headers={"X-Forwarded-For": "10.66.2.2"},
@@ -192,42 +257,56 @@ async def case_b(browser):
         print(f"INFO user02 初始 {before_text!r}, 通知 {len(rows_before)} 条")
 
         await login(page1, "user01")
-        await page1.goto(BASE + "/#/video/2")
-        await page1.wait_for_selector("#commentForm", timeout=20000)
-        await page1.wait_for_selector("#commentInput", timeout=10000)
-        content = "R6-B 评论 " + str(int(time.time()))
-        await page1.fill("#commentInput", content)
+        # 第一轮：把历史评论通知挪出窗口 → 本次评论必须产生新通知。
+        if DB_PATH:
+            moved = expire_comment_notifications(DB_PATH)
+            print(f"INFO 第一轮前：{moved} 条历史评论通知已移出 300s 窗口")
+        else:
+            print("WARN 未设置 R6_DB，无法把历史通知移出窗口；B1/B2 可能受上次运行影响")
         t0 = time.time()
-        await page1.click("#commentForm button[type='submit']")
-        # 等评论提交完成（成功路径会清空输入框）。
-        try:
-            await page1.wait_for_function(
-                "() => { const i = document.querySelector('#commentInput');"
-                " return i && i.value.trim() === ''; }", timeout=8000)
-        except PlaywrightTimeoutError:
-            pass
+        await post_comment(page1, "R6-B1 评论 " + str(int(time.time())))
+        got1, detail1 = await wait_new_comment_notification(page2, ids_before, before)
+        elapsed1 = time.time() - t0
+        unread1, _ = await read_unread(page2)
+        check("B1 窗口外评论 ≤5s 未读 +1", got1 and unread1 == before + 1,
+              f"before={before} after={unread1} {detail1}")
+        check("B2 窗口外评论 ≤5s 出现新评论通知", got1 and elapsed1 <= 5.0,
+              f"elapsed={elapsed1:.2f}s {detail1}")
+        if not got1:
+            return
+        ids_after1 = {row["id"] for row in await notification_rows(page2)}
+        unread_before2, _ = await read_unread(page2)
 
-        deadline = t0 + 5.4
-        got = False
-        detail = ""
-        unread = before
-        while time.time() < deadline:
-            unread, _ = await read_unread(page2)
-            rows = await notification_rows(page2)
-            new_rows = [row for row in rows if row["id"] not in ids_before]
-            new_text = new_rows[0]["text"] if new_rows else ""
-            detail = (f"elapsed={time.time() - t0:.2f}s unread={unread} "
-                      f"new={new_text[:50]!r} new_count={len(new_rows)}")
-            if unread == before + 1 and new_rows and "评论了你的视频" in new_text:
-                got = True
-                break
-            await page2.wait_for_timeout(100)
-        elapsed = time.time() - t0
-        final_unread, _ = await read_unread(page2)
-        check("B1 ≤5s 未读数 +1", got and final_unread == before + 1,
-              f"before={before} after={final_unread} {detail}")
-        check("B2 ≤5s 出现评论前不存在的新评论通知", got and elapsed <= 5.0,
-              f"elapsed={elapsed:.2f}s {detail}")
+        # 第二轮：把第一轮通知也挪出窗口 → 第二次互动必须再次产生新通知。
+        if DB_PATH:
+            moved = expire_comment_notifications(DB_PATH)
+            print(f"INFO 第二轮前：{moved} 条评论通知已移出 300s 窗口")
+        t0 = time.time()
+        await post_comment(page1, "R6-B2 评论 " + str(int(time.time())) + "2")
+        got2, detail2 = await wait_new_comment_notification(
+            page2, ids_after1, unread_before2)
+        elapsed2 = time.time() - t0
+        unread2, _ = await read_unread(page2)
+        check("B3 第二次互动（窗口外）新增通知且未读 +1",
+              got2 and unread2 == unread_before2 + 1,
+              f"before={unread_before2} after={unread2} {detail2}")
+        check("B4 第二次互动（窗口外）≤5s 出现新行", got2 and elapsed2 <= 5.0,
+              f"elapsed={elapsed2:.2f}s {detail2}")
+        if not got2:
+            return
+        rows_after2 = await notification_rows(page2)
+        ids_after2 = {row["id"] for row in rows_after2}
+
+        # 第三轮：不挪时间 → 300s 窗口内合并，不得新增通知行。
+        await post_comment(page1, "R6-B3 评论 " + str(int(time.time())) + "3")
+        await page2.wait_for_timeout(4500)  # 跨过消息页 4s 轮询
+        rows_after3 = await notification_rows(page2)
+        ids_after3 = {row["id"] for row in rows_after3}
+        unread3, _ = await read_unread(page2)
+        check("B5 300s 窗口内重复评论合并不新增通知",
+              ids_after3 == ids_after2 and len(rows_after3) == len(rows_after2),
+              f"ids={len(ids_after2)}->{len(ids_after3)} "
+              f"rows={len(rows_after2)}->{len(rows_after3)} unread={unread3}")
     finally:
         await ctx1.close()
         await ctx2.close()
