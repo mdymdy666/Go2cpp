@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
-"""L1 直播前端验证（headless）：开播 → 观看 → 弹幕 → 结束。"""
+"""L1 直播前端验证（headless）：开播 → 观看 → 弹幕 → 结束。
+
+BASE 环境变量指定服务地址，默认 http://127.0.0.1:30080。
+"""
 import asyncio
+import os
 import sys
 
 from playwright.async_api import async_playwright
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-BASE = "http://127.0.0.1:30080"
+BASE = os.environ.get("BASE", "http://127.0.0.1:30080")
 checks = []
 errors = []
 
