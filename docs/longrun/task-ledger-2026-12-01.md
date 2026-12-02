@@ -65,6 +65,7 @@
 | U28 | F14/F16/F18 后全量回归（20 脚本） | 子 agent `e0601cfb` | `docs/reports/regression-2026-12-02.md` | 合计 checks ≥300 / failures 0 | 完成（已验收） | - | 355 checks/6 failures：5 断言已定位（F16 过度去重 1、旧硬编码 3、过时文案 1），无功能性退化 |
 | F19 | 修 F16 过度去重 + 旧脚本硬编码/过时断言 | 子 agent `046f06eb` | `store/dao_social.cpp`、4 个 verify 脚本 | r6 窗口断言 + u7/u9/f6/f13 全绿 + f16 22/0 | 完成（已验收） | `c0d7becc`/`7917c300`/`2a409897` | 我复跑 f16 22/0、r6 16/0（隔离同副本）、u7 14/0、u9 23/0、f6 17/0、f13 12/0 |
 | U29 | F19 后全量回归复核 | 子 agent `d5b26fed` | `docs/reports/regression-f19-2026-12-02.md` | 20 脚本合计 ≥350 / 0 failures | 完成（已验收） | - | **403 checks / 0 failures / 20 exit=0**；U28 的 6 failures 全清零，无新退化 |
+| F20 | 修详情自动播放/游客点赞回跳/分享站内转发 | 子 agent `4d8b6315` | `static/app.js`、`scripts/verify_f20.py` | verify_f20 ≥6/0 + play_count 11/0 + U8 109/0 + e2e | 派单中 | - | 17:02 派单；A 报告剩余 3 个 P2 |
 
 ## 记录：脚本默认二进制过期的风险（2026-12-02 16:52）
 
