@@ -60,7 +60,8 @@
 | P1 | 公网直播启动（30001→30080 隧道） | 协调者 | 阿里云 8.148.80.173、GatewayPorts clientspecified | `/healthz` 200、首页 200、m3u8 200 | 完成（本机实测） | - | 15:0x；SSH -R + 本地 douyin/MediaMTX/ffmpeg；占位流非摄像头 |
 | U26 | 直播间多用户并发真实场景验收 | 子 agent `ce800387` | `scripts/verify_live_concurrency.py`、`docs/reports/live-concurrency-*` | 3 context 并发：在线数/弹幕互见/结束同步/无错误 | running | - | 15:20 检查：编写脚本中 |
 | U27-A | 真实用户测试 A（日常使用全流程） | 子 agent `5f3f19a6` | `docs/reports/user-test-A-daily-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | running | - | 15:20 派单；30010 隔离；测试中 |
-| U27-B | 真实用户测试 B（主播/创作者） | 子 agent `390cb8ba` | `docs/reports/user-test-B-creator-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | running | - | 15:20 派单；30011 隔离；测试中 |
+| U27-B | 真实用户测试 B（主播/创作者） | 子 agent `390cb8ba` | `docs/reports/user-test-B-creator-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | 完成（已验收） | - | 30011；20 操作 19 通过；P2-1 通知跳错、P2-2 发布禁用无说明；报告 68 行 |
+| F14 | 修 B 测试 P2/P3（通知跳转/发布提示/举报按钮/转码状态） | 子 agent `1a64b6d7` | `static/app.js`、`server/**`、`scripts/verify_f14.py` | verify_f14 ≥4/0 + 发布守卫/U8/e2e 回归 | 派单中 | - | 15:30 派单；P2-1 通知带 video_id |
 | U27-C | 真实用户测试 C（并发多用户） | 子 agent `d4bff933` | `docs/reports/user-test-C-concurrency-2026-12-02.md` | ≥6 场景（≥3 并发）+ 报告 ≤100 行 | running | - | 15:20 派单；30012 隔离；测试中 |
 
 ## 决策：完成定义变更（2026-12-02 15:17，用户纠正）
