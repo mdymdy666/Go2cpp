@@ -26,6 +26,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -47,7 +48,6 @@ STATIC_DIR = ROOT / "static"
 SCHEMA = ROOT / "store/schema.sql"
 BIN_SRC = ROOT.parents[3] / ".build-p204/user/modules/app/douyin/douyin"
 PASSWORD = "Passw0rd!"
-VIDEO_ID = 100
 PROMPT = "请选择举报原因"
 RECEIPT_PREFIX = "举报已受理"
 
@@ -58,6 +58,26 @@ js_errors = []
 def check(name, ok, detail=""):
     checks.append((name, bool(ok), detail))
     print(("PASS " if ok else "FAIL ") + name + ((" | " + detail) if detail else ""))
+
+
+def pick_published_video(db_path: Path) -> int:
+    """动态选一个已发布且媒体文件存在的作品。
+
+    F19：F15 数据清理会把旧脚本硬编码的作品（#100/#103）置为 deleted，
+    详情页会拿不到 #player / 首用例直接超时；这里按 DB 现状选数据，
+    并要求 media 文件真实存在（播放类用例不再依赖固定 id）。
+    """
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+    try:
+        rows = con.execute(
+            "SELECT id, video_path FROM videos WHERE status = 'published' "
+            "AND IFNULL(video_path, '') <> '' ORDER BY id").fetchall()
+    finally:
+        con.close()
+    for video_id, rel in rows:
+        if (ROOT / "data" / rel).is_file():
+            return int(video_id)
+    raise RuntimeError(f"副本库 {db_path} 没有可用的 published 视频（媒体文件缺失）")
 
 
 def health():
@@ -210,9 +230,9 @@ async def assert_gone(page, label):
     check(f"{label} 提示 3.5s 后黑盒文本定位不可见", not text_visible, detail)
 
 
-async def run_checks(page):
+async def run_checks(page, video_id):
     # ---------- A 未选原因提交 ----------
-    await page.goto(BASE + f"/#/video/{VIDEO_ID}", wait_until="domcontentloaded")
+    await page.goto(f"{BASE}/#/video/{video_id}", wait_until="domcontentloaded")
     await page.wait_for_selector("[data-action=report]", timeout=20000)
     await page.wait_for_timeout(400)
     await page.click("[data-action=report]")
@@ -261,6 +281,10 @@ async def main():
             print(f"FAIL 外部服务 {BASE} 不健康，请检查 F13_BASE")
             return 1
 
+        db_path = Path(os.environ.get("F13_DB", str(WORK / "douyin.db")))
+        video_id = pick_published_video(db_path)
+        print(f"INFO 动态选中 published 作品 #{video_id}（DB {db_path}）")
+
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True, args=["--no-sandbox"])
             ctx = await browser.new_context(viewport={"width": 1280, "height": 860})
@@ -280,7 +304,7 @@ async def main():
             page.on("console", on_console)
 
             await login(page)
-            await run_checks(page)
+            await run_checks(page, video_id)
             check("D1 无页面 JS 异常", not js_errors, "; ".join(js_errors[:3]))
             await browser.close()
     except Exception as error:  # 启动/浏览器异常也要给出明确失败

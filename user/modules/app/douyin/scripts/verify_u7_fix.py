@@ -106,12 +106,16 @@ def seed_notifications(db_path: Path) -> dict:
     一条无 video_id 的 system（验证「无目标也要 toast」）。"""
     conn = sqlite3.connect(db_path)
     try:
-        row = conn.execute(
-            "SELECT id FROM videos WHERE author_id = 2 AND status = 'published'"
-            " ORDER BY id DESC LIMIT 1").fetchone()
-        if row is None:
-            raise RuntimeError("副本库没有 user02 的已发布作品，无法构造审核通知")
-        video_id = int(row[0])
+        candidates = conn.execute(
+            "SELECT id, video_path FROM videos WHERE author_id = 2"
+            " AND status = 'published' ORDER BY id DESC").fetchall()
+        # F19：不硬编码作品 id（F15 清理会把它置 deleted），动态取一个
+        # published 且媒体文件存在的作品；A/B 段跳转与 E 段播放共用该 id。
+        picked = next(((int(cid), rel) for cid, rel in candidates
+                       if (ROOT / "data" / (rel or "")).is_file()), None)
+        if picked is None:
+            raise RuntimeError("副本库没有 user02 的可播放已发布作品，无法构造审核通知")
+        video_id = picked[0]
         now = int(time.time())
         review = conn.execute(
             "INSERT INTO notifications(user_id, type, actor_id, video_id, content,"
@@ -298,7 +302,7 @@ async def case_b(browser, seed: dict) -> None:
     check("B2 无目标历史通知存在", has_system, f"id={seed['system_id']}")
     if has_system:
         await system.click()
-        toasted = await wait_toast(page, "没有可跳转的内容", timeout=6000)
+        toasted = await wait_toast(page, "该通知未关联作品", timeout=6000)
         got = await current_hash(page)
         check("B3 无目标通知有 toast 且不跳转",
               toasted and got == "#/messages", f"hash={got} toast={await toast_text(page)}")
@@ -344,13 +348,13 @@ async def case_cd(browser) -> None:
     await ctx.close()
 
 
-async def case_e(browser) -> None:
+async def case_e(browser, video_id: int) -> None:
     """E：详情页播放 3.5s → 播放数本地 +1，不刷新。"""
     ctx = await browser.new_context(viewport={"width": 1280, "height": 900})
     page = await ctx.new_page()
     watch_errors(page)
     await login(page, "user01")
-    await page.goto(f"{BASE}/#/video/103", wait_until="domcontentloaded")
+    await page.goto(f"{BASE}/#/video/{video_id}", wait_until="domcontentloaded")
     await page.wait_for_selector("[data-play-count]", timeout=20000)
     before = int(await page.get_attribute("[data-play-count]", "data-raw") or 0)
     await page.evaluate(
@@ -396,7 +400,7 @@ async def main() -> int:
             await case_a(browser, seed)
             await case_b(browser, seed)
             await case_cd(browser)
-            await case_e(browser)
+            await case_e(browser, seed["video_id"])
             await browser.close()
         check("F1 无页面 JS 异常", not js_errors, str(js_errors[:3]))
     finally:

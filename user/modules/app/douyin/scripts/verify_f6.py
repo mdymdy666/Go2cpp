@@ -23,6 +23,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -52,6 +53,26 @@ js_errors = []
 def check(name, ok, detail=""):
     checks.append((name, bool(ok), detail))
     print(("PASS " if ok else "FAIL ") + name + ((" | " + detail) if detail else ""))
+
+
+def pick_published_video(db_path: Path) -> int:
+    """动态选一个已发布且媒体文件存在的作品。
+
+    F19：F15 数据清理会把旧脚本硬编码的作品（#100/#103）置为 deleted，
+    详情页会拿不到 #player / 首用例直接超时；这里按 DB 现状选数据，
+    并要求 media 文件真实存在（播放类用例不再依赖固定 id）。
+    """
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+    try:
+        rows = con.execute(
+            "SELECT id, video_path FROM videos WHERE status = 'published' "
+            "AND IFNULL(video_path, '') <> '' ORDER BY id").fetchall()
+    finally:
+        con.close()
+    for video_id, rel in rows:
+        if (ROOT / "data" / rel).is_file():
+            return int(video_id)
+    raise RuntimeError(f"副本库 {db_path} 没有可用的 published 视频（媒体文件缺失）")
 
 
 def http_json(path, method="GET", body=None, token=""):
@@ -215,7 +236,7 @@ async def api_via_page(page, path, method="GET", body=None):
     )
 
 
-async def run_checks(page):
+async def run_checks(page, video_id):
     # ---------- A 青少年模式 ----------
     await page.goto(BASE + "/#/feed", wait_until="domcontentloaded")
     await page.wait_for_selector(".page-head", timeout=20000)
@@ -239,7 +260,7 @@ async def run_checks(page):
     banner_text = await banner.inner_text() if await banner.count() else ""
     check("A5 feed 顶部出现青少年模式提示", await banner.count() == 1 and "青少年模式" in banner_text)
 
-    await page.goto(BASE + "/#/video/100", wait_until="domcontentloaded")
+    await page.goto(f"{BASE}/#/video/{video_id}", wait_until="domcontentloaded")
     await page.wait_for_selector("#player", timeout=20000)
     await page.wait_for_timeout(500)
     banner2 = page.locator(".teen-banner")
@@ -253,7 +274,7 @@ async def run_checks(page):
     check("A8 再次读取 API 仍为开", bool(state["data"] and state["data"].get("enabled")))
 
     # ---------- B 举报默认不选中 ----------
-    await page.goto(BASE + "/#/video/100", wait_until="domcontentloaded")
+    await page.goto(f"{BASE}/#/video/{video_id}", wait_until="domcontentloaded")
     await page.wait_for_selector("[data-action=report]", timeout=20000)
     await page.click("[data-action=report]")
     await page.wait_for_selector("#reportForm", timeout=10000)
@@ -280,7 +301,7 @@ async def run_checks(page):
           f" opacity={state['opacity'] if state else None} text={state['text'] if state else None}")
 
     # ---------- D 系统分享反馈 ----------
-    await page.goto(BASE + "/#/video/100", wait_until="domcontentloaded")
+    await page.goto(f"{BASE}/#/video/{video_id}", wait_until="domcontentloaded")
     await page.wait_for_selector("[data-action=share]", timeout=20000)
     await page.wait_for_timeout(300)
     pre = await toast_state(page)
@@ -313,6 +334,10 @@ async def main():
         http_json("/api/users/me/teen-mode", "PUT",
                   {"enabled": False, "daily_limit_minutes": 40}, token)
 
+        db_path = Path(os.environ.get("F6_DB", str(WORK / "douyin.db")))
+        video_id = pick_published_video(db_path)
+        print(f"INFO 动态选中 published 作品 #{video_id}（DB {db_path}）")
+
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True, args=["--no-sandbox"])
             ctx = await browser.new_context(viewport={"width": 1280, "height": 860})
@@ -332,7 +357,7 @@ async def main():
             page.on("console", on_console)
 
             await login(page)
-            await run_checks(page)
+            await run_checks(page, video_id)
             check("E1 无页面 JS 异常", not js_errors, "; ".join(js_errors[:3]))
             await browser.close()
     except Exception as error:  # 启动/浏览器异常也要给出明确失败

@@ -3,7 +3,8 @@
 """F10（U9）两项真问题修复的 headless + HTTP 验收。
 
 覆盖：
-  A. 未登录在直播间发弹幕 → toast 含「请先登录」且不含 Authorization/Bearer；
+  A. 未登录进直播间：弹幕输入框前置 disabled + placeholder「登录后参与互动」+
+     「去登录」入口，无发送按钮，点击不出现「请先登录」toast（F14 有意行为）；
   B. 开播 + 发弹幕 → button.live-msg-report 计算 opacity >= 0.5 且未被遮挡可点击；
      B5/B6 移动端（390x844 + has_touch）同一按钮仍可点开举报弹窗；
   C. 房间 header「举报直播」→ 弹窗标题「举报直播」→ 提交 → toast 回执 R-；
@@ -301,29 +302,32 @@ async def run_checks() -> None:
         browser = await pw.chromium.launch(
             headless=True, args=["--no-sandbox", "--hide-scrollbars"])
         try:
-            # ---------- A 未登录发弹幕：401 文案不得暴露 Authorization ----------
+            # ---------- A 游客弹幕输入前置禁用（F14 eade145e 有意行为） ----------
+            # F14 起游客不再「输入后点发送才报错」：输入框直接 disabled、
+            # placeholder 改为「登录后参与互动」、旁边给「去登录」，不渲染发送按钮。
             guest_ctx = await new_context(browser, "10.80.0.1")
             guest = await guest_ctx.new_page()
             track_page(guest, "guest")
             await open_room(guest, session_id)
-            await guest.fill("#liveInput", "F10 未登录弹幕")
-            await guest.click("[data-action='live-send']")
-            try:
-                await guest.wait_for_function(
-                    "() => { const el = document.querySelector('#toast');"
-                    " return !!el && el.classList.contains('show')"
-                    " && (el.textContent || '').includes('请先登录'); }",
-                    timeout=8000)
-                got_toast = True
-            except Exception:
-                got_toast = False
+            disabled = await guest.locator("#liveInput").is_disabled()
+            placeholder = (await guest.locator("#liveInput").get_attribute("placeholder")) or ""
+            check("A1 游客弹幕输入框前置 disabled", disabled, f"disabled={disabled}")
+            check("A2 游客输入框 placeholder 含「登录后参与互动」",
+                  "登录后参与互动" in placeholder, f"placeholder={placeholder!r}")
+            send_count = await guest.locator("[data-action='live-send']").count()
+            login_link = guest.locator(".live-input-guest a[href='#/login']")
+            login_count = await login_link.count()
+            login_visible = login_count == 1 and await login_link.is_visible()
+            check("A3 游客无发送按钮且有「去登录」入口",
+                  send_count == 0 and login_visible,
+                  f"send={send_count} login_link={login_count} visible={login_visible}")
+            # 禁用态点击输入框不应产生「请先登录」toast（前置拦截而非事后报错）。
+            await guest.locator("#liveInput").click(force=True)
+            await guest.wait_for_timeout(500)
             toast_text = await guest.evaluate(
                 "() => (document.querySelector('#toast') || {}).textContent || ''")
-            check("A1 未登录发弹幕 toast 含「请先登录」",
-                  got_toast and "请先登录" in toast_text, f"toast={toast_text!r}")
-            check("A2 toast 不含 Authorization/Bearer",
-                  "Authorization" not in toast_text and "Bearer" not in toast_text,
-                  f"toast={toast_text!r}")
+            check("A4 游客点击弹幕区无「请先登录」toast",
+                  "请先登录" not in toast_text, f"toast={toast_text!r}")
             await guest_ctx.close()
 
             # ---------- B 弹幕举报按钮常显且可点 ----------
