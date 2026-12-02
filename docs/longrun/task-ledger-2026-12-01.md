@@ -56,12 +56,12 @@
 | U22 | 弱网复跑 + 总览更新 | 子 agent `66065c8d` | `scripts/verify_hls_mediamtx.py`、`docs/plans/douyin-live-http-*`、`docs/reports/project-status-*` | 正常/弱网各 3 次 + waiting/stalled | 完成（已验收） | `7e109170`/`2061ab3d` | 弱网 sync=1 劣化（冻结 2.5s/10s、起播 5.8s）；建议慢网 sync=2（未改码） |
 | U23 | 文档数字一致性核对 | 子 agent `7a2f18c2` | `docs/reports/doc-consistency-2026-12-02.md` | ≤60 行 + 5 指标 file:line | 完成（已验收） | - | 39 行/8 指标/无硬矛盾；5 条口径已按建议修正 |
 | U24 | 交接文档 + 复跑手册 | 子 agent `06bbb0da` | `docs/reports/handoff-2026-12-02.md` | ≤100 行 + 6 复跑命令 + 5 未做项 | 完成（已验收） | - | 74 行；6 命令 + 15 verify + 8 边界 + 6 建议，数字带来源 |
-| U25 | 真实摄像头采集 + 推流（WHIP→MediaMTX→HLS） | 子 agent `f27d98a7` | `static/app.js`、`scripts/verify_camera.py`、`docs/plans/douyin-live-camera-*` | 假摄像头 headless：videoWidth>0 + HLS 切片 + 观众 currentTime>0.5 | 派单中 | - | 15:12 派单；优先 WHIP，失败退 MediaRecorder 分片 |
+| U25 | 真实摄像头采集 + 推流（WHIP→MediaMTX→HLS） | 子 agent `f27d98a7` | `static/app.js`、`scripts/verify_camera.py`、`docs/plans/douyin-live-camera-*` | 3 context 并发 + 真实设备用户复查 | running | - | 15:20 检查：已追加并发+用户复查要求，测试中 |
 | P1 | 公网直播启动（30001→30080 隧道） | 协调者 | 阿里云 8.148.80.173、GatewayPorts clientspecified | `/healthz` 200、首页 200、m3u8 200 | 完成（本机实测） | - | 15:0x；SSH -R + 本地 douyin/MediaMTX/ffmpeg；占位流非摄像头 |
-| U26 | 直播间多用户并发真实场景验收 | 子 agent `ce800387` | `scripts/verify_live_concurrency.py`、`docs/reports/live-concurrency-*` | 3 context 并发：在线数/弹幕互见/结束同步/无错误 | 派单中 | - | 15:17 派单；用户要求「并发真实场景才算完成」 |
-| U27-A | 真实用户测试 A（日常使用全流程） | 子 agent `5f3f19a6` | `docs/reports/user-test-A-daily-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | 派单中 | - | 15:20 派单；30010 隔离 |
-| U27-B | 真实用户测试 B（主播/创作者） | 子 agent `390cb8ba` | `docs/reports/user-test-B-creator-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | 派单中 | - | 15:20 派单；30011 隔离 |
-| U27-C | 真实用户测试 C（并发多用户） | 子 agent `d4bff933` | `docs/reports/user-test-C-concurrency-2026-12-02.md` | ≥6 场景（≥3 并发）+ 报告 ≤100 行 | 派单中 | - | 15:20 派单；30012 隔离 |
+| U26 | 直播间多用户并发真实场景验收 | 子 agent `ce800387` | `scripts/verify_live_concurrency.py`、`docs/reports/live-concurrency-*` | 3 context 并发：在线数/弹幕互见/结束同步/无错误 | running | - | 15:20 检查：编写脚本中 |
+| U27-A | 真实用户测试 A（日常使用全流程） | 子 agent `5f3f19a6` | `docs/reports/user-test-A-daily-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | running | - | 15:20 派单；30010 隔离；测试中 |
+| U27-B | 真实用户测试 B（主播/创作者） | 子 agent `390cb8ba` | `docs/reports/user-test-B-creator-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | running | - | 15:20 派单；30011 隔离；测试中 |
+| U27-C | 真实用户测试 C（并发多用户） | 子 agent `d4bff933` | `docs/reports/user-test-C-concurrency-2026-12-02.md` | ≥6 场景（≥3 并发）+ 报告 ≤100 行 | running | - | 15:20 派单；30012 隔离；测试中 |
 
 ## 决策：完成定义变更（2026-12-02 15:17，用户纠正）
 
