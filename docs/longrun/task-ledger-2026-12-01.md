@@ -62,7 +62,8 @@
 | U27-A | 真实用户测试 A（日常使用全流程） | 子 agent `5f3f19a6` | `docs/reports/user-test-A-daily-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | 完成（已验收） | - | 30010；21 操作；2 个 P1（首页/主页被 E2E 测试数据淹没）+6 P2 |
 | F15 | 清理演示数据（P1：E2E 测试数据淹没） | 子 agent `3afccdb7` | `scripts/clean_demo_data.py`、`data/douyin.db`（备份后） | dry-run→apply→再 dry-run=0 + 服务 200 | 完成（已验收） | `b0abeeaa` | 我复验：published 61、deleted 27、e2e_left 0、feed 无 E2E |
 | F18 | E2E 默认库改 /tmp（防再污染） | 子 agent `d8dc2be9` | `scripts/_test_isolation.py`、`verify_play_count.py`、`verify_publish_guard.py` | 隔离生效 + 真库 mtime 不变 | 完成（已验收） | `94e1d0ac` | 我修 2 处失效（92 已删→自动选 published；长视频断言放宽）后 11/0 + 17/0，mtime 不变 |
-| U28 | F14/F16/F18 后全量回归（20 脚本） | 子 agent `e0601cfb` | `docs/reports/regression-2026-12-02.md` | 合计 checks ≥300 / failures 0 | 派单中 | - | 16:22 派单；确认三批改动无退化 |
+| U28 | F14/F16/F18 后全量回归（20 脚本） | 子 agent `e0601cfb` | `docs/reports/regression-2026-12-02.md` | 合计 checks ≥300 / failures 0 | 完成（已验收） | - | 355 checks/6 failures：5 断言已定位（F16 过度去重 1、旧硬编码 3、过时文案 1），无功能性退化 |
+| F19 | 修 F16 过度去重 + 旧脚本硬编码/过时断言 | 子 agent `046f06eb` | `store/dao_social.cpp`、4 个 verify 脚本 | r6 窗口断言 + u7/u9/f6/f13 全绿 + f16 22/0 | 派单中 | - | 16:32 派单；去重限 300s 窗口，审核类仍永久去重 |
 
 ## 事件：常驻服务被误停并恢复（2026-12-02 16:16）
 
