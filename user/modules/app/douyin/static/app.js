@@ -2437,9 +2437,11 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '') {
   const cameraBtn = live && isHost
     ? `<button class="ghost-btn live-camera-btn" type="button" data-action="live-camera"
         data-id="${id}" id="liveCameraBtn">摄像头开播</button>` : '';
-  // F10/P2-2：房间级举报入口常驻 header；与弹幕级 live_message 举报并存。
-  const reportLiveBtn = `<button class="ghost-btn live-report-btn" type="button" data-action="report"
-    data-type="live_session" data-id="${id}" data-label="${esc(room.title)}">举报直播</button>`;
+  // F14/P3-2：房间级举报只在直播中显示；已结束场次不能再举报（弹幕级举报不受影响）。
+  const reportLiveBtn = live
+    ? `<button class="ghost-btn live-report-btn" type="button" data-action="report"
+    data-type="live_session" data-id="${id}" data-label="${esc(room.title)}">举报直播</button>`
+    : '';
   const input = live
     ? `<div class="live-input"><input id="liveInput" maxlength="200" placeholder="发弹幕…" />
         <button class="primary-btn" type="button" data-action="live-send" data-id="${id}">发送</button></div>`
