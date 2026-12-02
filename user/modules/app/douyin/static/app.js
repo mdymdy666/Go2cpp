@@ -3557,6 +3557,7 @@ async function publishPage() {
         <button class="primary-btn" type="submit" id="publishSubmit" disabled>上传并保存草稿</button>
         <button class="ghost-btn" type="button" data-action="publish-video" id="publishToFeed"
           ${state.publishVideoId ? '' : 'disabled'} data-id="${state.publishVideoId}">发布到 Feed</button>
+        <span class="hint" id="publishFeedHint" role="status">先点“上传并保存草稿”，再点“发布到 Feed”</span>
         <button class="ghost-btn" type="button" data-action="reset-publish">重新选择</button>
       </div>
     </form>`;
@@ -3582,6 +3583,14 @@ function syncPublishButtons() {
   if (toFeed) {
     toFeed.disabled = !state.publishVideoId;
     toFeed.title = state.publishVideoId ? '' : '请先上传并保存草稿';
+  }
+  // F14/P2-2：title 只有悬停可见；按钮旁常驻一行可见文案，明确「先上传、再发布」两步。
+  const feedHint = $('#publishFeedHint');
+  if (feedHint) {
+    feedHint.textContent = state.publishVideoId
+      ? `草稿 #${state.publishVideoId} 已就绪，点“发布到 Feed”上线`
+      : '先点“上传并保存草稿”，再点“发布到 Feed”';
+    feedHint.dataset.ready = state.publishVideoId ? '1' : '0';
   }
   const notice = $('#publishNotice');
   if (notice && !state.publishFile) {
