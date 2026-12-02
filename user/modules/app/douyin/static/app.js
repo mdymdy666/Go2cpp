@@ -2552,7 +2552,8 @@ async function startCameraPublish(roomId) {
       if (h264.length) tx.setCodecPreferences(h264);
     } catch (error) { /* 不支持 setCodecPreferences 时保留浏览器默认顺序 */ }
   }
-  if (audioTrack) pc.addTransceiver(audioTrack, { direction: 'sendonly', streams: [stream] });
+  // 音频暂不进 WHIP：MediaMTX 的 MPEG-TS HLS 只支持 AAC，而浏览器 WebRTC
+  // 只给 Opus，带音频会让 muxer 报错并丢掉视频；先保证画面链路。
   try {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
