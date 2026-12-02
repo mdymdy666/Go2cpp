@@ -2,7 +2,8 @@
 
 /* Go2Cpp 抖音演示前端：无框架、hash 路由、移动端优先。
    本轮接入真实登录（Bearer token 存 localStorage）、上传发布、评论、收藏、
-   通知已读、资料编辑；读接口（feed/详情/搜索）保持匿名可访问。 */
+   通知已读、资料编辑；读接口（feed/详情/搜索）保持匿名可访问。
+   U16：直播页 ?hls=1 支持 hls_url 指定 MediaMTX 的 HLS 地址（缺省仍用本地切片）。 */
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -133,7 +134,9 @@ const state = {
   // P3-1：发送中互斥标记——Enter 连按 / Enter+点「发送」不会重复提交同一条弹幕。
   liveSending: false,
   // U13：HLS 演示（本地 ffmpeg 切片）——请求标记 / hls.js 实例 / 按需加载缓存。
+  // U16：liveHlsUrl 非空时改播真实推流（MediaMTX 的 master playlist），空则回退本地切片。
   liveHlsRequested: false,
+  liveHlsUrl: '',
   liveHlsPlayer: null,
   liveHlsLoader: null,
   editVideoId: 0,
@@ -2318,7 +2321,7 @@ async function liveListPage() {
         <h2 style="font-size:15px;margin:0 0 8px">开播</h2>
         <input id="liveTitle" maxlength="30" placeholder="直播标题（1-30 字）" />
         <div class="form-actions"><button class="primary-btn" type="button" data-action="live-start">开始直播</button></div>
-        <p class="hint">演示环境：开播后用占位视频模拟直播流；在房间地址后加 <code>?hls=1</code> 可切换本地 HLS 切片演示（不含真实推流）。</p>
+        <p class="hint">演示环境：开播后用占位视频模拟直播流；在房间地址后加 <code>?hls=1</code> 可切换本地 HLS 切片演示；再加 <code>hls_url=&lt;MediaMTX 播放地址&gt;</code> 可播放真实推流（如 <code>http://127.0.0.1:8888/live/demo/index.m3u8</code>，仅本机）。</p>
       </section>`
     : loginPrompt('登录后可开播');
   return `<div class="page-head"><div><h1>直播</h1><p>演示直播（占位流）</p></div>
@@ -2327,12 +2330,24 @@ async function liveListPage() {
     <div class="live-list">${cards}</div>`;
 }
 
-async function liveRoomPage(id, hlsDemo = false) {
+/* U16：hls_url 只接受 http(s) 绝对地址或以 / 开头的同源路径，避免把
+   javascript:/data: 之类的值塞进 hls.js；非法值静默回退本地切片。 */
+function normalizeHlsUrl(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  if (/^https?:\/\//i.test(value) || value.startsWith('/')) return value;
+  return '';
+}
+
+async function liveRoomPage(id, hlsDemo = false, hlsUrl = '') {
   const room = await api(`/api/live/${id}`);
   const isHost = AUTH.user && Number(room.host_id) === Number(AUTH.user.id);
   const live = room.status === 'live';
   const showHls = Boolean(hlsDemo && live);
+  // U16：带 hls_url 时播真实推流（MediaMTX），不带则保持 U13 的本地切片。
+  const customHls = showHls ? normalizeHlsUrl(hlsUrl) : '';
   state.liveHlsRequested = showHls;
+  state.liveHlsUrl = customHls;
   state.liveLastId = 0;
   state.liveActive = live;
   state.liveMessageCount = Math.max(0, Number(room.message_count) || 0);
@@ -2404,13 +2419,17 @@ async function liveRoomPage(id, hlsDemo = false) {
     ? `<div class="live-input"><input id="liveInput" maxlength="200" placeholder="发弹幕…" />
         <button class="primary-btn" type="button" data-action="live-send" data-id="${id}">发送</button></div>`
     : '';
+  const hlsSrc = customHls || asset('media/live/demo.m3u8');
+  const hlsBadge = customHls ? 'HLS 演示流（MediaMTX 推流）' : 'HLS 演示流（本地切片）';
   const stage = showHls
-    ? `<video class="live-video" id="livePlayer" data-hls-src="${esc(asset('media/live/demo.m3u8'))}" autoplay muted playsinline></video>
-      <span class="live-state live-state-hls" id="liveState">HLS 演示流（本地切片）</span>`
+    ? `<video class="live-video" id="livePlayer" data-hls-src="${esc(hlsSrc)}" data-hls-origin="${customHls ? 'mediamtx' : 'local'}" autoplay muted playsinline></video>
+      <span class="live-state live-state-hls" id="liveState">${hlsBadge}</span>`
     : `<video class="live-video" id="livePlayer" src="${esc(asset('media/videos/v001.mp4'))}" autoplay loop muted playsinline></video>
       <span class="live-state" id="liveState">${live ? 'LIVE · 占位流（演示）' : '直播已结束'}</span>`;
   const hlsNote = showHls
-    ? `<p class="live-hls-note" id="liveHlsNote">本地 ffmpeg 切片 → hls.js 播放；只验证 HLS 链路，不含真实主播推流端。</p>`
+    ? `<p class="live-hls-note" id="liveHlsNote">${customHls
+        ? '数据源：MediaMTX 真实推流（RTMP→HLS）；仅本机演示地址，失败自动降级 MP4。'
+        : '数据源：本地 ffmpeg 切片 → hls.js 播放；只验证 HLS 链路，不含真实主播推流端。'}</p>`
     : '';
   return `<div class="page-head"><div><h1>${esc(room.title)}</h1>
       <p>@${esc(room.host)} · ${live ? '直播中' : '直播已结束'} · 弹幕 <span id="liveMsgCount">${state.liveMessageCount}</span></p></div>
@@ -2424,7 +2443,7 @@ async function liveRoomPage(id, hlsDemo = false) {
 async function livePage(route) {
   const id = Number(route.id) || 0;
   if (!id) return liveListPage();
-  return liveRoomPage(id, route.query.get('hls') === '1');
+  return liveRoomPage(id, route.query.get('hls') === '1', route.query.get('hls_url') || '');
 }
 
 /* U13：HLS 演示播放。hls.js 按需注入（不改 index.html），任何一步失败都回退 mp4：
@@ -2478,7 +2497,8 @@ function fallbackLiveToMp4(message) {
 async function startLiveHls() {
   const video = $('#livePlayer');
   if (!video || !state.liveHlsRequested) return;
-  const src = video.dataset.hlsSrc || asset('media/live/demo.m3u8');
+  // U16：state.liveHlsUrl 由 liveRoomPage 从 ?hls_url= 解析；空则用 data-hls-src 的本地切片。
+  const src = state.liveHlsUrl || video.dataset.hlsSrc || asset('media/live/demo.m3u8');
   try {
     const Hls = await loadHlsScript();
     if (!state.liveHlsRequested || !document.contains(video)) return;
@@ -2507,6 +2527,7 @@ function stopLiveHls() {
     state.liveHlsPlayer = null;
   }
   state.liveHlsRequested = false;
+  state.liveHlsUrl = '';
 }
 
 /* L3：复用 2s 弹幕轮询的同一 tick 刷新房间详情，在线数与弹幕同步更新；
