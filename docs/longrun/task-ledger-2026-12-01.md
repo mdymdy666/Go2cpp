@@ -76,6 +76,7 @@
 - `verify_f14.py` 默认 BIN 为 15:39 旧构建——须 `F14_BASE=30110`（副本新服务）才测新代码；
 - 结论：**验证脚本默认二进制会过期**，复跑关键修复时必须显式指定新构建/新服务；建议后续把默认改为 `.build-p204`（已在 F19 的脚本里部分处理，f16/f14 待改）。
 | D1 | 用户复查清单 | 协调者 | `docs/reports/user-review-checklist-2026-12-02.md` | 4 类场景 + 已知限制 + 通过标准 | 完成 | - | 49 行；公网观看/本机摄像头/并发/数据干净度 |
+| D2 | 公网 HTTPS（同端口 TLS 探测）+ WebRTC | 协调者 | `docs/plans/douyin-live-camera-2026-12-02.md` | http=200 / https=200；8889 WHIP 405 | 完成 | - | 18:2x：30001 同端口双协议；自签证书 SAN=IP；MediaMTX 开 WebRTC |
 | P4 | 抖音全量回归基线（F20 后） | 协调者 | `docs/reports/regression-f20-2026-12-02.md` | 415 checks / 1 failure（F21 修中） | 进行中 | - | 17:35：U30 两轮一致；唯一 failure 为 verify_live 固定等待时序 |
 
 ## 记录：r6 复跑的环境要求（2026-12-02 16:45）

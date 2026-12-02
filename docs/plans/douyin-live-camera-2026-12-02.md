@@ -68,3 +68,18 @@ HLS。需要改 `server/handlers.cpp` + `store/**`，本任务未实施。
   - 公网要用摄像头，必须 HTTP**S**（自签或 CA 证书）+ 反代，且 WHIP/ICE 需要 UDP 端口（或 TURN）；当前公网入口只有 TCP 隧道，不具备条件。
 - 已要求 F14 修正提示文案：非安全上下文时提示「需 HTTPS 或 127.0.0.1」，不再误报「未检测到摄像头」。
 - 待用户决策：是否加 HTTPS 端口 + UDP 端口（需授权）。
+
+## 公网 HTTPS + WebRTC（2026-12-02 18:2x）
+
+- 问题：公网 `http://` 下浏览器禁止 `getUserMedia`（安全上下文），用户点「摄像头开播」失败。
+- 方案（复用已授权的 30001 端口，不新增端口）：本地起 **TLS 探测代理**（`/tmp/douyin-tls/tls_proxy.py`）——
+  首字节 `0x16` 视为 TLS 握手（自签证书 SAN=8.148.80.173），否则按明文 HTTP 转发到 douyin 30080；
+  SSH 隧道从 `30001→30080` 改为 `30001→30081`（代理）。
+- 自签证书：`openssl req -x509 ... -addext subjectAltName=IP:8.148.80.173,DNS:localhost,IP:127.0.0.1`（365 天）。
+- MediaMTX 同步开 WebRTC：`webrtc: yes`、`webrtcAddress: 127.0.0.1:8889`、`webrtcAllowOrigins: ['*']`、
+  `webrtcLocalUDPAddress: 127.0.0.1:8189`、`webrtcAdditionalHosts: [127.0.0.1]`。
+- 实测：`http://8.148.80.173:30001/healthz` = 200、`https://.../healthz` = 200（同一端口双协议）；
+  `http://127.0.0.1:8889/live/demo/whip` GET = 405（端点存在，POST SDP 才对）；Windows→WSL 的 8889/30080 均可达。
+- 浏览器注意：自签证书会提示「不安全」→ 高级 → 继续前往；之后页面为安全上下文，摄像头可用。
+- 已知：WHIP 目标默认 `http://127.0.0.1:8889`（Windows 浏览器经 WSL2 localhost 转发到本机 MediaMTX）；
+  HTTPS 页面访问 `127.0.0.1` 属 Chrome 允许的「潜在可信源」，不会被混合内容拦截。
