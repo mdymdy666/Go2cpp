@@ -2526,8 +2526,10 @@ function waitIceGathering(pc, timeoutMs) {
 async function startCameraPublish(roomId) {
   const video = $('#livePlayer');
   if (!video) return false;
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    toast('未检测到摄像头或权限被拒', 'err');
+  // F14：纯 HTTP 公网页面没有 mediaDevices（非安全上下文），不能说成「没摄像头/没权限」。
+  if (window.isSecureContext === false || !navigator.mediaDevices
+      || !navigator.mediaDevices.getUserMedia) {
+    toast('当前页面是 HTTP，浏览器禁止摄像头；请用 https:// 或 http://127.0.0.1 访问', 'err');
     return false;
   }
   const badge = $('#liveState');
@@ -2547,7 +2549,11 @@ async function startCameraPublish(roomId) {
     });
   } catch (error) {
     if (badge) { badge.textContent = badgeText; badge.className = badgeClass; }
-    toast('未检测到摄像头或权限被拒', 'err');
+    // F14：只有安全上下文下的「无设备/权限拒绝」才是这句；其他错误按真实原因提示。
+    const denied = error && (error.name === 'NotAllowedError'
+      || error.name === 'NotFoundError' || error.name === 'OverconstrainedError');
+    toast(denied ? '未检测到摄像头或权限被拒'
+      : '摄像头启动失败：' + (error && error.message ? error.message : '未知错误'), 'err');
     return false;
   }
   video.removeAttribute('src');
