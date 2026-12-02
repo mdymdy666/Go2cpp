@@ -965,7 +965,9 @@ async function shareVideo(id) {
   const url = `${location.origin}${location.pathname}#/video/${id}`;
   const title = (video && video.title) || document.title || '抖音视频';
   const authorId = Number(video && video.author_id) || 0;
-  const canForward = Boolean(AUTH.user) && authorId > 0 && authorId !== Number(AUTH.user.id);
+  // P2-5：站内转发对游客也可见（否则文案承诺的入口在游客态直接消失）；
+  // 游客点击时先登录并回到原视频，登录后再转发。
+  const canForward = authorId > 0;
   closeModal();
   const backdrop = document.createElement('div');
   backdrop.id = 'reportModal';
@@ -992,7 +994,17 @@ async function shareVideo(id) {
     const mode = button.dataset.share;
     if (mode === 'cancel') { closeModal(); return; }
     if (mode === 'dm') {
-      if (!AUTH.user) { closeModal(); toast('请先登录'); location.hash = '#/login'; return; }
+      if (!AUTH.user) {
+        closeModal();
+        toast('登录后可转发给作者');
+        location.hash = loginRedirectHash();
+        return;
+      }
+      if (authorId === Number(AUTH.user.id)) {
+        closeModal();
+        toast('这是你自己的作品，可用复制链接分享');
+        return;
+      }
       const text = `分享视频：${title} ${url}`;
       state.msgTab = 'dm';
       state.dmPeer = authorId;
