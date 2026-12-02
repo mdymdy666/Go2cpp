@@ -56,7 +56,7 @@
 | U22 | 弱网复跑 + 总览更新 | 子 agent `66065c8d` | `scripts/verify_hls_mediamtx.py`、`docs/plans/douyin-live-http-*`、`docs/reports/project-status-*` | 正常/弱网各 3 次 + waiting/stalled | 完成（已验收） | `7e109170`/`2061ab3d` | 弱网 sync=1 劣化（冻结 2.5s/10s、起播 5.8s）；建议慢网 sync=2（未改码） |
 | U23 | 文档数字一致性核对 | 子 agent `7a2f18c2` | `docs/reports/doc-consistency-2026-12-02.md` | ≤60 行 + 5 指标 file:line | 完成（已验收） | - | 39 行/8 指标/无硬矛盾；5 条口径已按建议修正 |
 | U24 | 交接文档 + 复跑手册 | 子 agent `06bbb0da` | `docs/reports/handoff-2026-12-02.md` | ≤100 行 + 6 复跑命令 + 5 未做项 | 完成（已验收） | - | 74 行；6 命令 + 15 verify + 8 边界 + 6 建议，数字带来源 |
-| U25 | 真实摄像头采集 + 推流（WHIP→MediaMTX→HLS） | 子 agent `f27d98a7` | `static/app.js`、`scripts/verify_camera.py`、`docs/plans/douyin-live-camera-*` | 3 context 并发 + 真实设备用户复查 | running | - | 15:20 检查：已追加并发+用户复查要求，测试中 |
+| U25 | 真实摄像头采集 + 推流（WHIP→MediaMTX→HLS） | 子 agent `f27d98a7` | `static/app.js`、`scripts/verify_camera.py`、`docs/plans/douyin-live-camera-2026-12-02.md` | 3 context 并发 + 真实设备用户复查 | 完成（脚本已验收；真实设备待用户复验） | `9425301d`/`e51b222e`/`c0f541bb` | 我复跑 10/0：WHIP 真连、HLS 切片 200、观众 t=0.52、在线 [2,2,2]；公网 WebRTC 缺 TURN |
 | P1 | 公网直播启动（30001→30080 隧道） | 协调者 | 阿里云 8.148.80.173、GatewayPorts clientspecified | `/healthz` 200、首页 200、m3u8 200 | 完成（本机实测） | - | 15:0x；SSH -R + 本地 douyin/MediaMTX/ffmpeg；占位流非摄像头 |
 | U26 | 直播间多用户并发真实场景验收 | 子 agent `ce800387` | `scripts/verify_live_concurrency.py`、`docs/reports/live-concurrency-2026-12-02.md` | 3 context 并发：在线数/弹幕互见/结束同步/无错误 | 完成（已验收） | `37183a63` | 我复跑 28/0；三端在线 [2,2,2]、结束 0.05/1.60/2.02s、无错误 |
 | U27-A | 真实用户测试 A（日常使用全流程） | 子 agent `5f3f19a6` | `docs/reports/user-test-A-daily-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | 完成（已验收） | - | 30010；21 操作；2 个 P1（首页/主页被 E2E 测试数据淹没）+6 P2 |
