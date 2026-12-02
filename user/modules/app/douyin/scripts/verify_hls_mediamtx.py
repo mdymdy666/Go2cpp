@@ -188,13 +188,55 @@ def stop_proc(proc, name):
         proc.wait(timeout=5)
 
 
+MM_URL = "https://github.com/bluenviron/mediamtx/releases/download/v1.15.5/mediamtx_v1.15.5_linux_amd64.tar.gz"
+WIN_TMP = Path("/mnt/e/CodexWorkspace/Go2Cpp/.dsh_tmp")
+
+FETCH_SRC = """# -*- coding: utf-8 -*-
+import tarfile, urllib.request
+from pathlib import Path
+URL = "https://github.com/bluenviron/mediamtx/releases/download/v1.15.5/mediamtx_v1.15.5_linux_amd64.tar.gz"
+base = Path(r"E:\\CodexWorkspace\\Go2Cpp\\.dsh_tmp")
+tar_path = base / "mediamtx_linux_amd64.tar.gz"
+urllib.request.urlretrieve(URL, tar_path)
+out = base / "mediamtx_pkg"
+out.mkdir(parents=True, exist_ok=True)
+with tarfile.open(tar_path) as tf:
+    try:
+        tf.extractall(out, filter="data")
+    except TypeError:
+        tf.extractall(out)
+print("OK", (out / "mediamtx").is_file(), tar_path.stat().st_size)
+"""
+
+
+def ensure_mediamtx() -> bool:
+    """MM_BIN 不存在时，经 Windows Python 下载 v1.15.5 并复制进 /tmp。"""
+    if MM_BIN.is_file():
+        return True
+    WIN_TMP.mkdir(parents=True, exist_ok=True)
+    fetch = WIN_TMP / "u16_fetch_mediamtx.py"
+    fetch.write_text(FETCH_SRC, encoding="utf-8")
+    win_path = str(fetch).replace("/mnt/e/", "E:/")
+    print(f"FETCH mediamtx via Windows: {win_path}")
+    proc = subprocess.run(["/mnt/d/Program Files/Python312/python.exe", win_path], cwd="/mnt/e", capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", timeout=300)
+    tail = ((proc.stdout or "") + (proc.stderr or ""))[-400:]
+    print(f"FETCH rc={proc.returncode} tail={tail}")
+    src = WIN_TMP / "mediamtx_pkg" / "mediamtx"
+    if not src.is_file():
+        return False
+    MM_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, MM_BIN)
+    MM_BIN.chmod(0o755)
+    return MM_BIN.is_file()
+
 def prepare():
     for port in (PORT, 1935, 8888):
         if port_busy(port):
             raise RuntimeError(f"端口 {port} 已被占用，拒绝启动（避免误杀他人进程）")
-    if not MM_BIN.is_file():
+    if not ensure_mediamtx():
         raise RuntimeError(
-            f"缺少 {MM_BIN}；先按 docs/plans/douyin-live-http-2026-12-02.md 下载 v1.15.5 并解压到 {MM_DIR}")
+            f"缺少 {MM_BIN} 且自动下载失败；先按 docs/plans/douyin-live-http-2026-12-02.md 下载 v1.15.5 并解压到 {MM_DIR}")
     if not DB_SRC.is_file():
         raise RuntimeError(f"缺少 DB: {DB_SRC}")
     if not VIDEO.is_file():
@@ -388,7 +430,7 @@ def cleanup_mediamtx(keep):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--keep-mediamtx", action="store_true", help="保留 /tmp/mediamtx 便于复跑")
+    parser.add_argument("--clean-mediamtx", action="store_true", help="收尾删除 /tmp/mediamtx（默认保留便于复跑）")
     args = parser.parse_args()
 
     mediamtx = None
@@ -453,7 +495,7 @@ def main():
         shutil.rmtree(LIVE_DIR, ignore_errors=True)
         print(f"CLEANUP live_exists={LIVE_DIR.exists()} path={LIVE_DIR}")
         try:
-            cleanup_mediamtx(args.keep_mediamtx)
+            cleanup_mediamtx(not args.clean_mediamtx)
         except Exception as exc:
             print(f"CLEANUP_ERROR {exc}")
 
