@@ -2143,10 +2143,16 @@ function notificationItemsHtml(items) {
     // 不再依赖「点击瞬间 state.notifications 里还 find 得到同一条」。
     const videoId = Number(item.video_id) || 0;
     const actorId = Number(item.actor_id) || 0;
+    // F14/P2-1：同类审核通知文案完全一样，必须把作品号显示出来，用户才能分辨点的是哪一条；
+    // 没有 video_id 的历史通知明确标「未关联作品」，避免用户以为跳转成功。
+    const reviewish = String(item.type || '') === 'review' || String(content).includes('通过审核');
+    const target = videoId > 0
+      ? `<span class="hint" data-notif-target="${videoId}" style="margin-left:6px">作品 #${videoId}</span>`
+      : (reviewish ? '<span class="hint" data-notif-target="0" style="margin-left:6px">未关联作品</span>' : '');
     return `<article class="notif${item.is_read ? '' : ' unread'}" data-action="read-notification"
       data-id="${item.id}" data-type="${esc(item.type)}" data-video-id="${videoId}" data-actor-id="${actorId}">
       <span class="notif-icon ${esc(item.type)}">${meta.icon}</span>
-      <div class="notif-body"><p>${esc(actor + content)}</p><time>${timeAgo(item.created_at)}</time></div>
+      <div class="notif-body"><p>${esc(actor + content)}${target}</p><time>${timeAgo(item.created_at)}</time></div>
       ${item.is_read ? '' : '<span class="unread-dot"></span>'}
     </article>`;
   }).join('')}</div>`;
@@ -2868,14 +2874,12 @@ function notificationTarget(item) {
     const actorId = Number(item.actor_id);
     return actorId > 0 ? `#/profile/${actorId}` : '';
   }
-  if (NOTIFICATION_VIDEO_TYPES.has(type)) {
-    const videoId = Number(item.video_id);
-    return videoId > 0 ? `#/video/${videoId}` : '';
-  }
-  // 历史审核通知可能落成 system 类型，只带内容不带 type：按内容兜底到视频详情。
-  if (String(item.content || '').includes('通过审核')) {
-    const videoId = Number(item.video_id);
-    return videoId > 0 ? `#/video/${videoId}` : '';
+  if (NOTIFICATION_VIDEO_TYPES.has(type) || String(item.content || '').includes('通过审核')) {
+    const videoId = Number(item.video_id) || 0;
+    if (videoId > 0) return `#/video/${videoId}`;
+    // 历史数据的 payload 可能没有 video_id：从正文「…#104」兜底解析，解析不到才判未关联。
+    const match = /#(\d+)/.exec(String(item.content || ''));
+    return match ? `#/video/${Number(match[1])}` : '';
   }
   return '';
 }
@@ -2906,7 +2910,7 @@ async function markNotificationRead(trigger) {
     }
     // 标记已读成功后再跳转：保留未读数同步，也避免导航打断请求。
     if (href) location.hash = href;
-    else toast('该通知没有可跳转的内容', 'err');
+    else toast('该通知未关联作品', 'err');
   } catch (error) {
     toast('标记已读失败：' + error.message, 'err');
   }
