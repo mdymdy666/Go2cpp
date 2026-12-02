@@ -1,7 +1,7 @@
 # 全项目阶段总览（2026-12-02）
 
-> 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`；HEAD `362d7e8c`（U18 汇总；C22 复核时 `97950c44`，其后仅 docs/longrun 与抖音直播文档差异）。
-> 口径：汇总现有报告、台账与 C22 Linux 全量复核；数字均为各报告/台账在其时点的实测值（U15–U17 见 `douyin-live-http-2026-12-02.md`）。
+> 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`；HEAD `1393b4ed`（U20 派发；F13 验收 `d8e00c87`；C22 复核时 `97950c44`）。
+> 口径：汇总现有报告、台账与 C22 Linux 全量复核；数字均为各报告/台账在其时点的实测值（U15–U17 见 `douyin-live-http-2026-12-02.md`；U20 见 §2 F13 行）。
 > 阅读顺序：§1 总表 → §2 里程碑 → §3 遗留 → §4 下一步。
 
 ## §1 总表
@@ -9,7 +9,7 @@
 | 线 | 状态 | 关键数字 | 证据 |
 |---|---|---|---|
 | 库侧 | 绿：Linux 双标准就绪；Windows (MSVC) ctest 已注册全绿 | Linux ctest `396/0/8`（C++17 同窗，C++20 同集；C22 复核 `396/0/8`、395.36s）；Windows (MSVC) 构建 0 error；ctest `211 tests / 208 passed / 3 skipped / 0 failed`（332s）；examples 单文件直编 `14` 示例（标题索引 `12` 模块） | `cpp20-c17-baseline-2026-12-02.md` §结果；`cpp20-windows-msvc-2026-12-02.md` §ctest；C22 ctest summary；`examples/README.md` §单文件直编 |
-| 抖音 | 绿：回归全绿；直播 L1–L6 + HLS 本地演示；真实推流本地打通（RTMP→HLS，稳态 2.5–4.7s、首帧 8.15s；外部二进制不常驻、仅 127.0.0.1） | `341 checks / 0 failures`、`17/17` 脚本 EXIT=0；直播 L1–L6 `10/15/14/17/17/21` checks 全 0 失败；HLS 演示 `12/0`；MediaMTX `16/0`、`LATENCY_MS 2572`（复跑）与 `4.72s`（3 轮中位） | `status-2026-12-02.md` §汇总；`douyin-live-2026-12-01.md` §六；`douyin-live-hls-2026-12-02.md` §四；`douyin-live-http-2026-12-02.md` §3.2；`task-ledger-2026-12-01.md` U15–U17 行 |
+| 抖音 | 绿：F13 后全量回归全绿；第十一轮黑盒 15/15；直播 L1–L6 + HLS 本地演示；真实推流本地打通（RTMP→HLS，稳态 2.5–4.7s、首帧 8.15s；外部二进制不常驻、仅 127.0.0.1） | `355 checks / 0 failures`、`18/18` 脚本 EXIT=0（U20，F13 后）；直播 L1–L6 `10/15/14/17/17/21` checks 全 0 失败；HLS 演示 `12/0`；MediaMTX `16/0`、`LATENCY_MS 2572`（复跑）与 `4.72s`（3 轮中位） | `status-2026-12-02.md` §汇总；U20 全量回归（本文档 §2 F13 行）；`douyin-user-bugs-11-2026-12-02.md` §A–D；`douyin-live-2026-12-01.md` §六；`douyin-live-hls-2026-12-02.md` §四；`douyin-live-http-2026-12-02.md` §3.2；`task-ledger-2026-12-01.md` U15–U17 行 |
 | 转译器 | 已退役（终止，非完成）：代码保留、不扩展 | `278` golden checks 保留可跑（早期基线 `205`） | `transpiler-retired-2026-12-01.md` §一/§三 |
 
 ## §2 关键里程碑
@@ -27,6 +27,8 @@
 | C16 app/kv 示例 | `7895268e` | `checks=21 / 0`；examples 索引 +1 | 提交 `7895268e`；`examples/README.md` §单文件直编 |
 | C11/C15 CI 双标准 + Windows job | `e3287106` / `4992114f` | matrix 17/20、windows-build 5 exe，**远程未验证** | `cpp20-ci-2026-12-02.md` §改动/§未验证 |
 | 抖音黑盒十轮 | —（报告不入 commit） | 10 份（bugs `1/2/3/4a/5/6/7/8/9/10`）；末轮 `12/12` 通过；F1–F12（缺 F7，共 `11` 项）修复全验收 | `douyin-user-bugs-10-2026-12-02.md` §未完成项；`task-ledger-2026-12-01.md` F 行 |
+| U19 抖音黑盒十一轮 | `edf261cb`（子 agent `f185308f`） | A/B/C/D 四组 `15/15` 通过；报告 82 行、截图 12；唯一 P3-1（举报校验提示常驻）交 F13 | `douyin-user-bugs-11-2026-12-02.md` §A–D；台账 U19 行 |
+| F13 举报校验 toast 生命周期 | `53f3a987` | 2.8s 后 `visibility:hidden` + 清空文本；`verify_f13 12/0`；U20 全量 `355/0`、`18/18` EXIT=0 | 同上 §附；U20 回归（2026-12-02，`scripts/verify_f13.py`） |
 | C19 MSVC ctest 注册 | `b9768d4c` | `213 tests / 206 passed / 7 failed`（4 target 编译失败，3 个 Not Run）；419.27s | `cpp20-windows-msvc-2026-12-02.md` §ctest |
 | C20 MSVC 编译修复 | `1aa60b9e` | `0 error`；4 类 target 修复；213→211（2 个 POSIX-only 移除）；`211 tests / 206 passed / 3 skipped / 2 failed`；372.58s | 同上 §C20 修复/§ctest |
 | C21 MSVC 运行期修复 | `0b8b2f2a` | `211 tests / 208 passed / 3 skipped / 0 failed`；332.10s；replay 3.6s / config 8.14s | 同上 §C21 |
