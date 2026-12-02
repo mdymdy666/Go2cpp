@@ -843,7 +843,8 @@ async function videoPage(route) {
 }
 
 async function likeVideo(button) {
-  if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
+  // P2-4：游客点赞先登录，redirect 带上当前视频路径，登录后回到原页不丢上下文。
+  if (!AUTH.token) { toast('请先登录'); location.hash = loginRedirectHash(); return; }
   const id = button.dataset.id;
   const liked = button.classList.contains('liked');
   const counters = $$('[data-like-count]');
@@ -3485,6 +3486,26 @@ async function handleReport(id, action) {
 
 /* ---------------- 登录 / 注册 ---------------- */
 
+/* P2-4：登录后回原页。redirect 只接受站内 hash 路由：
+   拒绝 "//host"（协议相对）、反斜杠、控制字符与登录页自身，防开放重定向/循环。 */
+function currentHashPath() {
+  const hash = location.hash || '';
+  return hash.startsWith('#/') && hash.length > 2 ? hash : '#/feed';
+}
+
+function loginRedirectHash() {
+  return '#/login?redirect=' + encodeURIComponent(currentHashPath());
+}
+
+function safeRedirectTarget(raw) {
+  const value = String(raw || '').trim();
+  if (!value || value.length > 512) return '';
+  if (!value.startsWith('#/') || value.startsWith('#//')) return '';
+  if (value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value)) return '';
+  if (value === '#/login' || value.startsWith('#/login?')) return '';
+  return value;
+}
+
 function authPage() {
   const register = state.authMode === 'register';
   // P3-1：消费一次「需要登录」的跳转提示（如举报拦截），渲染后即清，避免下次进入登录页残留。
@@ -3533,7 +3554,9 @@ async function submitAuth(form) {
     setAuth(data.token, data.user);
     // BUG-6：先 replaceState 立即同步地址栏，再手动 render；replaceState 不触发
     // hashchange，避免 location.hash 赋值与手动 render 的双渲染竞态。
-    history.replaceState(null, '', '#/feed');
+    // P2-4：登录/注册成功后优先回到 ?redirect= 的原页（如游客点赞的视频页）。
+    const redirect = safeRedirectTarget(parseRoute().query.get('redirect'));
+    history.replaceState(null, '', redirect || '#/feed');
     await render();
     // P3-1：导航会清理旧 toast，登录反馈放到渲染完成之后，避免刚设置就被清掉。
     toast(register ? '注册成功，已自动登录' : '登录成功', 'ok');
@@ -3933,8 +3956,9 @@ function setActiveTab(name) {
 async function render() {
   const route = parseRoute();
   // BUG-10：登录态下地址栏仍是 #/login 时同步到 #/feed，避免页面与 URL 不一致。
+  // P2-4：带合法 redirect 时回原页（例如另一标签页已完成登录后的回跳）。
   if (route.name === 'login' && AUTH.user) {
-    location.replace('#/feed');
+    location.replace(safeRedirectTarget(route.query.get('redirect')) || '#/feed');
     return;
   }
   const previous = state.route;
