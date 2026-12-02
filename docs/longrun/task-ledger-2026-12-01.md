@@ -45,6 +45,7 @@
 | C20 | 修 MSVC 4 类编译失败 | 子 agent `cd763eb9` | `tests/**`、`cmake/**`（WIN32 条件） | Windows 副本重构建 + ctest 复跑 | 完成（已验收） | `1aa60b9e` 等 6 笔 | Windows 211/206 passed/3 skip/2 failed；我抽验 path_cross 通过 |
 | C21 | 修 Windows 剩余 2 个运行期失败 | 子 agent `314e3d58` | `tests/debug/**`、`tests/config/**`、`docs/plans/cpp20-windows-msvc-*` | Windows 2/2 passed + Linux 回归 | 完成（已验收） | `a975329d`/`f2ac311a`/`0b8b2f2a` | Windows 211/208/3/0；我抽验 Linux 2/2 Passed |
 | C22 | Linux 全量 ctest 复核 + 总览更新 | 子 agent `f0d12381` | `docs/reports/project-status-2026-12-02.md` | ctest 396 数字 + 文档 ≤100 行 | 完成（已验收） | - | 396/0/8（395.36s）无回归；我修正 §4 第 5 条（examples 已对齐） |
+| U15 | 真实推流 MediaMTX 落地尝试 | 子 agent `2d8339d1` | `docs/plans/douyin-live-*2026-12-02.md` | 下载 + 推流 + HLS 验证数字 | 派单中 | - | 08:02 派单；Windows 下载 → WSL 起流 |
 | C11 | CI 双标准（C++17/20 matrix） | 子 agent `47c426f1` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | CI matrix 结构 + 本地 configure 探测 | 完成（已验收） | `e3287106` | PyYAML 解析通过；matrix cxx_std 17/20；远程 Actions 未跑 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
