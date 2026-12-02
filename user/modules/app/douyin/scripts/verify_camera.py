@@ -199,8 +199,9 @@ def start_mediamtx(reuse):
         if reuse:
             print("MEDIAMTX reuse 127.0.0.1:8889")
             return False
-        subprocess.run(["pkill", "-x", "mediamtx"], check=False)
-        time.sleep(0.8)
+        # 禁止 pkill -x mediamtx：会误杀常驻实例（U25 曾因此停掉 30080 的常驻 MediaMTX）。
+        raise SystemExit(
+            "8889 已被占用：请加 --reuse-mediamtx 复用，或先手动停止该实例（脚本不代杀）")
     if not MTX_BIN.exists():
         if FALLBACK_BIN.exists():
             shutil.copy2(FALLBACK_BIN, MTX_BIN)

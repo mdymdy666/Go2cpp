@@ -62,6 +62,18 @@
 | U27-A | 真实用户测试 A（日常使用全流程） | 子 agent `5f3f19a6` | `docs/reports/user-test-A-daily-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | 完成（已验收） | - | 30010；21 操作；2 个 P1（首页/主页被 E2E 测试数据淹没）+6 P2 |
 | F15 | 清理演示数据（P1：E2E 测试数据淹没） | 子 agent `3afccdb7` | `scripts/clean_demo_data.py`、`data/douyin.db`（备份后） | dry-run→apply→再 dry-run=0 + 服务 200 | 完成（已验收） | `b0abeeaa` | 我复验：published 61、deleted 27、e2e_left 0、feed 无 E2E |
 | F18 | E2E 默认库改 /tmp（防再污染） | 子 agent `d8dc2be9` | `scripts/_test_isolation.py`、`verify_play_count.py`、`verify_publish_guard.py` | 隔离生效 + 真库 mtime 不变 | 完成（已验收） | `94e1d0ac` | 我修 2 处失效（92 已删→自动选 published；长视频断言放宽）后 11/0 + 17/0，mtime 不变 |
+
+## 事件：常驻服务被误停并恢复（2026-12-02 16:16）
+
+- 现象：公网 `30001` 与本地 `30080` 同时 `000`；`douyin`/`mediamtx`/`ffmpeg` 全部不在。
+- 根因（两处）：
+  1. `verify_camera.py:202` 有 `pkill -x mediamtx`——会误杀常驻 MediaMTX；
+  2. 常驻 douyin 用仓库 `user/modules/app/douyin/config.ini` 启动，任何按该 config 路径 kill 的脚本都会误杀它。
+- 修复：
+  1. `verify_camera.py` 去掉 `pkill -x mediamtx`，改为「端口被占则报错，让用户选 `--reuse-mediamtx` 或手动停」；
+  2. 常驻服务改用独立配置 `/tmp/douyin-pub.ini`（data_dir 指向真树 data），与测试脚本的 config 路径隔离；
+  3. 已恢复：douyin 30080、MediaMTX 8888/1935、HLS 切片、SSH 隧道 30001；公网 `/healthz` 与 `/media/live/demo.m3u8` 均 `200`。
+- 后续纪律：常驻服务只用 `/tmp/douyin-pub.ini` 启停；脚本禁止 `pkill -x douyin/mediamtx`。
 | F16 | 修后端通知重复/置顶默认/搜索计数/统计自洽 | 子 agent `f73eefea` | `server/**`、`store/**`、`scripts/verify_f16.py` | verify_f16 ≥4/0 + e2e/U8 回归 | 完成（已验收） | `cafcb4d1` | 我编译 8/8 + 复跑 22/0（子 agent 未提交由我补交） |
 | P2 | 公网直播验收（30001） | 协调者 | 阿里云 8.148.80.173 | 公网 200/200；摄像头开播缺 TURN | 部分完成 | - | 15:40：公网页面 200、摄像头需 TURN（UDP）；本机 30080 摄像头已通 |
 | P3 | 公网摄像头需 HTTPS（安全上下文） | 协调者 | `docs/plans/douyin-live-camera-2026-12-02.md` | 非安全上下文提示准确 + 本机可复验 | 决策待用户 | - | 16:0x：HTTP 公网下 mediaDevices 为 undefined；需 HTTPS+UDP 才能公网开摄像头 |
