@@ -1787,6 +1787,9 @@ function setupVideoController(player, videoId) {
 
   let lastSync = 0;
   const push = (force) => {
+    // P2-3 配套：自动播放让游客也会触发 timeupdate；没有登录态就没有历史可同步，
+    // 不再向 /api/history 发必然 401 的请求（控制台噪音 + 无谓网络）。
+    if (!AUTH.token) return;
     const progressMs = Math.round((player.currentTime || 0) * 1000);
     const durationMs = Math.round((player.duration || 0) * 1000);
     saveLocalProgress(videoId, progressMs, durationMs);
