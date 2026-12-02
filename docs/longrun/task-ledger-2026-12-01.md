@@ -63,7 +63,13 @@
 | F15 | 清理演示数据（P1：E2E 测试数据淹没） | 子 agent `3afccdb7` | `scripts/clean_demo_data.py`、`data/douyin.db`（备份后） | dry-run→apply→再 dry-run=0 + 服务 200 | 完成（已验收） | `b0abeeaa` | 我复验：published 61、deleted 27、e2e_left 0、feed 无 E2E |
 | F18 | E2E 默认库改 /tmp（防再污染） | 子 agent `d8dc2be9` | `scripts/_test_isolation.py`、`verify_play_count.py`、`verify_publish_guard.py` | 隔离生效 + 真库 mtime 不变 | 完成（已验收） | `94e1d0ac` | 我修 2 处失效（92 已删→自动选 published；长视频断言放宽）后 11/0 + 17/0，mtime 不变 |
 | U28 | F14/F16/F18 后全量回归（20 脚本） | 子 agent `e0601cfb` | `docs/reports/regression-2026-12-02.md` | 合计 checks ≥300 / failures 0 | 完成（已验收） | - | 355 checks/6 failures：5 断言已定位（F16 过度去重 1、旧硬编码 3、过时文案 1），无功能性退化 |
-| F19 | 修 F16 过度去重 + 旧脚本硬编码/过时断言 | 子 agent `046f06eb` | `store/dao_social.cpp`、4 个 verify 脚本 | r6 窗口断言 + u7/u9/f6/f13 全绿 + f16 22/0 | 派单中 | - | 16:32 派单；去重限 300s 窗口，审核类仍永久去重 |
+| F19 | 修 F16 过度去重 + 旧脚本硬编码/过时断言 | 子 agent `046f06eb` | `store/dao_social.cpp`、4 个 verify 脚本 | r6 窗口断言 + u7/u9/f6/f13 全绿 + f16 22/0 | 完成（已验收） | `c0d7becc`/`7917c300`/`2a409897` | 我复跑 f16 22/0、r6 16/0（隔离同副本）、u7 14/0、u9 23/0、f6 17/0、f13 12/0 |
+
+## 记录：r6 复跑的环境要求（2026-12-02 16:45）
+
+- `verify_r6.py` 的 `R6_DB` 必须与 `BASE` 指向**同一个副本库**（脚本要把旧通知移出窗口，再经同一服务验证新通知）。
+- 只设 `R6_DB` 而 `BASE` 仍连 30080 真库 → 服务写 A 库、脚本读 B 库，B1/B2 必假红（我复跑时踩过：13/2 与 15/2）。
+- 正确复跑：用副本 config 起 30110（data_dir=副本）→ `BASE=30110`、`R6_DB=<同副本>/douyin.db` → 16/0。
 
 ## 事件：常驻服务被误停并恢复（2026-12-02 16:16）
 
