@@ -55,7 +55,7 @@
 | U21 | 前端 hls.js LL 开关优化 | 子 agent `4fdaf766` | `static/app.js`、`scripts/verify_hls_mediamtx.py`、`docs/plans/douyin-live-http-*` | 3 次延迟中位 + 卡顿事件对比 | 完成（已验收） | `b3ee9d0d`/`6e0b7816`/`88d41308` | 中位 4169→1710ms；我复跑 20/0（本次 3512ms 波动） |
 | U22 | 弱网复跑 + 总览更新 | 子 agent `66065c8d` | `scripts/verify_hls_mediamtx.py`、`docs/plans/douyin-live-http-*`、`docs/reports/project-status-*` | 正常/弱网各 3 次 + waiting/stalled | 完成（已验收） | `7e109170`/`2061ab3d` | 弱网 sync=1 劣化（冻结 2.5s/10s、起播 5.8s）；建议慢网 sync=2（未改码） |
 | U23 | 文档数字一致性核对 | 子 agent `7a2f18c2` | `docs/reports/doc-consistency-2026-12-02.md` | ≤60 行 + 5 指标 file:line | 完成（已验收） | - | 39 行/8 指标/无硬矛盾；5 条口径已按建议修正 |
-| U24 | 交接文档 + 复跑手册 | 子 agent `06bbb0da` | `docs/reports/handoff-2026-12-02.md` | ≤100 行 + 6 复跑命令 + 5 未做项 | 派单中 | - | 11:02 派单；只读汇总 |
+| U24 | 交接文档 + 复跑手册 | 子 agent `06bbb0da` | `docs/reports/handoff-2026-12-02.md` | ≤100 行 + 6 复跑命令 + 5 未做项 | 完成（已验收） | - | 74 行；6 命令 + 15 verify + 8 边界 + 6 建议，数字带来源 |
 | C11 | CI 双标准（C++17/20 matrix） | 子 agent `47c426f1` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | CI matrix 结构 + 本地 configure 探测 | 完成（已验收） | `e3287106` | PyYAML 解析通过；matrix cxx_std 17/20；远程 Actions 未跑 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
