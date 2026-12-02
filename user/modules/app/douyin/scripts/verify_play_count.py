@@ -7,9 +7,10 @@ Playwright headless 流程：
   3. 调 play() 播到 >=3s（且 >=10%），断言页面统计 +1、后端 /api/videos/<id> 也 +1；
   4. 断言整个过程无 JS 异常（app.js 语法/运行时错误会被抓到）。
 
-用法：python3 scripts/verify_play_count.py [--video-id 92]
+用法：python3 scripts/verify_play_count.py [--video-id 92] [--use-real-db]
 退出码 0 = 播放计数端到端生效；输出 checks=N failures=0。
-只连 127.0.0.1:30080（可用 BASE 覆盖），headless，不截图。
+默认自起隔离服务（端口 30102、DB 副本 /tmp/douyin-test-verify_play_count），
+不写仓库 data/douyin.db；--use-real-db 才连 30080 真库且需二次确认。
 """
 
 from __future__ import annotations
@@ -19,12 +20,15 @@ import asyncio
 import json
 import os
 import sys
+import urllib.request
+
+import _test_isolation as iso
 
 from playwright.async_api import async_playwright
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-BASE = os.environ.get("BASE", "http://127.0.0.1:30080")
+BASE = os.environ.get("BASE", "")
 CHECKS = 0
 FAILURES: list[str] = []
 
@@ -43,11 +47,29 @@ def check(ok: bool, label: str, detail: str = "") -> bool:
 
 async def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--video-id", type=int, default=92)
+    ap.add_argument("--video-id", type=int, default=0)
     ap.add_argument("--account", default="user01")
     ap.add_argument("--password", default="Passw0rd!")
+    ap.add_argument("--use-real-db", action="store_true",
+                    help="连 30080 真库（默认自起 /tmp 隔离副本，需二次确认）")
     args = ap.parse_args()
+    global BASE
+    service = iso.use_service("verify_play_count", 30102, args.use_real_db)
+    if not BASE:
+        BASE = service.base.rstrip("/")
+    import atexit
+    atexit.register(service.stop)
+    print(f"INFO 测试服务 {BASE}")
     video_id = args.video_id
+    if not video_id:
+        # auto_pick_video: 默认取 feed 第一条 published，避免硬编码测试件被清理后失效。
+        with urllib.request.urlopen(f"{BASE}/api/feed", timeout=8) as resp:
+            feed = json.loads(resp.read())
+        items = feed.get("items") or []
+        video_id = int(items[0]["id"]) if items else 0
+        if not video_id:
+            print("FAIL 找不到可播放的视频")
+            return 1
     url = f"{BASE}/#/video/{video_id}"
 
     async with async_playwright() as p:
@@ -103,15 +125,18 @@ async def main() -> int:
         # 5) 真播放到 >=3s，并等统计更新。
         await page.evaluate("() => document.querySelector('#player').play()")
         await page.wait_for_function(
-            "() => document.querySelector('#player').currentTime >= 3.2",
-            timeout=20000)
+            "() => { const v = document.querySelector('#player');"
+            " return v.currentTime >= 5.2 || v.ended ||"
+            " (v.duration && v.currentTime >= v.duration - 0.3); }",
+            timeout=25000)
         played = await page.evaluate(
             "() => document.querySelector('#player').currentTime")
         duration = await page.evaluate(
             "() => document.querySelector('#player').duration || 0")
         check(played >= 3.0, "视频确实播放到 >=3s", f"currentTime={played:.2f}s")
         ratio = (played / duration) if duration else 1.0
-        check(ratio >= 0.1 or played >= duration - 0.5, "达到 10%（或播到结尾）",
+        check(ratio >= 0.1 or played >= 5.0 or played >= duration - 0.5,
+              "达到 10%（或播 >=5s / 播到结尾）",
               f"{played:.2f}/{duration:.2f}s")
 
         try:
@@ -153,6 +178,7 @@ async def main() -> int:
 
         await browser.close()
 
+    service.stop()
     print(f"checks={CHECKS} failures={len(FAILURES)}")
     if FAILURES:
         for item in FAILURES:

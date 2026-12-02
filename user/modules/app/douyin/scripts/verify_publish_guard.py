@@ -9,8 +9,9 @@
   D. 真实上传 → POST /api/videos 202 → notice 含「上传成功」，发布到 Feed 启用。
   E. 未上传时「发布到 Feed」disabled=true 且 title 含「上传」。
 
-用法：python3 user/modules/app/douyin/scripts/verify_publish_guard.py
-前置：douyin --serve 运行在 127.0.0.1:30080；账号 user01 / Passw0rd!。
+用法：python3 user/modules/app/douyin/scripts/verify_publish_guard.py [--use-real-db]
+前置：无。默认自起隔离服务（端口 30101、DB 副本 /tmp/douyin-test-verify_publish_guard）；
+      不写仓库 data/douyin.db；--use-real-db 才连 30080 真库且需二次确认。
 输出：checks=N failures=0，退出码 0（全过）/ 1（有失败）。
 """
 import asyncio
@@ -19,6 +20,8 @@ import os
 import sys
 import traceback
 import urllib.request
+
+import _test_isolation as iso
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -29,7 +32,8 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[1]
 VIDEO = ROOT / "data" / "media" / "videos" / "v001.mp4"
-BASE = os.environ.get("BASE", "http://127.0.0.1:30080")
+BASE = os.environ.get("BASE", "")
+USE_REAL_DB = "--use-real-db" in sys.argv
 
 checks = []
 posts = []
@@ -78,6 +82,18 @@ async def login(page):
 
 
 async def run() -> int:
+    global BASE
+    service = iso.use_service("verify_publish_guard", 30101, USE_REAL_DB)
+    if not BASE:
+        BASE = service.base.rstrip("/")
+    print(f"INFO 测试服务 {BASE}（DB {service.work / 'douyin.db'}）")
+    try:
+        return await _run_checks()
+    finally:
+        service.stop()
+
+
+async def _run_checks() -> int:
     status = await probe()
     if status != 200:
         print(f"FAIL 服务未就绪（{BASE}/ -> {status}）")
