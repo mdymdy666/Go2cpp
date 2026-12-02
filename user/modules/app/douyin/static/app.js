@@ -250,19 +250,30 @@ function avatar(name, url, extra = '') {
 }
 
 let toastTimer = 0;
+let toastSeq = 0;
 function toast(message, kind = 'info') {
   const el = $('#toast');
   if (!el) return;
+  const seq = ++toastSeq;
   el.textContent = message;
   el.dataset.kind = kind;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => el.classList.remove('show'), 2800);
+  toastTimer = window.setTimeout(() => {
+    el.classList.remove('show');
+    // P3-1：淡出（0.2s）结束后清空文本。只去掉 .show 时 opacity=0 的节点仍占
+    // 129×39、role=status 的文本常驻，读屏与自动化探针仍判定「可见」；
+    // 这里让提示真正消失，而不是视觉淡出、DOM 里一直挂着。
+    window.setTimeout(() => {
+      if (seq === toastSeq) el.textContent = '';
+    }, 240);
+  }, 2800);
 }
 
 /// P3-1：toast 节点在 #view 之外，SPA 换页不会动它；导航时主动清掉 show 与定时器，
 /// 否则只能等 2.8s 定时器（后台标签页还会被节流），表现为跨页面残留。
 function clearToast() {
+  toastSeq += 1;  // 作废旧定时器的清空回调，避免清掉下一条 toast
   clearTimeout(toastTimer);
   toastTimer = 0;
   const el = $('#toast');
