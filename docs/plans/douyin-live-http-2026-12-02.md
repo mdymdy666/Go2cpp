@@ -35,7 +35,7 @@
 | ffmpeg CPU | `36.6%` | 36.7/36.5/36.6 |
 
 - 端到端方法：页面 `currentTime>0.5` 时读 hls.js 实例的 `playingDate`（当前画面对应的 `EXT-X-PROGRAM-DATE-TIME`），`Date.now() - playingDate` 即估算；无实例时回退「首片+起播」并在输出标注。
-- 最终验收：`checks=16 failures=0`，`LATENCY_MS 4661`；页面 hls.js 仍为 `lowLatencyMode:false, liveSyncDurationCount:2`（前端未改）。
+- 最终验收：`checks=16 failures=0`，`LATENCY_MS 4661`；页面 hls.js 仍为 `lowLatencyMode:false, liveSyncDurationCount:2`（U21 已改，见第四节）。
 - 3 轮均 `no pageerror`、无 HTTP≥400；截图 `.dsh_tmp/u17-shots/live-hls-lowlatency.png`。
 
 ### 3.3 变异（`-g 30` 改回 `-c copy`，GOP 8.3s）
@@ -53,11 +53,27 @@
 ### 3.4 限制与判断
 
 - 瓶颈①：真实首片 `8.17s` 是 MediaMTX LL-HLS 启动行为——`hlsSegmentCount` 默认 7 且 **LL-HLS 强制 ≥7 段**（日志 `Low-Latency HLS requires at least 7 segments`），前 7 段为 `gap.mp4` 占位（GET 404），第 8 段（seg7）才可拉；与 GOP 无关，调小 segmentCount 不可行。
-- 瓶颈②：稳态 `4.72s` 中 hls.js 自报 `hls.latency≈2.2s`，来自 `lowLatencyMode:false + liveSyncDurationCount:2`；开 `lowLatencyMode:true` 可再降到 ~1s，但需改前端（本轮未改）。
+- 瓶颈②：稳态 `4.72s` 中 hls.js 自报 `hls.latency≈2.2s`，来自 `lowLatencyMode:false + liveSyncDurationCount:2`；前端开关见第四节。
 - 判断：**稳态可压到 <10s（4.72s，较 U16 的 18–19s 降约 4 倍）**；「开播→观众首帧」仍需 8.2s（LL-HLS 启动成本），两个口径不能相加当达标。真实直播中主播先推流、观众后进入，观众侧即 4.72s。
-- 未做：公网部署、systemd 常驻、前端 lowLatencyMode 开关、多码率。
+- 未做：公网部署、systemd 常驻、多码率。
 
-## 四、前端接入（U16）与踩坑
+## 四、前端 LL 开关（U21，`b3ee9d0d`）
+
+- 改法：`startLiveHls()` 在 `hls_url`（MediaMTX LL-HLS）时用 `{ lowLatencyMode: true, liveSyncDurationCount: 1, maxLiveSyncPlaybackRate: 1.5 }`；本地切片分支保持 `{ false, 2 }`，并写 `data-hls-latency-mode=ll|default`。
+- 断言：`verify_hls_mediamtx.py` 增加 LL 配置、追赶上限、currentTime 前进、无 stalled 四项，`checks=16 → 20`。
+
+| 指标（3 轮） | 改前（非 LL） | 改后（LL） | 变化 |
+|---|---|---|---|
+| `LATENCY_MS` 中位 | 4169（4195/4169/2591） | 1710（1710/3518/1559） | -59% |
+| hls.js 自报 `latency` | 2.217s | 1.254s | -43% |
+| `waiting` / `stalled` | 1 / 0 | 1 / 0 | 无退化 |
+| currentTime 1.5s 前进 | 1.51s | 1.50–1.52s | 稳定 |
+
+- `waiting` 只出现在起播瞬间（384–496ms），起播 253 vs 256ms 持平；LL 后单轮波动仍大（1559–3518ms）。
+- 变异：LL 分支 `lowLatencyMode` 改回 false（`liveSyncDurationCount` 仍 1）→ `FAIL LL 模式生效`、`checks=20 failures=1`、延迟 3077ms；还原 → `checks=20 failures=0`。延迟数字与 LL 最差轮重叠，不能单独判红，配置断言才是硬判据。
+- 限制：收益主要来自 `liveSyncDurationCount 2→1`；「开播→观众首帧」仍受 8.2s 首片约束；单轮波动大，中位可信、单轮不作结论；未测公网抖动。
+
+## 五、前端接入（U16）与踩坑
 
 - 房间页 `#/live/<id>?hls=1&hls_url=<master>`：hls_url 只放行 http(s)/同源路径，非法值静默回退本地切片；失败回退 MP4；`data-hls-origin=mediamtx|local` 区分徽标。
 - 回归：`verify_hls.py` → `checks=12 failures=0`；`e2e_flow.py` → CONSOLE/PAGE/HTTP=0。
