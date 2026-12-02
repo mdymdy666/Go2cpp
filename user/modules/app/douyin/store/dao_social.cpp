@@ -201,8 +201,8 @@ std::optional<Video> Dao::CreateVideo(const NewVideo& input, std::string* error)
     auto inserted = m_db.raw()->Exec(
         "INSERT INTO videos(author_id, title, description, video_path, cover_path, "
         "duration_ms, width, height, video_codec, audio_codec, has_audio, status, "
-        "kind, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'h264', ?, ?, ?, ?, "
-        "strftime('%s','now'))",
+        "kind, pinned_at, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'h264', ?, ?, "
+        "?, ?, 0, strftime('%s','now'))",
         input.author_id, input.title, input.description, input.video_path,
         input.cover_path, input.duration_ms, static_cast<std::int64_t>(input.width),
         static_cast<std::int64_t>(input.height), input.audio_codec,
@@ -281,7 +281,7 @@ std::optional<Video> Dao::PublishVideo(std::int64_t video_id, std::int64_t autho
         return std::optional<Video>{};
     };
     auto current = m_db.raw()->Query(
-        "SELECT author_id, status FROM videos WHERE id = ?", video_id);
+        "SELECT author_id, status, title FROM videos WHERE id = ?", video_id);
     if (!current) {
         return fail(current.Err().ToString());
     }
@@ -293,6 +293,7 @@ std::optional<Video> Dao::PublishVideo(std::int64_t video_id, std::int64_t autho
         return fail("forbidden");
     }
     const std::string status = rows.Text(1);
+    const std::string title = rows.Text(2);
     if (status != "draft" && status != "reviewing") {
         return fail("invalid_state:" + status);
     }
@@ -307,14 +308,12 @@ std::optional<Video> Dao::PublishVideo(std::int64_t video_id, std::int64_t autho
         transaction.Rollback();
         return fail(updated.Err().ToString());
     }
-    auto notify = m_db.raw()->Exec(
-        "INSERT INTO notifications(user_id, type, actor_id, video_id, content, is_read, "
-        "created_at) VALUES(?, 'review', NULL, ?, '你的视频已通过审核并发布', 0, "
-        "strftime('%s','now'))",
-        author_id, video_id);
-    if (!notify) {
+    // P2-8：审核通过通知按「作者 + 视频」去重，并带上标题——不同视频的通知
+    // 不再是一模一样的同一句话，同一视频也只保留一条。
+    if (!AddNotification(author_id, "review", 0, video_id,
+                         "你的视频《" + title + "》已通过审核并发布")) {
         transaction.Rollback();
-        return fail(notify.Err().ToString());
+        return fail(m_last_error);
     }
     if (auto commit = transaction.Commit()) {
         return fail(commit.ToString());
@@ -445,14 +444,11 @@ std::optional<Comment> Dao::AddComment(std::int64_t video_id, std::int64_t user_
     const char* type = parent_id > 0 ? "reply" : "comment";
     // 自己回复/评论自己的内容不再生成「自己通知自己」的脏通知。
     if (recipient > 0 && recipient != user_id) {
-        auto notify = m_db.raw()->Exec(
-            "INSERT INTO notifications(user_id, type, actor_id, video_id, content, "
-            "is_read, created_at) VALUES(?, ?, ?, ?, ?, 0, strftime('%s','now'))",
-            recipient, std::string(type), user_id, video_id,
-            nickname + (parent_id > 0 ? " 回复了你的评论" : " 评论了你的视频"));
-        if (!notify) {
+        if (!AddNotification(recipient, type, user_id, video_id,
+                             nickname + (parent_id > 0 ? " 回复了你的评论"
+                                                       : " 评论了你的视频"))) {
             transaction.Rollback();
-            return fail(notify.Err().ToString());
+            return fail(m_last_error);
         }
     }
     if (auto commit = transaction.Commit()) {
@@ -507,14 +503,9 @@ bool Dao::AddFavorite(std::int64_t user_id, std::int64_t video_id, bool* created
             return false;
         }
         if (author_id != user_id) {
-            auto notify = m_db.raw()->Exec(
-                "INSERT INTO notifications(user_id, type, actor_id, video_id, content, "
-                "is_read, created_at) VALUES(?, 'like', ?, ?, '收藏了你的视频', 0, "
-                "strftime('%s','now'))",
-                author_id, user_id, video_id);
-            if (!notify) {
+            if (!AddNotification(author_id, "like", user_id, video_id,
+                                 "收藏了你的视频")) {
                 transaction.Rollback();
-                m_last_error = notify.Err().ToString();
                 return false;
             }
         }
@@ -641,10 +632,56 @@ std::int64_t Dao::UnreadNotifications(std::int64_t user_id) {
 bool Dao::AddNotification(std::int64_t user_id, std::string_view type,
                           std::int64_t actor_id, std::int64_t video_id,
                           std::string_view content) {
+    if (user_id <= 0) {
+        m_last_error = "invalid_notification_receiver";
+        return false;
+    }
+    const std::string type_text(type);
+    // P2-8 去重键：
+    //  - 视频审核：作者 + 视频（发布与管理员审核两条路径可能各写一条，合并成一条）；
+    //  - 互动类：接收者 + type + 触发者 + 视频（同一人反复点赞/回复不再刷屏）；
+    //  - system 与评论审核（video_id=0）不去重，避免吞掉不同回执/不同评论的处理结果。
+    const bool review_target = type_text == "review" && video_id > 0;
+    const bool dedupe = review_target ||
+                        (type_text != "review" && type_text != "system");
+    std::int64_t existing_id = 0;
+    if (dedupe) {
+        storage::Result<storage::Rows> existing = review_target
+            ? m_db.raw()->Query(
+                  "SELECT id FROM notifications WHERE user_id = ? AND type = 'review' "
+                  "AND IFNULL(video_id, 0) = ? ORDER BY id DESC LIMIT 1",
+                  user_id, video_id)
+            : m_db.raw()->Query(
+                  "SELECT id FROM notifications WHERE user_id = ? AND type = ? "
+                  "AND IFNULL(actor_id, 0) = ? AND IFNULL(video_id, 0) = ? "
+                  "ORDER BY id DESC LIMIT 1",
+                  user_id, type_text, actor_id, video_id);
+        if (!existing) {
+            m_last_error = existing.Err().ToString();
+            return false;
+        }
+        auto rows = std::move(existing).Value();
+        if (rows.Next()) {
+            existing_id = rows.Int64(0);
+        }
+    }
+    if (existing_id > 0) {
+        // 合并：刷新正文与时间，并重新点亮未读（用户应看到最新一次互动）。
+        auto merged = m_db.raw()->Exec(
+            "UPDATE notifications SET content = ?, "
+            "created_at = strftime('%s','now'), is_read = 0 WHERE id = ?",
+            std::string(content), existing_id);
+        if (!merged) {
+            m_last_error = merged.Err().ToString();
+            return false;
+        }
+        return true;
+    }
     auto result = m_db.raw()->Exec(
         "INSERT INTO notifications(user_id, type, actor_id, video_id, content, is_read, "
-        "created_at) VALUES(?, ?, ?, ?, ?, 0, strftime('%s','now'))",
-        user_id, std::string(type), actor_id, video_id, std::string(content));
+        "created_at) VALUES(?, ?, NULLIF(?, 0), NULLIF(?, 0), ?, 0, "
+        "strftime('%s','now'))",
+        user_id, type_text, actor_id, video_id, std::string(content));
     if (!result) {
         m_last_error = result.Err().ToString();
         return false;
@@ -1447,17 +1484,15 @@ bool Dao::ReviewAction(std::int64_t review_id, std::int64_t admin_id, bool appro
             transaction.Rollback();
             return fail(updated.Err().ToString());
         }
+        // P2-8：审核结果按「作者 + 视频」去重；带标题让不同视频的通知可区分。
         const std::string content =
-            approve ? "你的视频已通过审核并发布"
-                    : "你的视频未通过审核：" + reason_text;
-        auto notified = m_db.raw()->Exec(
-            "INSERT INTO notifications(user_id, type, actor_id, video_id, content, "
-            "is_read, created_at) VALUES(?, 'review', ?, ?, ?, 0, "
-            "strftime('%s','now'))",
-            item->author_id, admin_id, item->target_id, content);
-        if (!notified) {
+            approve ? "你的视频《" + item->target_title + "》已通过审核并发布"
+                    : "你的视频《" + item->target_title + "》未通过审核：" +
+                          reason_text;
+        if (!AddNotification(item->author_id, "review", 0, item->target_id,
+                             content)) {
             transaction.Rollback();
-            return fail(notified.Err().ToString());
+            return fail(m_last_error);
         }
     } else if (item->target_type == "comment") {
         if (approve) {
@@ -1478,15 +1513,12 @@ bool Dao::ReviewAction(std::int64_t review_id, std::int64_t admin_id, bool appro
             }
         }
         const std::string content =
-            approve ? "你的评论已通过审核" : "你的评论因「" + reason_text + "」被隐藏";
-        auto notified = m_db.raw()->Exec(
-            "INSERT INTO notifications(user_id, type, actor_id, video_id, content, "
-            "is_read, created_at) VALUES(?, 'review', ?, NULL, ?, 0, "
-            "strftime('%s','now'))",
-            item->author_id, admin_id, content);
-        if (!notified) {
+            approve ? "你的评论已通过审核"
+                    : "你的评论因「" + reason_text + "」被隐藏";
+        // 评论审核的 video_id 为 0：AddNotification 对这类 review 不去重。
+        if (!AddNotification(item->author_id, "review", admin_id, 0, content)) {
             transaction.Rollback();
-            return fail(notified.Err().ToString());
+            return fail(m_last_error);
         }
     } else {
         transaction.Rollback();

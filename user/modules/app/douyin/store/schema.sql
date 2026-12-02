@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS videos (
     cover_path     TEXT    NOT NULL,
     duration_ms    INTEGER NOT NULL,                    -- 5000..3600000（≤60 分钟）
     kind           TEXT    NOT NULL DEFAULT 'short',    -- short(≤60s)/long(1–60min)
+    pinned_at      INTEGER NOT NULL DEFAULT 0,          -- 0=未置顶；>0=置顶时间戳（P2-7）
     width          INTEGER NOT NULL DEFAULT 0,
     height         INTEGER NOT NULL DEFAULT 0,
     video_codec    TEXT    NOT NULL DEFAULT 'h264',

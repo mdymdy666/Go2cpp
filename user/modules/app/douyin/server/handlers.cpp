@@ -1022,6 +1022,29 @@ int LimitOf(const http::Request& request, int fallback, int max_value) {
     return static_cast<int>(std::min<std::int64_t>(value, max_value));
 }
 
+/// @brief 搜索分页区间。
+/// @details P3-9：搜索页没有「加载更多」，关键词搜索一次性返回全部命中
+///          （单次上限 50 条），让响应里的 total 与 items 条数一致，避免 UI 同时
+///          显示「30 条 · 共 37 条」两个对不上的数字；browse（随便看看）保持 limit。
+struct SearchRange {
+    std::size_t start = 0;
+    std::size_t stop = 0;
+};
+
+SearchRange SearchPageRange(std::size_t offset, int limit, std::size_t total,
+                            bool browse) {
+    constexpr std::size_t kMaxPage = 50;
+    std::size_t wanted = static_cast<std::size_t>(limit > 0 ? limit : 20);
+    if (!browse) {
+        wanted = std::max(wanted, total);
+    }
+    wanted = std::min(wanted, kMaxPage);
+    SearchRange range;
+    range.start = std::min(offset, total);
+    range.stop = std::min(range.start + wanted, total);
+    return range;
+}
+
 std::string PrivacyJson(const Dao::PrivacySettings& privacy) {
     return std::string("{\"likes_visible\":") +
            (privacy.likes_visible ? "true" : "false") +
@@ -1358,10 +1381,11 @@ void Api::Register(Router& router) {
                     hits.push_back(std::move(user));
                 }
             }
-            const std::size_t start =
-                std::min<std::size_t>(static_cast<std::size_t>(offset), hits.size());
-            const std::size_t stop = std::min<std::size_t>(
-                start + static_cast<std::size_t>(limit), hits.size());
+            // P3-9：一次返回全部命中（上限 50），total 与 items 条数一致。
+            const SearchRange range = SearchPageRange(
+                static_cast<std::size_t>(offset), limit, hits.size(), browse);
+            const std::size_t start = range.start;
+            const std::size_t stop = range.stop;
             std::string body = "{\"type\":\"user\",\"q\":\"" + JsonEscape(raw_q) +
                                "\",\"count\":" + std::to_string(stop - start) +
                                ",\"total\":" + std::to_string(hits.size()) + ",\"items\":[";
@@ -1384,10 +1408,11 @@ void Api::Register(Router& router) {
                     hits.push_back(agg);
                 }
             }
-            const std::size_t start =
-                std::min<std::size_t>(static_cast<std::size_t>(offset), hits.size());
-            const std::size_t stop = std::min<std::size_t>(
-                start + static_cast<std::size_t>(limit), hits.size());
+            // P3-9：标签搜索同样一次返回全部命中（上限 50）。
+            const SearchRange range = SearchPageRange(
+                static_cast<std::size_t>(offset), limit, hits.size(), browse);
+            const std::size_t start = range.start;
+            const std::size_t stop = range.stop;
             std::string body = "{\"type\":\"tag\",\"q\":\"" + JsonEscape(raw_q) +
                                "\",\"count\":" + std::to_string(stop - start) +
                                ",\"total\":" + std::to_string(hits.size()) + ",\"items\":[";
@@ -1452,10 +1477,12 @@ void Api::Register(Router& router) {
                                  return left.id > right.id;
                              });
         }
-        const std::size_t start =
-            std::min<std::size_t>(static_cast<std::size_t>(offset), hits.size());
-        const std::size_t stop = std::min<std::size_t>(
-            start + static_cast<std::size_t>(limit), hits.size());
+        // P3-9：关键词搜索一次给全（上限 50 条），total == items.size()；
+        // browse 模式保持 limit，供「随便看看」只取 6 条。
+        const SearchRange range = SearchPageRange(
+            static_cast<std::size_t>(offset), limit, hits.size(), browse);
+        const std::size_t start = range.start;
+        const std::size_t stop = range.stop;
         std::vector<Video> page(hits.begin() + static_cast<std::ptrdiff_t>(start),
                                 hits.begin() + static_cast<std::ptrdiff_t>(stop));
         std::vector<SearchSuggestionItem> suggestions;

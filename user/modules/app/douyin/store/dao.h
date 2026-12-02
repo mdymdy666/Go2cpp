@@ -476,6 +476,11 @@ public:
     std::int64_t UnreadNotifications(std::int64_t user_id);
 
     /// @brief 写一条通知（评论/收藏/审核用）；失败返回 false。
+    /// @details P2-8：按业务去重键合并，重复互动不再刷屏——
+    ///  - 视频审核（type=review 且 video_id>0）：同一作者 + 同一视频只保留一条，
+    ///    合并时刷新正文/时间并把未读重新点亮（发布与管理员审核两条路径都可能触发）；
+    ///  - 点赞/评论/回复/关注/收藏：同一接收者 + type + 触发者 + 视频只保留一条；
+    ///  - system（举报回执）与评论审核（video_id=0）不合并，每条结果都要留痕。
     bool AddNotification(std::int64_t user_id, std::string_view type,
                          std::int64_t actor_id, std::int64_t video_id,
                          std::string_view content);

@@ -368,11 +368,9 @@ bool Dao::AddLike(std::int64_t user_id, std::int64_t video_id, bool* created) {
             const std::int64_t author_id = author_rows.Int64(0);
             const std::string nickname = author_rows.Text(1);
             if (author_id != user_id) {
-                m_db.raw()->Exec(
-                    "INSERT INTO notifications(user_id, type, actor_id, video_id, "
-                    "content, is_read, created_at) VALUES(?, 'like', ?, ?, ?, 0, "
-                    "strftime('%s','now'))",
-                    author_id, user_id, video_id, nickname + " 赞了你的作品");
+                // P2-8：同一人反复点赞/收藏同一视频只保留一条通知。
+                AddNotification(author_id, "like", user_id, video_id,
+                                nickname + " 赞了你的作品");
             }
         }
     }
@@ -443,11 +441,8 @@ bool Dao::AddFollow(std::int64_t follower_id, std::int64_t followee_id,
         if (actor) {
             auto actor_rows = std::move(actor).Value();
             if (actor_rows.Next()) {
-                m_db.raw()->Exec(
-                    "INSERT INTO notifications(user_id, type, actor_id, video_id, "
-                    "content, is_read, created_at) VALUES(?, 'follow', ?, NULL, ?, 0, "
-                    "strftime('%s','now'))",
-                    followee_id, follower_id, actor_rows.Text(0) + " 关注了你");
+                AddNotification(followee_id, "follow", follower_id, 0,
+                                actor_rows.Text(0) + " 关注了你");
             }
         }
     }
@@ -673,6 +668,45 @@ bool Dao::EnsureAccountSchema(std::string* error) {
             *error = kind_backfill.Err().ToString();
         }
         return false;
+    }
+    // P2-8：一次性清理历史重复通知（幂等；只删重复行，不改 schema）。
+    // 旧版本没有去重键，同一个人反复点赞/关注/回复会留下多条同键通知；
+    // 新写入已由 Dao::AddNotification 合并，这里把存量收敛到「每组保留最新一条」。
+    {
+        auto has_table = m_db.raw()->Query(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'notifications'");
+        if (!has_table) {
+            if (error != nullptr) {
+                *error = has_table.Err().ToString();
+            }
+            return false;
+        }
+        auto table_rows = std::move(has_table).Value();
+        if (table_rows.Next()) {
+            const char* prune_sql[] = {
+                // 视频审核：同一作者 + 同一视频只留最新一条。
+                "DELETE FROM notifications WHERE type = 'review' "
+                "AND IFNULL(video_id, 0) > 0 AND id NOT IN ("
+                "  SELECT MAX(id) FROM notifications WHERE type = 'review' "
+                "  AND IFNULL(video_id, 0) > 0 GROUP BY user_id, video_id)",
+                // 互动类：同一接收者 + type + 触发者 + 视频只留最新一条。
+                "DELETE FROM notifications WHERE type IN "
+                "('like','comment','reply','follow') AND id NOT IN ("
+                "  SELECT MAX(id) FROM notifications WHERE type IN "
+                "  ('like','comment','reply','follow') GROUP BY user_id, type, "
+                "  IFNULL(actor_id, 0), IFNULL(video_id, 0))",
+            };
+            for (const char* sql : prune_sql) {
+                auto pruned = m_db.raw()->Exec(sql);
+                if (!pruned) {
+                    if (error != nullptr) {
+                        *error = pruned.Err().ToString();
+                    }
+                    return false;
+                }
+            }
+        }
     }
     // 两张新表：审计日志（10.5）与埋点（10.3）。CREATE IF NOT EXISTS 幂等。
     const char* tables =
