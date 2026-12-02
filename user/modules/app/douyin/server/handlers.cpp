@@ -1576,7 +1576,18 @@ void Api::Register(Router& router) {
             favorited = dao().IsFavorited(auth->user_id, video->id);
             liked = dao().IsLiked(auth->user_id, video->id);
         }
-        return Json(http::Status::Ok, VideoJson(*video, favorited, liked));
+        // F14/P3-4：详情页需要转码状态；video_uploads 没有记录时按发布状态兜底，
+        // 只新增字段，不改变既有 status/favorited/liked 语义。
+        std::string detail = VideoJson(*video, favorited, liked);
+        const auto transcode = dao().GetVideoTranscode(video->id);
+        const std::string transcode_status =
+            transcode.found ? transcode.transcode_status
+                            : (video->status == "published" ? "done" : "pending");
+        if (!detail.empty() && detail.back() == '}') {
+            detail.pop_back();
+        }
+        detail += ",\"transcode_status\":\"" + JsonEscape(transcode_status) + "\"}";
+        return Json(http::Status::Ok, detail);
     });
 
     router.Add(http::Method::Get, "/api/videos/:id/comments",

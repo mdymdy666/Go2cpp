@@ -749,6 +749,11 @@ async function videoPage(route) {
   const commentHtmlAll = commentListHtml(commentItems);
   const isMine = AUTH.user && video.author_id === Number(AUTH.user.id);
   const favorited = Boolean(video.favorited);
+  // F14/P3-4：优先用后端 transcode_status（video_uploads）；旧接口没有该字段时按 published 兜底。
+  const transcodeStatus = String(video.transcode_status
+    || (video.status === 'published' ? 'done' : 'pending'));
+  const transcodeLabel = transcodeStatus === 'failed' ? '转码失败'
+    : (transcodeStatus === 'done' ? '转码完成' : '转码中');
   // BUG-2：详情页关注按钮需要作者维度的 is_following，不能总是画「关注」。
   const authorUser = isMine ? null : await api(`/api/users/${video.author_id}`).catch(() => null);
   const following = Boolean(authorUser && authorUser.is_following);
@@ -784,6 +789,7 @@ async function videoPage(route) {
       </div>
       ${isMine ? `<div class="owner-bar">
         <span class="hint">状态：${esc(video.status || 'published')}</span>
+        <span class="hint" data-transcode-status="${transcodeStatus}">${transcodeLabel}</span>
         ${video.status === 'deleted'
           ? `<button class="primary-btn" type="button" data-action="restore-video" data-id="${video.id}">从回收站恢复</button>`
           : `<button class="ghost-btn" type="button" data-action="edit-video" data-id="${video.id}">编辑标题/标签</button>
