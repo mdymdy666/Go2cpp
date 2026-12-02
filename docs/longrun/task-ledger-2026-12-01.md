@@ -64,7 +64,13 @@
 | F18 | E2E 默认库改 /tmp（防再污染） | 子 agent `d8dc2be9` | `scripts/_test_isolation.py`、`verify_play_count.py`、`verify_publish_guard.py` | 隔离生效 + 真库 mtime 不变 | 完成（已验收） | `94e1d0ac` | 我修 2 处失效（92 已删→自动选 published；长视频断言放宽）后 11/0 + 17/0，mtime 不变 |
 | U28 | F14/F16/F18 后全量回归（20 脚本） | 子 agent `e0601cfb` | `docs/reports/regression-2026-12-02.md` | 合计 checks ≥300 / failures 0 | 完成（已验收） | - | 355 checks/6 failures：5 断言已定位（F16 过度去重 1、旧硬编码 3、过时文案 1），无功能性退化 |
 | F19 | 修 F16 过度去重 + 旧脚本硬编码/过时断言 | 子 agent `046f06eb` | `store/dao_social.cpp`、4 个 verify 脚本 | r6 窗口断言 + u7/u9/f6/f13 全绿 + f16 22/0 | 完成（已验收） | `c0d7becc`/`7917c300`/`2a409897` | 我复跑 f16 22/0、r6 16/0（隔离同副本）、u7 14/0、u9 23/0、f6 17/0、f13 12/0 |
-| U29 | F19 后全量回归复核 | 子 agent `d5b26fed` | `docs/reports/regression-f19-2026-12-02.md` | 20 脚本合计 ≥350 / 0 failures | 派单中 | - | 16:42 派单；确认 6 failures 清零 |
+| U29 | F19 后全量回归复核 | 子 agent `d5b26fed` | `docs/reports/regression-f19-2026-12-02.md` | 20 脚本合计 ≥350 / 0 failures | 完成（已验收） | - | **403 checks / 0 failures / 20 exit=0**；U28 的 6 failures 全清零，无新退化 |
+
+## 记录：脚本默认二进制过期的风险（2026-12-02 16:52）
+
+- `verify_f16.py` 默认指向 `.build-f16-douyin`（15:54 构建，无 F19 代码）——须 `F16_BIN=.build-p204` 才测新去重；
+- `verify_f14.py` 默认 BIN 为 15:39 旧构建——须 `F14_BASE=30110`（副本新服务）才测新代码；
+- 结论：**验证脚本默认二进制会过期**，复跑关键修复时必须显式指定新构建/新服务；建议后续把默认改为 `.build-p204`（已在 F19 的脚本里部分处理，f16/f14 待改）。
 | D1 | 用户复查清单 | 协调者 | `docs/reports/user-review-checklist-2026-12-02.md` | 4 类场景 + 已知限制 + 通过标准 | 完成 | - | 49 行；公网观看/本机摄像头/并发/数据干净度 |
 
 ## 记录：r6 复跑的环境要求（2026-12-02 16:45）
