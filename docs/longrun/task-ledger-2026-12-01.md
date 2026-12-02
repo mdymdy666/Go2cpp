@@ -62,7 +62,7 @@
 | U27-A | 真实用户测试 A（日常使用全流程） | 子 agent `5f3f19a6` | `docs/reports/user-test-A-daily-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | running | - | 15:20 派单；30010 隔离；测试中 |
 | U27-B | 真实用户测试 B（主播/创作者） | 子 agent `390cb8ba` | `docs/reports/user-test-B-creator-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | 完成（已验收） | - | 30011；20 操作 19 通过；P2-1 通知跳错、P2-2 发布禁用无说明；报告 68 行 |
 | F14 | 修 B 测试 P2/P3（通知跳转/发布提示/举报按钮/转码状态） | 子 agent `1a64b6d7` | `static/app.js`、`server/**`、`scripts/verify_f14.py` | verify_f14 ≥4/0 + 发布守卫/U8/e2e 回归 | 派单中 | - | 15:30 派单；P2-1 通知带 video_id |
-| U27-C | 真实用户测试 C（并发多用户） | 子 agent `d4bff933` | `docs/reports/user-test-C-concurrency-2026-12-02.md` | ≥6 场景（≥3 并发）+ 报告 ≤100 行 | running | - | 15:20 派单；30012 隔离；测试中 |
+| U27-C | 真实用户测试 C（并发多用户） | 子 agent `d4bff933` | `docs/reports/user-test-C-concurrency-2026-12-02.md` | ≥6 场景（≥3 并发）+ 报告 ≤100 行 | 完成（已验收） | - | 7 场景全过（结束同步 0.4s、弹幕 6 条齐）；P2-1 游客可输入弹幕 |
 
 ## 决策：完成定义变更（2026-12-02 15:17，用户纠正）
 
