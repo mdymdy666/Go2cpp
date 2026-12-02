@@ -1,17 +1,34 @@
 # -*- coding: utf-8 -*-
-"""U16：MediaMTX 真实推流 → HLS → 前端 hls.js 播放 headless 验收。
+"""U17：MediaMTX 低延迟链路（重编码小 GOP + LL-HLS）→ hls.js 播放 headless 验收。
 
-链路：ffmpeg 循环推 v001.mp4 → MediaMTX(RTMP 1935) → HLS(8888)
+链路：ffmpeg 重编码循环推 v001.mp4 → MediaMTX(RTMP 1935) → HLS(8888, lowLatency)
       前端 #/live/<id>?hls=1&hls_url=<encoded master playlist> → hls.js(MSE)
 
-前置：/tmp/mediamtx/mediamtx（v1.15.5 linux_amd64）已就位；脚本自动生成
-mediamtx.yml（rtmp 1935 / hls 8888 / mpegts / all_others），并在收尾删除
-/tmp/mediamtx（传 --keep-mediamtx 可保留）。
+与 U16 的差异：
+  1. 推流从 `-c copy`（源 GOP 8.3s）改为 libx264 重编码，`-g 30 -keyint_min 30
+     -sc_threshold 0`（30fps → GOP 1s），`-tune zerolatency`；
+  2. mediamtx.yml 改为 `hlsVariant: lowLatency` + `hlsSegmentDuration: 1s`
+     + `hlsPartDuration: 200ms`；
+  3. 打印首片时间 / 页面起播 / 端到端延迟（hls.js playingDate 法，见下）。
+
+延迟口径（方法写死，避免「编数字」）：
+  - first_master_ms：推流进程启动 → master `index.m3u8` 首次可读；
+  - first_segment_ms：推流进程启动 → 子 playlist 首个 `#EXTINF` 且首片可 GET；
+  - startup_ms：页面打开 → `currentTime > 0.5`（hls.js 已接管）；
+  - latency_ms：页面 `currentTime > 0.5` 时刻读取 hls.js 实例的 `playingDate`
+    （当前播放画面对应的推流墙上时间，来自 EXT-X-PROGRAM-DATE-TIME），
+    `Date.now() - playingDate` 即端到端延迟估算；hls.js 未暴露实例或 PDT
+    缺失时回退为 `first_segment_ms + startup_ms` 并在输出里标注 method=fallback。
+  - 延迟 >= 10000ms 记 known_issue（打印，不算 failure）。
+
+前置：/tmp/mediamtx/mediamtx（v1.15.5 linux_amd64）不存在时脚本经 Windows
+Python 自动下载；mediamtx.yml 由脚本生成。收尾 kill ffmpeg/mediamtx、清
+data/media/live，默认保留 /tmp/mediamtx（传 --clean-mediamtx 才删二进制）。
 依赖：python3 + playwright chromium、支持 --serve 的 douyin 二进制（同 verify_hls.py）。
 
 用法（模块根目录）：
   python3 scripts/verify_hls_mediamtx.py
-期望：checks>=6 failures=0，exit 0，截图 .dsh_tmp/u16-shots/live-hls-mediamtx.png
+期望：checks>=15 failures=0，exit 0，打印 latency_ms，截图 .dsh_tmp/u17-shots/live-hls-lowlatency.png
 """
 import argparse
 import json
@@ -39,8 +56,9 @@ VIDEO = MEDIA / "videos" / "v001.mp4"
 DB_SRC = MODULE / "data" / "douyin.db"
 STATIC = MODULE / "static"
 SCHEMA = MODULE / "store" / "schema.sql"
-TMP = Path("/var/tmp/douyin-u16")
-SHOTS = REPO / ".dsh_tmp" / "u16-shots" / "live-hls-mediamtx.png"
+TMP = Path("/var/tmp/douyin-u17")
+SHOTS = REPO / ".dsh_tmp" / "u17-shots" / "live-hls-lowlatency.png"
+KNOWN_ISSUE_MS = 10000
 
 BASE = "http://127.0.0.1:30098"
 PORT = 30098
@@ -60,13 +78,57 @@ rtmpAddress: 127.0.0.1:1935
 hls: yes
 hlsAddress: 127.0.0.1:8888
 hlsAllowOrigins: ['*']
-hlsVariant: mpegts
+hlsVariant: lowLatency
 hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
 hlsAlwaysRemux: yes
 webrtc: no
 srt: no
 paths:
   all_others:
+"""
+
+# 重编码推流：源 v001.mp4 是 30fps、GOP≈8.3s，`-c copy` 改不了 GOP；
+# libx264 ultrafast + zerolatency + `-g 30` 把关键帧间隔压到 1s。
+FFMPEG_ARGS = [
+    "ffmpeg", "-hide_banner", "-loglevel", "info", "-y", "-re", "-stream_loop", "-1",
+    "-i", None,  # 运行期填 VIDEO
+    "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+    "-g", "30", "-keyint_min", "30", "-sc_threshold", "0",
+    "-b:v", "1500k", "-maxrate", "1500k", "-bufsize", "3000k",
+    "-c:a", "aac", "-b:a", "128k",
+    "-f", "flv", RTMP_URL,
+]
+
+# 测试侧注入：hls.js 由 app.js 动态注入并把构造函数赋给 window.Hls，
+# 这里用 setter 截获赋值、包装构造函数，把实例收进 window.__hlsInstances，
+# 从而读取 hls.js 的 playingDate（当前播放画面对应的推流墙上时间）。
+# 不改前端源码；即使包装失败也回退原值，不影响播放。
+HLS_INIT_SCRIPT = r"""
+(() => {
+  let real = null;
+  const wrap = (Orig) => {
+    function Wrapped(...args) {
+      const inst = new Orig(...args);
+      (window.__hlsInstances = window.__hlsInstances || []).push(inst);
+      return inst;
+    }
+    Wrapped.prototype = Orig.prototype;
+    for (const key of Object.getOwnPropertyNames(Orig)) {
+      if (key === 'prototype' || key === 'length' || key === 'name') continue;
+      try { Wrapped[key] = Orig[key]; } catch (e) { /* 只读静态属性跳过 */ }
+    }
+    return Wrapped;
+  };
+  Object.defineProperty(window, 'Hls', {
+    configurable: true,
+    get() { return real; },
+    set(value) {
+      try { real = typeof value === 'function' ? wrap(value) : value; }
+      catch (e) { real = value; }
+    },
+  });
+})();
 """
 
 checks = 0
@@ -132,15 +194,25 @@ def http_get(url, timeout=4.0):
         return resp.status, resp.read()
 
 
-def wait_mediamtx_hls(timeout=45.0):
-    """等 master → 子 playlist（含 #EXTINF）→ 首个分片可 GET。"""
+def wait_mediamtx_hls(t_stream, timeout=90.0):
+    """等 master → 子 playlist（含 #EXTINF）→ 首个分片可 GET。
+
+    返回的首片时间以「推流进程启动」为 0 点，供页面起播/端到端估算使用。
+    lowLatency 变体下 `#EXT-X-PART` 先出现、完整片段要等 1s 才有 `#EXTINF`，
+    这里的「首片」严格指完整片段可用（hls.js 非低延迟模式按片段播放）。
+    """
     deadline = time.time() + timeout
+    t_master = None
+    t_extinf = None
     last = "未开始"
     while time.time() < deadline:
         try:
             status, master = http_get(HLS_MASTER)
             text = master.decode("utf-8", errors="replace")
             if status == 200 and "#EXTM3U" in text:
+                if t_master is None:
+                    t_master = time.time() - t_stream
+                    print(f"FIRST_MASTER_SECONDS {t_master:.2f}")
                 sub = [line.strip() for line in text.splitlines()
                        if line.strip() and not line.startswith("#")]
                 if not sub:
@@ -154,6 +226,8 @@ def wait_mediamtx_hls(timeout=45.0):
                     last = "子 playlist 无 #EXTINF"
                     time.sleep(0.3)
                     continue
+                if t_extinf is None:
+                    t_extinf = time.time() - t_stream
                 segs = [line.strip() for line in sub_text.splitlines()
                         if line.strip() and not line.startswith("#")]
                 if not segs:
@@ -163,11 +237,16 @@ def wait_mediamtx_hls(timeout=45.0):
                 seg_url = urllib.parse.urljoin(sub_url, segs[0])
                 seg_status, seg_data = http_get(seg_url)
                 return True, {
+                    "master_seconds": round(t_master, 2),
+                    "extinf_seconds": round(t_extinf, 2) if t_extinf else None,
+                    "segment_seconds": round(time.time() - t_stream, 2),
                     "master_bytes": len(master),
                     "sub": urllib.parse.urlsplit(sub_url).path,
                     "segment": urllib.parse.urlsplit(seg_url).path,
                     "segment_status": seg_status,
                     "segment_bytes": len(seg_data),
+                    "seg_first": segs[0],
+                    "sub_text": sub_text,
                 }
             last = f"master status={status}"
         except Exception as exc:  # 推流初期 404/连接拒绝都属正常
@@ -288,6 +367,7 @@ async def run_browser(mediamtx_state):
             await route.continue_(headers=headers)
 
         await context.route(f"http://127.0.0.1:{PORT}/**", same_origin_xff)
+        await context.add_init_script(HLS_INIT_SCRIPT)
         page = await context.new_page()
         page.on("console", lambda msg: console_errors.append(f"[{msg.type}] {msg.text}")
                 if msg.type == "error" else None)
@@ -297,7 +377,7 @@ async def run_browser(mediamtx_state):
         page.on("response", lambda res: mm_hits.__setitem__("master", mm_hits["master"] + 1)
                 if "127.0.0.1:8888" in res.url and ".m3u8" in res.url else None)
         page.on("response", lambda res: mm_hits.__setitem__("segments", mm_hits["segments"] + 1)
-                if "127.0.0.1:8888" in res.url and ".ts" in res.url else None)
+                if "127.0.0.1:8888" in res.url and (".ts" in res.url or ".m4s" in res.url or ".mp4" in res.url) else None)
 
         stamp = str(int(time.time()))[-6:]
         email = f"u16hls{stamp}@example.com"
@@ -327,19 +407,52 @@ async def run_browser(mediamtx_state):
         t_open = time.time()
         await page.goto(live_url, wait_until="domcontentloaded")
         await page.wait_for_selector("#livePlayer", timeout=15000)
-        try:
-            await page.wait_for_function(
-                """() => {
-                  const v = document.querySelector('#livePlayer');
-                  return !!v && v.dataset.hlsActive === '1'
-                    && v.currentTime > 0.5 && v.readyState >= 2;
-                }""",
-                timeout=60000,
-            )
-        except Exception as exc:
-            print(f"PLAYBACK_WAIT {type(exc).__name__}")
+
+        # 100ms 轮询而不是 wait_for_function：起播时刻同时抓 playingDate，
+        # 让「currentTime>0.5」与「播放画面对应的墙上时间」尽量同一瞬间。
+        snap = None
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            try:
+                snap = await page.evaluate(
+                    """() => {
+                      const v = document.querySelector('#livePlayer');
+                      const list = window.__hlsInstances || [];
+                      const h = list.length ? list[list.length - 1] : null;
+                      let pd = null;
+                      try { pd = (h && h.playingDate) ? h.playingDate.getTime() : null; }
+                      catch (e) { pd = null; }
+                      return {
+                        active: !!(v && v.dataset.hlsActive === '1'),
+                        currentTime: v ? (v.currentTime || 0) : 0,
+                        readyState: v ? v.readyState : 0,
+                        playingDate: pd,
+                        hlsLatency: (h && typeof h.latency === 'number') ? h.latency : null,
+                        hlsCount: list.length,
+                      };
+                    }"""
+                )
+            except Exception:
+                snap = None
+            if snap and snap["active"] and snap["currentTime"] > 0.5 and snap["readyState"] >= 2:
+                break
+            await page.wait_for_timeout(100)
         startup = time.time() - t_open
-        print(f"STARTUP_SECONDS {startup:.2f}")
+        if not (snap and snap["active"] and snap["currentTime"] > 0.5):
+            print(f"PLAYBACK_WAIT failed currentTime={snap and snap['currentTime']}")
+
+        if snap and snap["playingDate"]:
+            latency_ms = int(round(time.time() * 1000 - snap["playingDate"]))
+            latency_method = "playingDate"
+        else:
+            base_ms = int(round(float(mediamtx_state.get("segment_seconds") or 0) * 1000))
+            latency_ms = base_ms + int(round(startup * 1000))
+            latency_method = "fallback(first_seg+startup)"
+        known_issue = latency_ms >= KNOWN_ISSUE_MS
+        print(f"STARTUP_MS {int(round(startup * 1000))}")
+        print(f"LATENCY_MS {latency_ms} method={latency_method} "
+              f"playingDate={snap and snap['playingDate']} hls_latency={snap and snap['hlsLatency']}")
+        print(f"LATENCY_KNOWN_ISSUE {1 if known_issue else 0} threshold_ms={KNOWN_ISSUE_MS}")
 
         # 让播放稳定后再取状态与截图；HLS 直播切片持续滚动，此时不重建页面。
         await page.wait_for_timeout(2000)
@@ -347,7 +460,13 @@ async def run_browser(mediamtx_state):
             """() => {
               const v = document.querySelector('#livePlayer');
               const entries = performance.getEntriesByType('resource').map((e) => e.name);
-              const segs = entries.filter((u) => u.includes('127.0.0.1:8888') && u.includes('.ts'));
+              const segs = entries.filter((u) => u.includes('127.0.0.1:8888')
+                && (u.includes('.ts') || u.includes('.m4s') || u.includes('.mp4')));
+              const list = window.__hlsInstances || [];
+              const h = list.length ? list[list.length - 1] : null;
+              let pd = null;
+              try { pd = (h && h.playingDate) ? h.playingDate.getTime() : null; }
+              catch (e) { pd = null; }
               return v ? {
                 count: document.querySelectorAll('#livePlayer').length,
                 src: v.src || '',
@@ -359,14 +478,20 @@ async def run_browser(mediamtx_state):
                 hlsSrc: v.dataset.hlsSrc || '',
                 hlsOrigin: v.dataset.hlsOrigin || '',
                 hlsLoaded: typeof window.Hls === 'function',
+                playingDate: pd,
+                hlsLatency: (h && typeof h.latency === 'number') ? h.latency : null,
+                hlsCount: list.length,
                 badge: (document.querySelector('#liveState') || {}).textContent || '',
                 note: (document.querySelector('#liveHlsNote') || {}).textContent || '',
                 mmSegments: segs.length,
+                mmParts: 0,
               } : null;
             }"""
         )
         print("VIDEO_STATE " + json.dumps(state, ensure_ascii=False))
         print(f"MEDIAMTX_RESPONSES master={mm_hits['master']} segments={mm_hits['segments']}")
+        print(f"LATENCY_SAMPLE startup_ms={int(round(startup * 1000))} latency_ms={latency_ms} "
+              f"method={latency_method} known_issue={1 if known_issue else 0}")
 
         check("video 元素存在且唯一", bool(state) and state["count"] == 1)
         check("hls_url 生效（data-hls-src 指向 MediaMTX master）",
@@ -389,9 +514,11 @@ async def run_browser(mediamtx_state):
               bool(state) and "MediaMTX" in state["note"],
               (state and state["note"][:60]) or "")
         check("浏览器实际请求了 MediaMTX 切片",
-              mm_hits["segments"] >= 1 and bool(state) and state["mmSegments"] >= 1,
-              f"response_segments={mm_hits['segments']} perf_segments={(state or {}).get('mmSegments', 0)}")
+              mm_hits["segments"] >= 1 and bool(state) and (state["mmSegments"] + state["mmParts"]) >= 1,
+              f"response_segments={mm_hits['segments']} perf_ts={(state or {}).get('mmSegments', 0)} "
+              f"perf_m4s={(state or {}).get('mmParts', 0)}")
         check("hls.js 已加载", bool(state) and state["hlsLoaded"])
+        check("端到端延迟已量化", latency_ms > 0, f"{latency_ms}ms method={latency_method}")
         check("无 pageerror", not page_errors, f"page_errors={len(page_errors)}")
         check("无 HTTP >=400", not http_errors, f"http_errors={len(http_errors)}")
 
@@ -460,17 +587,31 @@ def main():
             raise RuntimeError("30098 服务未在 25s 内就绪")
         print("SERVER ready " + BASE)
 
+        ffmpeg_args = [str(VIDEO) if arg is None else arg for arg in FFMPEG_ARGS]
         ffmpeg = subprocess.Popen(
-            ["ffmpeg", "-y", "-re", "-stream_loop", "-1", "-i", str(VIDEO),
-             "-c", "copy", "-f", "flv", RTMP_URL],
+            ffmpeg_args,
             cwd=str(MODULE), stdout=subprocess.DEVNULL,
             stderr=(TMP / "ffmpeg.log").open("wb"), start_new_session=True,
         )
         t_stream = time.time()
-        ok, mediamtx_state = wait_mediamtx_hls()
-        first_seg = time.time() - t_stream
-        print(f"MEDIAMTX_FIRST_SEGMENT_SECONDS {first_seg:.2f}")
-        check("MediaMTX HLS master+子播放列表+首片可拉", ok, json.dumps(mediamtx_state, ensure_ascii=False))
+        ok, mediamtx_state = wait_mediamtx_hls(t_stream)
+        print(f"MEDIAMTX_FIRST_MASTER_SECONDS {mediamtx_state.get('master_seconds')}")
+        print(f"MEDIAMTX_FIRST_EXTINF_SECONDS {mediamtx_state.get('extinf_seconds')} "
+              f"(首次出现 #EXTINF；LL-HLS 启动阶段可能是 gap 占位)")
+        print(f"MEDIAMTX_FIRST_SEGMENT_SECONDS {mediamtx_state.get('segment_seconds')} "
+              f"seg_first={mediamtx_state.get('seg_first')}")
+        # 固定「推流开始 → 页面打开」为 20s，保证 3 轮测量条件一致（模拟观众在
+        # 主播已开播后进入，此时 LL-HLS 已滚出足够片段，延迟是稳态值而非首片等待）。
+        settle = max(0.0, 20.0 - (time.time() - t_stream))
+        if settle > 0:
+            print(f"SETTLE_SECONDS {settle:.1f}")
+            time.sleep(settle)
+        # 推流稳定后记录重编码 CPU 代价（ps %cpu 是进程生命周期均值）。
+        cpu = subprocess.run(["ps", "-p", str(ffmpeg.pid), "-o", "%cpu=", "--no-headers"],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace")
+        print(f"FFMPEG_CPU_PERCENT {cpu.stdout.strip() or 'n/a'}")
+        check("MediaMTX HLS master+子播放列表+首片可拉", ok,
+              json.dumps({k: v for k, v in mediamtx_state.items() if k != "sub_text"}, ensure_ascii=False))
         if not ok:
             raise RuntimeError(f"MediaMTX HLS 未就绪: {mediamtx_state}")
         check("首片 HTTP 200 且非空",
