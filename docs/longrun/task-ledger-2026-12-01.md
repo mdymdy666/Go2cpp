@@ -62,6 +62,7 @@
 | U27-A | 真实用户测试 A（日常使用全流程） | 子 agent `5f3f19a6` | `docs/reports/user-test-A-daily-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | 完成（已验收） | - | 30010；21 操作；2 个 P1（首页/主页被 E2E 测试数据淹没）+6 P2 |
 | F15 | 清理演示数据（P1：E2E 测试数据淹没） | 子 agent `3afccdb7` | `scripts/clean_demo_data.py`、`data/douyin.db`（备份后） | dry-run→apply→再 dry-run=0 + 服务 200 | 派单中 | - | 15:40 派单；只删测试标记，不误删真实内容 |
 | F16 | 修后端通知重复/置顶默认/搜索计数/统计自洽 | 子 agent `f73eefea` | `server/**`、`store/**`、`scripts/verify_f16.py` | verify_f16 ≥4/0 + e2e/U8 回归 | 派单中 | - | 15:45 派单（加速）；与 F14 分文件（不碰 static） |
+| P2 | 公网直播验收（30001） | 协调者 | 阿里云 8.148.80.173 | 公网 200/200；摄像头开播缺 TURN | 部分完成 | - | 15:40：公网页面 200、摄像头需 TURN（UDP）；本机 30080 摄像头已通 |
 | U27-B | 真实用户测试 B（主播/创作者） | 子 agent `390cb8ba` | `docs/reports/user-test-B-creator-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | 完成（已验收） | - | 30011；20 操作 19 通过；P2-1 通知跳错、P2-2 发布禁用无说明；报告 68 行 |
 | F14 | 修 B 测试 P2/P3（通知跳转/发布提示/举报按钮/转码状态） | 子 agent `1a64b6d7` | `static/app.js`、`server/**`、`scripts/verify_f14.py` | verify_f14 ≥4/0 + 发布守卫/U8/e2e 回归 | 派单中 | - | 15:30 派单；P2-1 通知带 video_id |
 | U27-C | 真实用户测试 C（并发多用户） | 子 agent `d4bff933` | `docs/reports/user-test-C-concurrency-2026-12-02.md` | ≥6 场景（≥3 并发）+ 报告 ≤100 行 | 完成（已验收） | - | 7 场景全过（结束同步 0.4s、弹幕 6 条齐）；P2-1 游客可输入弹幕 |
