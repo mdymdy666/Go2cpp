@@ -48,6 +48,7 @@
 | U15 | 真实推流 MediaMTX 落地尝试 | 子 agent `2d8339d1` | `docs/plans/douyin-live-http-2026-12-02.md` | 下载 + 推流 + HLS 验证数字 | 完成（已验收） | `e0446f7e` | 打通：v1.15.5 直链 200、m3u8 首片 8.28s、ffprobe h264；前端接入交 U16 |
 | U16 | 前端接入 MediaMTX HLS | 子 agent `9d4dda13` | `static/app.js`、`scripts/verify_hls_mediamtx.py`、`docs/plans/douyin-live-http-*` | MediaMTX 播放断言 checks≥6/0 + e2e | 完成（已验收） | `ed436d13`/`bf7faea2`/`1f3cde67` | 我复跑 15/0（master+首片 200/1.84MB、currentTime 2.51、实拉切片 1）；二进制保留可复跑 |
 | U17 | 直播低延迟优化（小 GOP + lowLatency） | 子 agent `b9d9dbd7` | `scripts/verify_hls_mediamtx.py`、`docs/plans/douyin-live-http-*` | 3 次延迟测量 + checks≥15/0 | 完成（已验收） | `ec02271a`/`b424f9f1` | 我复跑 16/0、LATENCY_MS 2572；首帧 8.15s（LL-HLS ≥7 段） |
+| U18 | 阶段总览更新（真实推流数字） | 子 agent `acc0c7b5` | `docs/reports/project-status-2026-12-02.md` | ≤70 行 + 3 数字核对 | 派单中 | - | 09:02 派单；U15-U17 状态入总览 |
 | C11 | CI 双标准（C++17/20 matrix） | 子 agent `47c426f1` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | CI matrix 结构 + 本地 configure 探测 | 完成（已验收） | `e3287106` | PyYAML 解析通过；matrix cxx_std 17/20；远程 Actions 未跑 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
