@@ -68,6 +68,7 @@
 | F20 | 修详情自动播放/游客点赞回跳/分享站内转发 | 子 agent `4d8b6315` | `static/app.js`、`scripts/verify_f20.py` | verify_f20 ≥6/0 + play_count 11/0 + U8 109/0 + e2e | 完成（已验收） | `fabb68cf`/`7c5c4834`/`ab36e095`/`8cff9a60`/`ef6473df` | 我复跑 12/0：自动播放+拦截提示、redirect 防开放跳转、分享站内转发+预填；未做自动续赞 |
 | U30 | F20 后全量回归（21 脚本） | 子 agent `a37f51d6` | `docs/reports/regression-f20-2026-12-02.md` | 合计 ≥415 / 0 failures | 完成（已验收） | - | 415 checks/1 failure（verify_live B1 固定 1.2s 时序脆弱，冷负载 2.4s 起播）；F20 无退化 |
 | F21 | 修 verify_live B1 固定等待为轮询 | 子 agent `dbf0e340` | `scripts/verify_live.py` | verify_live 冷负载 ×3 10/0 | 完成（已验收） | `b1709c92` | 我复跑 10/0；冷负载 4.7s 起播不再抖动；变异固定 1.2s → 冷负载 10/1 |
+| U31 | F21 后全量回归（21 脚本，目标 415/0） | 子 agent `162f5f66` | `docs/reports/regression-f21-2026-12-02.md` | 415 checks / 0 failures / 21 exit=0 | 派单中 | - | 18:02 派单；最后一道验收 |
 
 ## 记录：脚本默认二进制过期的风险（2026-12-02 16:52）
 
