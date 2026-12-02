@@ -106,6 +106,17 @@ FFMPEG_ARGS = [
 # 不改前端源码；即使包装失败也回退原值，不影响播放。
 HLS_INIT_SCRIPT = r"""
 (() => {
+  // U21：统计播放卡顿事件；waiting/stalled 不冒泡，用捕获阶段挂到 document。
+  window.__mediaStalls = { waiting: 0, stalled: 0, events: [] };
+  const bumpStall = (name) => (ev) => {
+    const t = ev && ev.target;
+    if (!t || t.id !== 'livePlayer') return;
+    const s = window.__mediaStalls;
+    s[name] += 1;
+    if (s.events.length < 20) s.events.push({ name, at: Math.round(performance.now()) });
+  };
+  document.addEventListener('waiting', bumpStall('waiting'), true);
+  document.addEventListener('stalled', bumpStall('stalled'), true);
   let real = null;
   const wrap = (Orig) => {
     function Wrapped(...args) {
@@ -456,6 +467,18 @@ async def run_browser(mediamtx_state):
 
         # 让播放稳定后再取状态与截图；HLS 直播切片持续滚动，此时不重建页面。
         await page.wait_for_timeout(2000)
+        # U21：采样 currentTime 是否稳定前进（每 500ms 一次，共 4 次，首尾跨度 1.5s）。
+        progress = []
+        for _ in range(4):
+            try:
+                progress.append(await page.evaluate(
+                    "() => { const v = document.querySelector('#livePlayer'); return v ? (v.currentTime || 0) : null; }"))
+            except Exception:
+                progress.append(None)
+            await page.wait_for_timeout(500)
+        valid = [x for x in progress if isinstance(x, (int, float))]
+        advance = round(valid[-1] - valid[0], 2) if len(valid) >= 2 else -1.0
+        print(f"CURRENTTIME_PROGRESS samples={progress} advance_1p5s={advance}")
         state = await page.evaluate(
             """() => {
               const v = document.querySelector('#livePlayer');
@@ -481,14 +504,28 @@ async def run_browser(mediamtx_state):
                 playingDate: pd,
                 hlsLatency: (h && typeof h.latency === 'number') ? h.latency : null,
                 hlsCount: list.length,
+                hlsLowLatency: (h && h.config) ? h.config.lowLatencyMode : null,
+                hlsSyncCount: (h && h.config) ? h.config.liveSyncDurationCount : null,
+                hlsMaxRate: (h && h.config) ? h.config.maxLiveSyncPlaybackRate : null,
+                hlsMode: v.dataset.hlsLatencyMode || '',
                 badge: (document.querySelector('#liveState') || {}).textContent || '',
                 note: (document.querySelector('#liveHlsNote') || {}).textContent || '',
                 mmSegments: segs.length,
                 mmParts: 0,
+                stalls: window.__mediaStalls || { waiting: 0, stalled: 0, events: [] },
               } : null;
             }"""
         )
         print("VIDEO_STATE " + json.dumps(state, ensure_ascii=False))
+        print("HLS_CONFIG " + json.dumps({
+            "latencyMode": (state or {}).get("hlsMode"),
+            "lowLatencyMode": (state or {}).get("hlsLowLatency"),
+            "liveSyncDurationCount": (state or {}).get("hlsSyncCount"),
+            "maxLiveSyncPlaybackRate": (state or {}).get("hlsMaxRate"),
+        }, ensure_ascii=False))
+        stalls = (state or {}).get("stalls") or {"waiting": 0, "stalled": 0}
+        print(f"STALL_EVENTS waiting={stalls.get('waiting', 0)} stalled={stalls.get('stalled', 0)} "
+              f"events={json.dumps(stalls.get('events', [])[:10], ensure_ascii=False)}")
         print(f"MEDIAMTX_RESPONSES master={mm_hits['master']} segments={mm_hits['segments']}")
         print(f"LATENCY_SAMPLE startup_ms={int(round(startup * 1000))} latency_ms={latency_ms} "
               f"method={latency_method} known_issue={1 if known_issue else 0}")
@@ -518,6 +555,20 @@ async def run_browser(mediamtx_state):
               f"response_segments={mm_hits['segments']} perf_ts={(state or {}).get('mmSegments', 0)} "
               f"perf_m4s={(state or {}).get('mmParts', 0)}")
         check("hls.js 已加载", bool(state) and state["hlsLoaded"])
+        # U21：hls_url（MediaMTX LL-HLS）必须走低延迟模式；本地切片分支不在此脚本覆盖。
+        check("LL 模式生效（lowLatencyMode=true, liveSyncDurationCount<=1）",
+              bool(state) and state.get("hlsLowLatency") is True
+              and (state.get("hlsSyncCount") or 99) <= 1,
+              f"lowLatencyMode={(state or {}).get('hlsLowLatency')} "
+              f"liveSyncDurationCount={(state or {}).get('hlsSyncCount')}")
+        check("LL 追赶速率上限 1.5",
+              bool(state) and state.get("hlsMaxRate") == 1.5,
+              f"maxLiveSyncPlaybackRate={(state or {}).get('hlsMaxRate')}")
+        check("播放期间 currentTime 稳定前进（1.5s 窗口 >=1.0s）", advance >= 1.0,
+              f"advance_1p5s={advance}s samples={progress}")
+        check("稳态无 stalled 事件", stalls.get("stalled", 0) == 0,
+              f"waiting={stalls.get('waiting', 0)} stalled={stalls.get('stalled', 0)} "
+              f"events={json.dumps(stalls.get('events', [])[:5], ensure_ascii=False)}")
         check("端到端延迟已量化", latency_ms > 0, f"{latency_ms}ms method={latency_method}")
         check("无 pageerror", not page_errors, f"page_errors={len(page_errors)}")
         check("无 HTTP >=400", not http_errors, f"http_errors={len(http_errors)}")
