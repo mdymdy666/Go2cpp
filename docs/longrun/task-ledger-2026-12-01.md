@@ -58,6 +58,16 @@
 | U24 | 交接文档 + 复跑手册 | 子 agent `06bbb0da` | `docs/reports/handoff-2026-12-02.md` | ≤100 行 + 6 复跑命令 + 5 未做项 | 完成（已验收） | - | 74 行；6 命令 + 15 verify + 8 边界 + 6 建议，数字带来源 |
 | U25 | 真实摄像头采集 + 推流（WHIP→MediaMTX→HLS） | 子 agent `f27d98a7` | `static/app.js`、`scripts/verify_camera.py`、`docs/plans/douyin-live-camera-*` | 假摄像头 headless：videoWidth>0 + HLS 切片 + 观众 currentTime>0.5 | 派单中 | - | 15:12 派单；优先 WHIP，失败退 MediaRecorder 分片 |
 | P1 | 公网直播启动（30001→30080 隧道） | 协调者 | 阿里云 8.148.80.173、GatewayPorts clientspecified | `/healthz` 200、首页 200、m3u8 200 | 完成（本机实测） | - | 15:0x；SSH -R + 本地 douyin/MediaMTX/ffmpeg；占位流非摄像头 |
+| U26 | 直播间多用户并发真实场景验收 | 子 agent `ce800387` | `scripts/verify_live_concurrency.py`、`docs/reports/live-concurrency-*` | 3 context 并发：在线数/弹幕互见/结束同步/无错误 | 派单中 | - | 15:17 派单；用户要求「并发真实场景才算完成」 |
+
+## 决策：完成定义变更（2026-12-02 15:17，用户纠正）
+
+> 用户原话：「至少用户角度，并发操作真实场景，才能作为完成项」。此前用 headless 假摄像头 / 单用户脚本验收，不合格。
+
+- 完成 = **脚本绿 + 并发真实场景通过 + 用户复查清单可执行**，缺一不算；
+- 每份验收汇报必须含「用户复查步骤」（打开哪个 URL、用哪个账号、点哪个按钮、看什么）；
+- 并发基准：直播间至少「主播 + 登录观众 + 游客」三端同时操作，断言在线数/弹幕互见/结束广播/无 JS 错误；
+- 摄像头等硬件功能：脚本只能验链路，真实设备必须由用户亲自复验，不得写成「已完成」。
 | C11 | CI 双标准（C++17/20 matrix） | 子 agent `47c426f1` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | CI matrix 结构 + 本地 configure 探测 | 完成（已验收） | `e3287106` | PyYAML 解析通过；matrix cxx_std 17/20；远程 Actions 未跑 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
