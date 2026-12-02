@@ -58,7 +58,7 @@
 | U24 | 交接文档 + 复跑手册 | 子 agent `06bbb0da` | `docs/reports/handoff-2026-12-02.md` | ≤100 行 + 6 复跑命令 + 5 未做项 | 完成（已验收） | - | 74 行；6 命令 + 15 verify + 8 边界 + 6 建议，数字带来源 |
 | U25 | 真实摄像头采集 + 推流（WHIP→MediaMTX→HLS） | 子 agent `f27d98a7` | `static/app.js`、`scripts/verify_camera.py`、`docs/plans/douyin-live-camera-*` | 3 context 并发 + 真实设备用户复查 | running | - | 15:20 检查：已追加并发+用户复查要求，测试中 |
 | P1 | 公网直播启动（30001→30080 隧道） | 协调者 | 阿里云 8.148.80.173、GatewayPorts clientspecified | `/healthz` 200、首页 200、m3u8 200 | 完成（本机实测） | - | 15:0x；SSH -R + 本地 douyin/MediaMTX/ffmpeg；占位流非摄像头 |
-| U26 | 直播间多用户并发真实场景验收 | 子 agent `ce800387` | `scripts/verify_live_concurrency.py`、`docs/reports/live-concurrency-*` | 3 context 并发：在线数/弹幕互见/结束同步/无错误 | running | - | 15:20 检查：编写脚本中 |
+| U26 | 直播间多用户并发真实场景验收 | 子 agent `ce800387` | `scripts/verify_live_concurrency.py`、`docs/reports/live-concurrency-2026-12-02.md` | 3 context 并发：在线数/弹幕互见/结束同步/无错误 | 完成（已验收） | `37183a63` | 我复跑 28/0；三端在线 [2,2,2]、结束 0.05/1.60/2.02s、无错误 |
 | U27-A | 真实用户测试 A（日常使用全流程） | 子 agent `5f3f19a6` | `docs/reports/user-test-A-daily-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | running | - | 15:20 派单；30010 隔离；测试中 |
 | U27-B | 真实用户测试 B（主播/创作者） | 子 agent `390cb8ba` | `docs/reports/user-test-B-creator-2026-12-02.md` | ≥15 操作 + 报告 ≤100 行 + 截图 ≤12 | 完成（已验收） | - | 30011；20 操作 19 通过；P2-1 通知跳错、P2-2 发布禁用无说明；报告 68 行 |
 | F14 | 修 B 测试 P2/P3（通知跳转/发布提示/举报按钮/转码状态） | 子 agent `1a64b6d7` | `static/app.js`、`server/**`、`scripts/verify_f14.py` | verify_f14 ≥4/0 + 发布守卫/U8/e2e 回归 | 派单中 | - | 15:30 派单；P2-1 通知带 video_id |
