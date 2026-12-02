@@ -3,7 +3,9 @@
 /* Go2Cpp 抖音演示前端：无框架、hash 路由、移动端优先。
    本轮接入真实登录（Bearer token 存 localStorage）、上传发布、评论、收藏、
    通知已读、资料编辑；读接口（feed/详情/搜索）保持匿名可访问。
-   U16：直播页 ?hls=1 支持 hls_url 指定 MediaMTX 的 HLS 地址（缺省仍用本地切片）。 */
+   U16：直播页 ?hls=1 支持 hls_url 指定 MediaMTX 的 HLS 地址（缺省仍用本地切片）。
+   U25：主播可在直播间用浏览器摄像头经 WHIP 推流到 MediaMTX，观众侧优先播
+   MediaMTX 落盘的 HLS 切片（douyin 静态目录），失败回退本地切片/MP4。 */
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -139,6 +141,8 @@ const state = {
   liveHlsUrl: '',
   liveHlsPlayer: null,
   liveHlsLoader: null,
+  // U25：WHIP 推流会话（RTCPeerConnection + 本地 MediaStream），离房/结束统一停止。
+  liveCamera: null,
   editVideoId: 0,
   // 应用内 hash 跳转计数：详情页「返回」据此判断能否 history.back()。
   internalNav: 0,
@@ -2423,6 +2427,10 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '') {
       <div class="live-viewer-strip" id="liveViewerStrip">${liveViewerStripHtml(state.liveViewers)}</div>` : '';
   const endBtn = live && isHost
     ? `<button class="ghost-btn" type="button" data-action="live-end" data-id="${id}">结束直播</button>` : '';
+  // U25：只有主播本人、且房间在直播中，才显示摄像头开播入口。
+  const cameraBtn = live && isHost
+    ? `<button class="ghost-btn live-camera-btn" type="button" data-action="live-camera"
+        data-id="${id}" id="liveCameraBtn">摄像头开播</button>` : '';
   // F10/P2-2：房间级举报入口常驻 header；与弹幕级 live_message 举报并存。
   const reportLiveBtn = `<button class="ghost-btn live-report-btn" type="button" data-action="report"
     data-type="live_session" data-id="${id}" data-label="${esc(room.title)}">举报直播</button>`;
@@ -2430,21 +2438,25 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '') {
     ? `<div class="live-input"><input id="liveInput" maxlength="200" placeholder="发弹幕…" />
         <button class="primary-btn" type="button" data-action="live-send" data-id="${id}">发送</button></div>`
     : '';
-  const hlsSrc = customHls || asset('media/live/demo.m3u8');
-  const hlsBadge = customHls ? 'HLS 演示流（MediaMTX 推流）' : 'HLS 演示流（本地切片）';
+  // U25：默认优先播 MediaMTX 落盘的摄像头 HLS；未开播时回退旧本地切片，再回退 MP4。
+  const hlsSrc = customHls || asset(CAMERA_HLS_SRC);
+  const hlsFallback = customHls ? '' : asset(LEGACY_HLS_SRC);
+  const hlsBadge = customHls ? 'HLS 推流（MediaMTX）' : 'HLS（摄像头优先）';
   const stage = showHls
-    ? `<video class="live-video" id="livePlayer" data-hls-src="${esc(hlsSrc)}" data-hls-origin="${customHls ? 'mediamtx' : 'local'}" autoplay muted playsinline></video>
+    ? `<video class="live-video" id="livePlayer" data-hls-src="${esc(hlsSrc)}"
+        data-hls-fallback="${esc(hlsFallback)}" data-hls-origin="${customHls ? 'mediamtx' : 'local'}"
+        autoplay muted playsinline></video>
       <span class="live-state live-state-hls" id="liveState">${hlsBadge}</span>`
     : `<video class="live-video" id="livePlayer" src="${esc(asset('media/videos/v001.mp4'))}" autoplay loop muted playsinline></video>
       <span class="live-state" id="liveState">${live ? 'LIVE · 占位流（演示）' : '直播已结束'}</span>`;
   const hlsNote = showHls
     ? `<p class="live-hls-note" id="liveHlsNote">${customHls
-        ? '数据源：MediaMTX 真实推流（RTMP→HLS）；仅本机演示地址，失败自动降级 MP4。'
-        : '数据源：本地 ffmpeg 切片 → hls.js 播放；只验证 HLS 链路，不含真实主播推流端。'}</p>`
+        ? '数据源：MediaMTX 真实推流（RTMP/WHIP→HLS）；仅本机演示地址，失败自动降级 MP4。'
+        : '数据源：主播摄像头 → WHIP → MediaMTX → douyin 静态 HLS；未开播时回退本地切片，再降级 MP4。'}</p>`
     : '';
   return `<div class="page-head"><div><h1>${esc(room.title)}</h1>
       <p>@${esc(room.host)} · ${live ? '直播中' : '直播已结束'} · 弹幕 <span id="liveMsgCount">${state.liveMessageCount}</span></p></div>
-      <div class="live-head-actions">${viewers}${reportLiveBtn}${endBtn}</div></div>
+      <div class="live-head-actions">${viewers}${cameraBtn}${reportLiveBtn}${endBtn}</div></div>
     <div class="live-stage">${stage}</div>
     ${hlsNote}
     <div class="live-chat" id="liveChat">${liveMessagesHtml(items)}</div>
@@ -2455,6 +2467,142 @@ async function livePage(route) {
   const id = Number(route.id) || 0;
   if (!id) return liveListPage();
   return liveRoomPage(id, route.query.get('hls') === '1', route.query.get('hls_url') || '');
+}
+
+/* U25：摄像头开播。默认 WHIP 信令地址面向本机演示（MediaMTX 8889 只监听
+   127.0.0.1）；公网页面必须用 ?whip_url=http://<公网IP>:<端口>/live/demo/whip
+   覆盖，并配合 TURN 或公网 UDP 端口映射，否则只完成本地预览、推流必然失败。 */
+const CAMERA_HLS_SRC = 'media/live/live/demo/index.m3u8';
+const LEGACY_HLS_SRC = 'media/live/demo.m3u8';
+const DEFAULT_WHIP_URL = 'http://127.0.0.1:8889/live/demo/whip';
+
+function liveWhipUrl() {
+  const raw = (state.route && state.route.query && state.route.query.get('whip_url')) || '';
+  if (!raw) return DEFAULT_WHIP_URL;
+  return /^https?:\/\//i.test(raw) ? raw : '';
+}
+
+/* WHIP 是非 trickle 协议：必须等 ICE 收集完成再把 SDP 交给 MediaMTX，
+   否则 offer 里没有 candidate，服务端会以 400 invalid SDP 拒绝。 */
+function waitIceGathering(pc, timeoutMs) {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    let timer = 0;
+    const finish = () => {
+      pc.removeEventListener('icegatheringstatechange', check);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const check = () => {
+      if (pc.iceGatheringState === 'complete') finish();
+    };
+    pc.addEventListener('icegatheringstatechange', check);
+    timer = window.setTimeout(finish, timeoutMs);
+  });
+}
+
+/* 主播侧：getUserMedia → RTCPeerConnection → POST application/sdp。
+   返回 true 仅代表 WHIP 已返回 answer 且本地预览就绪；失败保留 MP4 占位流，
+   并给出可读 toast（权限拒绝/无设备/推流服务不可达都不静默）。 */
+async function startCameraPublish(roomId) {
+  const video = $('#livePlayer');
+  if (!video) return false;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    toast('未检测到摄像头或权限被拒', 'err');
+    return false;
+  }
+  const badge = $('#liveState');
+  const badgeText = badge ? badge.textContent : '';
+  const badgeClass = badge ? badge.className : '';
+  stopCameraPublish();
+  stopLiveHls();
+  if (badge) {
+    badge.textContent = '摄像头连接中…（WHIP）';
+    badge.className = 'live-state live-state-camera';
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: true,
+    });
+  } catch (error) {
+    if (badge) { badge.textContent = badgeText; badge.className = badgeClass; }
+    toast('未检测到摄像头或权限被拒', 'err');
+    return false;
+  }
+  video.removeAttribute('src');
+  video.loop = false;
+  video.muted = true;
+  video.srcObject = stream;
+  video.dataset.cameraActive = '0';
+  video.play().catch(() => {});
+  const pc = new RTCPeerConnection({ iceServers: [] });
+  state.liveCamera = { pc, stream };
+  // MediaMTX 的 HLS muxer 不支持 VP8（日志会 skipping track VP8），必须把
+  // WebRTC 视频限制为 H264；音频保留 Opus（LL-HLS 的 fMP4 支持 Opus）。
+  const videoTrack = stream.getVideoTracks()[0];
+  const audioTrack = stream.getAudioTracks()[0];
+  if (videoTrack) {
+    const tx = pc.addTransceiver(videoTrack, { direction: 'sendonly', streams: [stream] });
+    try {
+      const caps = RTCRtpSender.getCapabilities('video');
+      const h264 = (caps && caps.codecs ? caps.codecs : []).filter(
+        (codec) => /H264/i.test(codec.mimeType || ''));
+      if (h264.length) tx.setCodecPreferences(h264);
+    } catch (error) { /* 不支持 setCodecPreferences 时保留浏览器默认顺序 */ }
+  }
+  if (audioTrack) pc.addTransceiver(audioTrack, { direction: 'sendonly', streams: [stream] });
+  try {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitIceGathering(pc, 3000);
+    const resp = await fetch(liveWhipUrl(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/sdp' },
+      body: pc.localDescription ? pc.localDescription.sdp : offer.sdp,
+    });
+    if (!resp.ok) throw new Error(`WHIP ${resp.status}`);
+    const answer = await resp.text();
+    if (!answer || answer.indexOf('v=0') < 0) throw new Error('WHIP 未返回有效 answer');
+    await pc.setRemoteDescription({ type: 'answer', sdp: answer });
+    video.dataset.cameraActive = '1';
+    if (badge) badge.textContent = 'LIVE · 摄像头推流中（WHIP）';
+    toast('摄像头推流已开始', 'ok');
+    pc.addEventListener('connectionstatechange', () => {
+      if (!state.liveCamera || state.liveCamera.pc !== pc) return;
+      if (pc.connectionState === 'failed') {
+        video.dataset.cameraActive = '0';
+        toast('摄像头推流连接中断', 'err');
+      }
+    });
+    return true;
+  } catch (error) {
+    toast('摄像头推流失败：' + (error.message || '未知错误'), 'err');
+    stopCameraPublish();
+    if (badge) { badge.textContent = badgeText; badge.className = badgeClass; }
+    return false;
+  }
+}
+
+/* 停止 WHIP 会话并释放摄像头；没有 HLS 请求时把播放器恢复成 MP4 占位流。 */
+function stopCameraPublish() {
+  const current = state.liveCamera;
+  state.liveCamera = null;
+  const video = $('#livePlayer');
+  if (video) video.dataset.cameraActive = '0';
+  if (!current) return;
+  try { current.pc.close(); } catch (error) { /* 关闭失败不影响页面 */ }
+  (current.stream.getTracks() || []).forEach((track) => {
+    try { track.stop(); } catch (error) { /* 轨道已停止 */ }
+  });
+  if (video && !state.liveHlsRequested) {
+    video.srcObject = null;
+    video.removeAttribute('src');
+    video.src = asset('media/videos/v001.mp4');
+    video.loop = true;
+    video.play().catch(() => {});
+  }
 }
 
 /* U13：HLS 演示播放。hls.js 按需注入（不改 index.html），任何一步失败都回退 mp4：
@@ -2508,8 +2656,9 @@ function fallbackLiveToMp4(message) {
 async function startLiveHls() {
   const video = $('#livePlayer');
   if (!video || !state.liveHlsRequested) return;
-  // U16：state.liveHlsUrl 由 liveRoomPage 从 ?hls_url= 解析；空则用 data-hls-src 的本地切片。
-  const src = state.liveHlsUrl || video.dataset.hlsSrc || asset('media/live/demo.m3u8');
+  // U16：state.liveHlsUrl 由 liveRoomPage 从 ?hls_url= 解析；U25 无自定义地址时
+  // 先播 MediaMTX 落盘的摄像头 HLS，失败再回退旧本地切片（data-hls-fallback）。
+  const src = state.liveHlsUrl || video.dataset.hlsSrc || asset(CAMERA_HLS_SRC);
   try {
     const Hls = await loadHlsScript();
     if (!state.liveHlsRequested || !document.contains(video)) return;
@@ -2518,22 +2667,35 @@ async function startLiveHls() {
       return;
     }
     // U21：hls_url 指向 MediaMTX 的 LL-HLS，开低延迟模式把 hls.js 自报
-    // latency 从 ~2.2s 压到 ~1s；本地切片分支（无 hls_url）保持 hls.js 默认。
+    // latency 从 ~2.2s 压到 ~1s；本地/摄像头切片的 mpegts 分支保持 hls.js 默认。
     const useLowLatency = Boolean(state.liveHlsUrl);
     const hlsConfig = useLowLatency
       ? { lowLatencyMode: true, liveSyncDurationCount: 1, maxLiveSyncPlaybackRate: 1.5 }
       : { lowLatencyMode: false, liveSyncDurationCount: 2 };
-    const hls = new Hls(hlsConfig);
-    video.dataset.hlsLatencyMode = useLowLatency ? 'll' : 'default';
-    state.liveHlsPlayer = hls;
-    video.dataset.hlsActive = '1';
-    hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
-    hls.on(Hls.Events.ERROR, (event, data) => {
-      if (!data || !data.fatal) return;
-      fallbackLiveToMp4(data.details || data.type || '未知错误');
-    });
-    hls.loadSource(src);
-    hls.attachMedia(video);
+    const begin = (source, allowFallback) => {
+      const hls = new Hls(hlsConfig);
+      video.dataset.hlsLatencyMode = useLowLatency ? 'll' : 'default';
+      state.liveHlsPlayer = hls;
+      video.dataset.hlsActive = '1';
+      hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
+      hls.on(Hls.Events.ERROR, (event, data) => {
+        if (!data || !data.fatal) return;
+        const fallback = video.dataset.hlsFallback || '';
+        if (allowFallback && fallback && video.dataset.hlsFallbackActive !== '1') {
+          video.dataset.hlsFallbackActive = '1';
+          try { hls.destroy(); } catch (error) { /* 已销毁 */ }
+          if (state.liveHlsPlayer === hls) state.liveHlsPlayer = null;
+          const note = $('#liveHlsNote');
+          if (note) note.textContent = '摄像头 HLS 未就绪，已回退本地演示切片。';
+          window.setTimeout(() => begin(fallback, false), 40);
+          return;
+        }
+        fallbackLiveToMp4(data.details || data.type || '未知错误');
+      });
+      hls.loadSource(source);
+      hls.attachMedia(video);
+    };
+    begin(src, !state.liveHlsUrl);
   } catch (error) {
     fallbackLiveToMp4(error.message || 'hls.js 加载失败');
   }
@@ -2546,6 +2708,8 @@ function stopLiveHls() {
   }
   state.liveHlsRequested = false;
   state.liveHlsUrl = '';
+  const video = $('#livePlayer');
+  if (video) delete video.dataset.hlsFallbackActive;
 }
 
 /* L3：复用 2s 弹幕轮询的同一 tick 刷新房间详情，在线数与弹幕同步更新；
@@ -3728,6 +3892,7 @@ async function render() {
   stopMessagesPolling();
   stopLivePolling();
   stopLiveHls();
+  stopCameraPublish();
   state.liveActive = false;
   state.liveSending = false;
   state.liveViewers = [];
@@ -4144,6 +4309,24 @@ document.addEventListener('click', (event) => {
           location.hash = `#/live/${data.session.id}`;
         })
         .catch((error) => toast('开播失败：' + error.message, 'err'));
+      break;
+    }
+    case 'live-camera': {
+      if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; break; }
+      const id = Number(trigger.dataset.id) || Number(state.route && state.route.id) || 0;
+      if (!id) break;
+      if (state.liveCamera) {
+        stopCameraPublish();
+        trigger.textContent = '摄像头开播';
+        toast('已停止摄像头推流', 'ok');
+        break;
+      }
+      trigger.disabled = true;
+      trigger.textContent = '连接中…';
+      startCameraPublish(id).then((ok) => {
+        trigger.disabled = false;
+        trigger.textContent = ok ? '停止摄像头' : '摄像头开播';
+      });
       break;
     }
     case 'live-end': {
