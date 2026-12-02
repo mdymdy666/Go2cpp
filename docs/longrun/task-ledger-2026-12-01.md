@@ -53,7 +53,8 @@
 | F13 | 修举报校验提示常驻 | 子 agent `230d1a41` | `static/app.js`、`styles.css`、`scripts/verify_f13.py` | `verify_f13.py` → 12/0 + F6 17/0 + U8 109/0 + e2e | 完成（已验收） | `53f3a987` | 我复跑 12/0；3.5s 后 text='' visibility=hidden |
 | U20 | F13 后全量抖音回归 + 总览更新 | 子 agent `82413bb3` | `docs/reports/project-status-2026-12-02.md` | 18 脚本串行 + 合计 checks | 完成（已验收） | - | 355 checks/0 failures、18/18 EXIT=0；F13 无回归；总览 55 行 |
 | U21 | 前端 hls.js LL 开关优化 | 子 agent `4fdaf766` | `static/app.js`、`scripts/verify_hls_mediamtx.py`、`docs/plans/douyin-live-http-*` | 3 次延迟中位 + 卡顿事件对比 | 完成（已验收） | `b3ee9d0d`/`6e0b7816`/`88d41308` | 中位 4169→1710ms；我复跑 20/0（本次 3512ms 波动） |
-| U22 | 弱网复跑 + 总览更新 | 子 agent `66065c8d` | `scripts/verify_hls_mediamtx.py`、`docs/plans/douyin-live-http-*`、`docs/reports/project-status-*` | 正常/弱网各 3 次 + waiting/stalled | 派单中 | - | 10:22 派单；CDP 限速 1.5Mbps |
+| U22 | 弱网复跑 + 总览更新 | 子 agent `66065c8d` | `scripts/verify_hls_mediamtx.py`、`docs/plans/douyin-live-http-*`、`docs/reports/project-status-*` | 正常/弱网各 3 次 + waiting/stalled | 完成（已验收） | `7e109170`/`2061ab3d` | 弱网 sync=1 劣化（冻结 2.5s/10s、起播 5.8s）；建议慢网 sync=2（未改码） |
+| U23 | 文档数字一致性核对 | 子 agent `7a2f18c2` | `docs/reports/doc-consistency-2026-12-02.md` | ≤60 行 + 5 指标 file:line | 派单中 | - | 10:42 派单；只读核对 |
 | C11 | CI 双标准（C++17/20 matrix） | 子 agent `47c426f1` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | CI matrix 结构 + 本地 configure 探测 | 完成（已验收） | `e3287106` | PyYAML 解析通过；matrix cxx_std 17/20；远程 Actions 未跑 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
