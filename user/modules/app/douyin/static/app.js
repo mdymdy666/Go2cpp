@@ -2517,7 +2517,14 @@ async function startLiveHls() {
       fallbackLiveToMp4('当前浏览器不支持 MSE');
       return;
     }
-    const hls = new Hls({ lowLatencyMode: false, liveSyncDurationCount: 2 });
+    // U21：hls_url 指向 MediaMTX 的 LL-HLS，开低延迟模式把 hls.js 自报
+    // latency 从 ~2.2s 压到 ~1s；本地切片分支（无 hls_url）保持 hls.js 默认。
+    const useLowLatency = Boolean(state.liveHlsUrl);
+    const hlsConfig = useLowLatency
+      ? { lowLatencyMode: true, liveSyncDurationCount: 1, maxLiveSyncPlaybackRate: 1.5 }
+      : { lowLatencyMode: false, liveSyncDurationCount: 2 };
+    const hls = new Hls(hlsConfig);
+    video.dataset.hlsLatencyMode = useLowLatency ? 'll' : 'default';
     state.liveHlsPlayer = hls;
     video.dataset.hlsActive = '1';
     hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
