@@ -2449,8 +2449,13 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '') {
     data-type="live_session" data-id="${id}" data-label="${esc(room.title)}">举报直播</button>`
     : '';
   const input = live
-    ? `<div class="live-input"><input id="liveInput" maxlength="200" placeholder="发弹幕…" />
+    ? (AUTH.token
+      ? `<div class="live-input"><input id="liveInput" maxlength="200" placeholder="发弹幕…" />
         <button class="primary-btn" type="button" data-action="live-send" data-id="${id}">发送</button></div>`
+      // F14/C-P2：游客输入框前置禁用并给「去登录」，不再等点发送才弹「请先登录」。
+      : `<div class="live-input live-input-guest"><input id="liveInput" maxlength="200"
+          placeholder="登录后参与互动" disabled />
+        <a class="ghost-btn" href="#/login">去登录</a></div>`)
     : '';
   // U25：默认优先播 MediaMTX 落盘的摄像头 HLS；未开播时回退旧本地切片，再回退 MP4。
   const hlsSrc = customHls || asset(CAMERA_HLS_SRC);
