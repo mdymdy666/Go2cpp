@@ -768,6 +768,8 @@ async function videoPage(route) {
         poster="${esc(asset(video.cover))}">
         <source src="${esc(asset(video.video))}" type="video/mp4">
       </video>
+      <!-- P2-3：自动播放被浏览器策略拦截时显示的显式入口，不静默失败。 -->
+      <button class="autoplay-hint" id="autoplayHint" type="button" data-action="play-video" hidden>▶ 点击播放</button>
       <div class="player-fallback">视频暂时无法播放<br><span class="hint">请稍后重试，或浏览其他作品</span></div>
       <!-- BUG-2：倍速条与播放器同属 sticky 容器，滚动时整体固定，避免被视频盖住。 -->
       <div class="player-tools" id="playerTools">
@@ -1720,6 +1722,35 @@ function reportPlay(videoId) {
     // 接口回传累加后的真实值，用它覆盖乐观值（包含并发播放的累加）。
     if (data && Number(data.play_count) > 0) applyPlayCount(id, data.play_count);
   }).catch(() => { applyPlayCount(id, before); /* 上报失败回滚并静默：播放不受影响 */ });
+}
+
+/* P2-3：进入详情页即尝试播放（对齐「点开即播」）。浏览器 autoplay 策略会以
+   NotAllowedError 拒绝，此时保留原生 controls 并显示「点击播放」入口，不静默。
+   播放计数仍由 setupVideoController 的「>=3s 且 >=10%」门槛决定，进入不计数。 */
+function tryAutoPlay(player) {
+  const hint = $('#autoplayHint');
+  const showHint = (label, detail) => {
+    if (!hint || !hint.isConnected || !player.isConnected) return;
+    hint.textContent = label;
+    hint.title = detail || '';
+    hint.hidden = false;
+  };
+  let pending;
+  try {
+    pending = player.play();
+  } catch (error) {
+    pending = Promise.reject(error);
+  }
+  Promise.resolve(pending).then(() => {
+    if (hint && hint.isConnected && player.isConnected) hint.hidden = true;
+  }).catch((error) => {
+    if (!player.isConnected) return;
+    if (player.error) {
+      showHint('视频加载失败，点击重试', String(player.error.message || player.error.code || ''));
+    } else {
+      showHint('▶ 点击播放', String((error && error.name) || 'autoplay blocked'));
+    }
+  });
 }
 
 function setupVideoController(player, videoId) {
@@ -4009,6 +4040,7 @@ function afterRender(route) {
       const source = player.querySelector('source');
       if (source) source.addEventListener('error', () => wrap.classList.add('failed'));
       setupVideoController(player, Number(route.id));
+      tryAutoPlay(player);
     }
     $('#commentForm')?.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -4128,6 +4160,23 @@ document.addEventListener('click', (event) => {
     case 'back':
       goBack();
       break;
+    case 'play-video': {
+      const player = $('#player');
+      const hint = $('#autoplayHint');
+      if (!player) break;
+      if (hint) hint.hidden = true;
+      player.play().catch((error) => {
+        if (hint) {
+          hint.hidden = false;
+          hint.textContent = '▶ 点击播放';
+          hint.title = String((error && error.name) || '');
+        }
+        toast(error && error.name === 'NotAllowedError'
+          ? '浏览器不允许自动播放，请点击播放'
+          : '播放失败，请重试', 'err');
+      });
+      break;
+    }
     case 'retry':
     case 'refresh':
       render();

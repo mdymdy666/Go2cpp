@@ -944,6 +944,16 @@ html[data-theme="light"] .share-sheet { background: var(--card); color: var(--te
   border-color: var(--accent); color: #fff; background: var(--accent); font-weight: 600;
 }
 .resume-hint { font-size: 12px; color: var(--cyan); }
+/* P2-3：自动播放被拦截时的「点击播放」入口（覆盖在视频中央，保留原生 controls）。 */
+.autoplay-hint {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  z-index: 5; padding: 10px 20px; border-radius: 999px;
+  color: #fff; font-size: 14px; font-weight: 600; cursor: pointer;
+  background: rgba(8, 8, 12, 0.72); border: 1px solid rgba(255, 255, 255, 0.45);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.autoplay-hint:hover { background: rgba(8, 8, 12, 0.9); }
+.autoplay-hint[hidden] { display: none; }
 
 /* 评论点赞 */
 .comment-like { color: var(--faint); }
