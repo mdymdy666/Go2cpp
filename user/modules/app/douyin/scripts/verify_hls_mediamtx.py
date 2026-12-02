@@ -27,8 +27,14 @@ data/media/live，默认保留 /tmp/mediamtx（传 --clean-mediamtx 才删二进
 依赖：python3 + playwright chromium、支持 --serve 的 douyin 二进制（同 verify_hls.py）。
 
 用法（模块根目录）：
-  python3 scripts/verify_hls_mediamtx.py
+  python3 scripts/verify_hls_mediamtx.py              # 正常网
+  python3 scripts/verify_hls_mediamtx.py --throttle   # U22 弱网：CDP 1.5Mbps/512kbps/100ms
 期望：checks>=15 failures=0，exit 0，打印 latency_ms，截图 .dsh_tmp/u17-shots/live-hls-lowlatency.png
+
+U22 弱网复跑：--throttle 在页面打开前用 CDP `Network.emulateNetworkConditions`
+（offline=false、latency=100ms、download=1.5Mbps=187500 B/s、upload=512kbps=64000 B/s）
+挂到该 page；默认关闭。弱网组额外看 waiting/stalled、currentTime 6s 窗口前进量、
+freezes（500ms 采样相邻 <0.1s 增长次数）与 readyState 最小值。
 """
 import argparse
 import json
@@ -59,6 +65,14 @@ SCHEMA = MODULE / "store" / "schema.sql"
 TMP = Path("/var/tmp/douyin-u17")
 SHOTS = REPO / ".dsh_tmp" / "u17-shots" / "live-hls-lowlatency.png"
 KNOWN_ISSUE_MS = 10000
+
+# U22：弱网复跑的网络条件（CDP 单位：bytes/s）。
+# 1.5 Mbps = 1_500_000 / 8 = 187_500 B/s；512 kbps = 512_000 / 8 = 64_000 B/s。
+THROTTLE_PROFILE = {
+    "latency_ms": 100,
+    "download_bps": 187_500,
+    "upload_bps": 64_000,
+}
 
 BASE = "http://127.0.0.1:30098"
 PORT = 30098
@@ -355,7 +369,7 @@ def prepare():
     shutil.rmtree(LIVE_DIR, ignore_errors=True)
 
 
-async def run_browser(mediamtx_state):
+async def run_browser(mediamtx_state, throttle=False):
     console_errors = []
     page_errors = []
     http_errors = []
@@ -380,6 +394,24 @@ async def run_browser(mediamtx_state):
         await context.route(f"http://127.0.0.1:{PORT}/**", same_origin_xff)
         await context.add_init_script(HLS_INIT_SCRIPT)
         page = await context.new_page()
+        # U22：弱网复跑——导航前给该 page 打 CDP 网络条件，HLS 拉流（8888）
+        # 与页面 API 都走这张弱网；默认关闭，正常网路径与 U21 完全一致。
+        if throttle:
+            cdp = await context.new_cdp_session(page)
+            await cdp.send("Network.enable")
+            await cdp.send("Network.emulateNetworkConditions", {
+                "offline": False,
+                "latency": THROTTLE_PROFILE["latency_ms"],
+                "downloadThroughput": THROTTLE_PROFILE["download_bps"],
+                "uploadThroughput": THROTTLE_PROFILE["upload_bps"],
+                "connectionType": "cellular3g",
+            })
+            print("THROTTLE_CDP enabled=true latency_ms=100 download=1.5Mbps(187500B/s) "
+                  "upload=512kbps(64000B/s) connectionType=cellular3g")
+            check("弱网模拟已启用（CDP Network.emulateNetworkConditions）", True,
+                  "latency=100ms download=1.5Mbps upload=512kbps")
+        else:
+            print("THROTTLE_CDP enabled=false (正常网对照组)")
         page.on("console", lambda msg: console_errors.append(f"[{msg.type}] {msg.text}")
                 if msg.type == "error" else None)
         page.on("pageerror", lambda exc: page_errors.append(str(exc)))
@@ -468,17 +500,28 @@ async def run_browser(mediamtx_state):
         # 让播放稳定后再取状态与截图；HLS 直播切片持续滚动，此时不重建页面。
         await page.wait_for_timeout(2000)
         # U21：采样 currentTime 是否稳定前进（每 500ms 一次，共 4 次，首尾跨度 1.5s）。
+        # U22：扩到 13 点（约 6s）并同时采 readyState，覆盖弱网下的停顿/掉档；
+        # 前 4 点仍算 advance_1p5s，保持与 U21 基线的口径可比。
         progress = []
-        for _ in range(4):
+        ready_states = []
+        for _ in range(13):
             try:
-                progress.append(await page.evaluate(
-                    "() => { const v = document.querySelector('#livePlayer'); return v ? (v.currentTime || 0) : null; }"))
+                sample = await page.evaluate(
+                    "() => { const v = document.querySelector('#livePlayer');"
+                    " return v ? {t: v.currentTime || 0, rs: v.readyState} : null; }")
             except Exception:
-                progress.append(None)
+                sample = None
+            progress.append(sample["t"] if sample else None)
+            ready_states.append(sample["rs"] if sample else None)
             await page.wait_for_timeout(500)
         valid = [x for x in progress if isinstance(x, (int, float))]
         advance = round(valid[-1] - valid[0], 2) if len(valid) >= 2 else -1.0
-        print(f"CURRENTTIME_PROGRESS samples={progress} advance_1p5s={advance}")
+        advance_1p5 = round(valid[3] - valid[0], 2) if len(valid) >= 4 else -1.0
+        freezes = sum(1 for a, b in zip(valid, valid[1:]) if b - a < 0.1)
+        min_rs = min([x for x in ready_states if isinstance(x, int)], default=0)
+        print(f"CURRENTTIME_PROGRESS samples={progress} advance_1p5s={advance_1p5} "
+              f"advance_5p5s={advance} freezes={freezes} "
+              f"readyStates={ready_states} min_ready_state={min_rs}")
         state = await page.evaluate(
             """() => {
               const v = document.querySelector('#livePlayer');
@@ -564,8 +607,11 @@ async def run_browser(mediamtx_state):
         check("LL 追赶速率上限 1.5",
               bool(state) and state.get("hlsMaxRate") == 1.5,
               f"maxLiveSyncPlaybackRate={(state or {}).get('hlsMaxRate')}")
-        check("播放期间 currentTime 稳定前进（1.5s 窗口 >=1.0s）", advance >= 1.0,
-              f"advance_1p5s={advance}s samples={progress}")
+        check("播放期间 currentTime 稳定前进（1.5s 窗口 >=1.0s）", advance_1p5 >= 1.0,
+              f"advance_1p5s={advance_1p5}s advance_5p5s={advance}s samples={progress}")
+        check("播放期间 readyState 未掉到 <2", min_rs >= 2, f"min_ready_state={min_rs}")
+        check("播放期间无明显停顿（6s 窗口 freezes<=1）", freezes <= 1,
+              f"freezes={freezes} samples={progress}")
         check("稳态无 stalled 事件", stalls.get("stalled", 0) == 0,
               f"waiting={stalls.get('waiting', 0)} stalled={stalls.get('stalled', 0)} "
               f"events={json.dumps(stalls.get('events', [])[:5], ensure_ascii=False)}")
@@ -609,6 +655,8 @@ def cleanup_mediamtx(keep):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--clean-mediamtx", action="store_true", help="收尾删除 /tmp/mediamtx（默认保留便于复跑）")
+    parser.add_argument("--throttle", action="store_true",
+                        help="U22 弱网复跑：CDP 模拟 100ms/1.5Mbps/512kbps（默认关闭）")
     args = parser.parse_args()
 
     mediamtx = None
@@ -670,7 +718,7 @@ def main():
               f"bytes={mediamtx_state.get('segment_bytes')}")
 
         import asyncio
-        shot_ok = asyncio.run(run_browser(mediamtx_state))
+        shot_ok = asyncio.run(run_browser(mediamtx_state, throttle=args.throttle))
         check("截图已生成", shot_ok and SHOTS.is_file(), str(SHOTS))
     except Exception as exc:
         failures.append(f"异常: {exc}")
