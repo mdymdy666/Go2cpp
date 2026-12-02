@@ -50,7 +50,7 @@
 | U17 | 直播低延迟优化（小 GOP + lowLatency） | 子 agent `b9d9dbd7` | `scripts/verify_hls_mediamtx.py`、`docs/plans/douyin-live-http-*` | 3 次延迟测量 + checks≥15/0 | 完成（已验收） | `ec02271a`/`b424f9f1` | 我复跑 16/0、LATENCY_MS 2572；首帧 8.15s（LL-HLS ≥7 段） |
 | U18 | 阶段总览更新（真实推流数字） | 子 agent `acc0c7b5` | `docs/reports/project-status-2026-12-02.md` | ≤70 行 + 3 数字核对 | 完成（已验收） | - | 53 行；本地打通表述 + 两口径延迟 + U15-U17 里程碑 |
 | U19 | 抖音第十一轮黑盒（最终快照） | 子 agent `f185308f` | `docs/reports/douyin-user-bugs-11-2026-12-02.md` | 26 操作 + 报告 82 行 + 截图 12 | 完成（已验收） | - | A2/2 + B4/4 + C7/7 + D2/2；唯一 P3-1（举报校验提示常驻）交 F13 |
-| F13 | 修举报校验提示常驻 | 子 agent `230d1a41` | `static/app.js`、`scripts/verify_f13.py` | `verify_f13.py` → checks≥4/0 + F6/U8/e2e 回归 | 派单中 | - | 09:45 派单；提示与 toast 生命周期一致 |
+| F13 | 修举报校验提示常驻 | 子 agent `230d1a41` | `static/app.js`、`styles.css`、`scripts/verify_f13.py` | `verify_f13.py` → 12/0 + F6 17/0 + U8 109/0 + e2e | 完成（已验收） | `53f3a987` | 我复跑 12/0；3.5s 后 text='' visibility=hidden |
 | C11 | CI 双标准（C++17/20 matrix） | 子 agent `47c426f1` | `.github/workflows/ci.yml`、`docs/plans/cpp20-ci-2026-12-02.md` | CI matrix 结构 + 本地 configure 探测 | 完成（已验收） | `e3287106` | PyYAML 解析通过；matrix cxx_std 17/20；远程 Actions 未跑 |
 | C4 | os 模块示例 | 子 agent `326c024d` | `examples/os/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `b5de5c01` | 6 源文件链接；我复跑 7 行 + OK |
 | C5 | json SAX 示例登记 | 子 agent `a41d71d9` | `examples/json/**`、`examples/README.md` | `g++ + rc=0 + 变异红绿` | 完成（已验收） | `3a149fed` | 固定输入 records=3 keys=7 values=6 max_depth=2；我复跑 PASS |
