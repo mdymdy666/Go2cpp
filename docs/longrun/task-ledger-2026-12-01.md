@@ -411,3 +411,11 @@
   原语集合含 `std::mutex/recursive_mutex/timed_mutex/condition_variable*/lock_guard/unique_lock/scoped_lock/shared_mutex/thread/jthread/async/future/promise`。
 - **判定**：A 危险（G 内持锁可能 park）必须改基座；B 待确认清零；C 豁免（基座自身/纯内存/独立进程）必须在代码注释写理由。
 - **硬校验**：`grep -rEn` 命中行数与审计报告条数一致（无遗漏）。
+
+## 线 2 A 类修复完成（H16 `5162d75a`，2026-12-03 17:0x）
+
+- 提交 `5162d75a`（5 文件 +639/−52）：`gmp_http_server.cpp`（+77，写锁换 `go2cpp::sync::Mutex` 且锁只包 Dispatch、连接表锁/CV）、
+  `bento_adapter.cpp`（+43）、`dao_social.cpp`（+23，4 处懒建/节流）、`web_server_full/logger.cpp`（+11）、新增 `scripts/verify_concurrency_safety.py`（537 行）。
+- 我复跑：`verify_concurrency_safety.py --skip-soak` → **9/0**（首跑 9/1 为端口/启动偶发，重跑即绿）；`verify_live_concurrency` 28/0（H16 自测）；`verify_h10` 31/0。
+- 变异（H16 自测）：`gmp:271` 写锁回退 `std::mutex` → **9/4 红**（healthz 5003ms、写请求全 5s 超时）→ 还原。
+- 剩余：H17 全量审计（`930b1877`，覆盖 src/include/mcp/user/tools/examples）出 100% 清单；其后修 A/B + 给 C 类加豁免注释。
