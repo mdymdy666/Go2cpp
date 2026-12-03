@@ -963,3 +963,13 @@ o-letsencrypt）、一直自签。
   subjectAltName=IP:8.148.80.173, IP:127.0.0.1, DNS:localhost，有效期 825 天（至 2029-03-07），私钥不入库。
 - 持久化：证书放 /var/tmp/douyin-tls（WSL 重启不丢），/tmp/douyin-tls 为副本；生成脚本入库 scripts/gen_public_cert.sh。
 - 验证：TLS 代理重启（pid 159815）后 local_tls=200、pub=200，openssl s_client 确认 SAN 生效。
+
+## H39 第二轮完成（`7e1b50cf` + `2d667383`）：fuzz_user 46/0，修 2 个 P1
+
+- 修复：**P1 越权**（草稿/私密视频可被任意人读详情/点赞/评论/收藏，统一 `VideoVisibleToViewer` 一次修 7 个入口）、
+  **P1 多标签同步**（`storage` 事件，全局账号语义，不改 token 模型——与抖音网页版一致）、P2 直播首屏贴底、P2 收藏登录回跳。
+- 验收（H39 自测 @ `bab7d480`）：`fuzz_user checks=46 failures=0`；`fuzz_human 10 轮/1000 行为` → `state_issues=0 FAILURES=0`；
+  `ui_matrix 109/0`；`e2e 0/0/0`（BASE=30198）；`verify_whep 18/0`；变异（删贴底行）→ 2 条 FAIL → 还原 PASS。
+- 隔离修复（`2d667383`）：fuzz 的 media 快照从「目录软链」改「逐文件硬链接」，不再写穿生产 `data/media`。
+- **未修（如实）**：`#/user/:id` 静默回落；多标签换号时其他标签表单被重渲染丢失（权衡后保留）；**草稿箱缺口**。
+- **H40（460ae8ef）第 3 轮**：草稿箱（`/api/users/me/drafts` + 页面入口 + 刷新可找回）、`#/user/:id` 兜底提示、慢网深挖、表单重渲染权衡。
