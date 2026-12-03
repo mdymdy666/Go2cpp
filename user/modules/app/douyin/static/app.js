@@ -181,6 +181,8 @@ const state = {
   livePublishState: 'idle',
   liveWhipTimer: 0,
   liveWhipCancel: null,
+  // H42：断流恢复的第几次尝试（0 = 未恢复中），render 时 badge 显示进度。
+  liveWhipRecoverAttempt: 0,
   // 开播/进房都不持有待用流：摄像头只在主播手动点「摄像头开播」时才采集。
   livePublishing: false,
   liveIsHost: false,
@@ -2667,7 +2669,9 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
   const hlsFallback = '';
   // 关键：推流中（摄像头/屏幕共享已成功）时，渲染不能把 badge/占位重置成「未开启」；
   // 否则每次弹幕轮询触发的 render 都会刷掉 LIVE 状态，主播会以为没推流。
-  const publishing = Boolean(state.liveCamera && state.livePublishState === 'live');
+  const publishing = Boolean(state.liveCamera
+    && (state.livePublishState === 'live' || state.livePublishState === 'recovering'));
+  const recovering = state.livePublishState === 'recovering';
   const waitText = !live
     ? '直播已结束'
     : (publishing
@@ -2694,7 +2698,9 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
         <p id="livePlaceholderText">${esc(waitText)}</p>
         ${live && !isHost && !publishing ? '<p class="live-placeholder-sub">主播开启画面后，可在地址后加 ?hls=1 观看 HLS</p>' : ''}
       </div>
-      <span class="live-state" id="liveState">${!live ? '直播已结束' : (publishing ? 'LIVE · 摄像头推流中（WHIP）' : '等待主播画面')}</span>`;
+      <span class="live-state" id="liveState">${!live ? '直播已结束' : (publishing
+        ? (recovering ? `推流中断，正在恢复…（${state.liveWhipRecoverAttempt}/${RECOVER_MAX_ATTEMPTS}）` : 'LIVE · 摄像头推流中（WHIP）')
+        : '等待主播画面')}</span>`;
   }
   const hlsNote = (showHls || showWhep)
     ? `<p class="live-hls-note" id="liveHlsNote">${showWhep
@@ -2859,9 +2865,34 @@ window.__liveDiag = () => ({
   pcState: state.liveCamera && state.liveCamera.pc && state.liveCamera.pc.connectionState,
   publishState: state.livePublishState,
   publishing: state.livePublishing,
+  recoverAttempt: state.liveWhipRecoverAttempt,
+  recovery: window.__liveRecovery || null,
   badge: (document.querySelector('#liveState') || {}).textContent || '',
   appJs: (document.querySelector('script[src*="app.js"]') || {}).src || '',
 });
+
+/* H42 测试钩子：模拟 ICE 通路断开（仅 verify_publish_recovery.py 调用）。
+   真实断流时浏览器把 connectionState 置为 failed；这里在实例上遮蔽该只读
+   属性并派发 connectionstatechange，让页面走与真实断流完全相同的监听/恢复
+   路径。标记 __h42SkipIceRestart 表示底层已不可协商，直接验证「重建 PC」兜底。
+   生产代码不会调用它。 */
+window.__forcePcFail = (dispatchEvent = true) => {
+  const current = state.liveCamera;
+  if (!current || !current.pc) return false;
+  const target = current.pc;
+  target.__h42SkipIceRestart = true;
+  try {
+    Object.defineProperty(target, 'connectionState', {
+      configurable: true,
+      get: () => 'failed',
+    });
+  } catch (error) {
+    return false;
+  }
+  // dispatchEvent=false：不派发事件，模拟「事件丢失」，由 10s 心跳兜底发起恢复。
+  if (dispatchEvent) target.dispatchEvent(new Event('connectionstatechange'));
+  return true;
+};
 
 function updatePublishButtons() {
   const mode = state.liveCamera ? state.liveCamera.mode : '';
@@ -2910,10 +2941,14 @@ function clearWhipTimer() {
 
 /* H2：WHIP 失败收尾（超时 / connectionState=failed / 信令错误共用）。
    必须释放轨道、关 peer connection、恢复两个按钮并给出下一步动作，
-   不能停在「连接中」或只报「连接中断」。 */
-function failCameraPublish(mode, message) {
+   不能停在「连接中」或只报「连接中断」。
+   H42：options.badgeText/placeholderText 供「断流后 3 次恢复失败」使用——
+   必须显示「推流已断开」而不是含糊的「连接失败」，UI 与真实状态一致。 */
+function failCameraPublish(mode, message, options) {
+  const opts = options || {};
   clearWhipTimer();
   state.livePublishState = 'failed';
+  state.liveWhipRecoverAttempt = 0;
   window.__h11PublishMode = '';
   const current = state.liveCamera;
   state.liveCamera = null;
@@ -2928,7 +2963,8 @@ function failCameraPublish(mode, message) {
   }
   const badge = $('#liveState');
   if (badge && (state.liveIsHost || !state.liveHlsRequested)) {
-    badge.textContent = mode === 'screen' ? '屏幕共享连接失败' : '摄像头连接失败';
+    badge.textContent = opts.badgeText
+      || (mode === 'screen' ? '屏幕共享连接失败' : '摄像头连接失败');
     badge.className = 'live-state';
   }
   const placeholder = $('#livePlaceholder');
@@ -2936,9 +2972,9 @@ function failCameraPublish(mode, message) {
     placeholder.hidden = false;
     const text = $('#livePlaceholderText');
     if (text) {
-      text.textContent = mode === 'screen'
+      text.textContent = opts.placeholderText || (mode === 'screen'
         ? '屏幕共享连接失败，可改用「摄像头开播」'
-        : '摄像头连接失败，可改用「屏幕共享开播」';
+        : '摄像头连接失败，可改用「屏幕共享开播」');
     }
   }
   updatePublishButtons();
@@ -2980,6 +3016,59 @@ function watchScreenShareEnded(pc, stream) {
   });
 }
 
+/* MediaMTX 的 HLS muxer 不支持 VP8（日志会 skipping track VP8），必须把
+   WebRTC 视频限制为 H264；音频不进 WHIP（MPEG-TS HLS 只收 AAC，带 Opus 会让
+   muxer 报错并丢掉视频）。
+   H42：初次推流与断流恢复共用同一套配置，避免重建 PC 后协商出 VP8 导致
+   观众端 HLS 黑屏。 */
+function configureWhipPublisher(pc, stream, mode) {
+  const videoTrack = stream.getVideoTracks()[0];
+  if (!videoTrack) return null;
+  // H36：屏幕共享是文字/UI，contentHint 用 'detail' 优先保细节；摄像头是运动
+  // 画面，继续 'motion'（带宽优先给运动，允许静态细节降质）。
+  try { videoTrack.contentHint = mode === 'screen' ? 'detail' : 'motion'; } catch (error) { /* 不支持则忽略 */ }
+  const tx = pc.addTransceiver(videoTrack, { direction: 'sendonly', streams: [stream] });
+  try {
+    const caps = RTCRtpSender.getCapabilities('video');
+    const h264 = (caps && caps.codecs ? caps.codecs : []).filter(
+      (codec) => /H264/i.test(codec.mimeType || ''));
+    if (h264.length) tx.setCodecPreferences(h264);
+  } catch (error) { /* 不支持 setCodecPreferences 时保留浏览器默认顺序 */ }
+  // H36：带宽不足时降帧率、保分辨率（maintain-resolution）——文字/UI 糊了不可读；
+  // 4.5Mbps 上限覆盖 1080p30 桌面内容，同时给公网 TCP 隧道留余量。
+  // 浏览器不支持该参数时忽略，不阻塞推流；__whipParams 供验收脚本读取实际生效值。
+  try {
+    const params = tx.sender.getParameters();
+    params.degradationPreference = 'maintain-resolution';
+    if (params.encodings && params.encodings.length) {
+      params.encodings[0].maxBitrate = 4500000;
+      params.encodings[0].maxFramerate = 30;
+    }
+    const applied = tx.sender.setParameters(params);
+    if (applied && typeof applied.catch === 'function') applied.catch(() => {});
+    window.__whipParams = {
+      mode,
+      contentHint: videoTrack.contentHint,
+      degradationPreference: params.degradationPreference,
+      maxBitrate: params.encodings && params.encodings[0] ? params.encodings[0].maxBitrate : null,
+      maxFramerate: params.encodings && params.encodings[0] ? params.encodings[0].maxFramerate : null,
+    };
+  } catch (error) { /* 浏览器不支持 setParameters 时忽略 */ }
+  return tx;
+}
+
+/* H42：断流检测 + 自动恢复常量。用户报「直播一段时间自己断，主播 UI 仍 LIVE，
+   MediaMTX 无 publisher」——根因是 connectionstatechange 在 connected（settled）
+   后直接 return，后续 disconnected/failed 全被忽略。这里把「推流生命周期监听」
+   与「初次握手」解耦：connected 后继续监听，disconnected 宽限 3s（ICE 抖动常
+   自愈），failed 立即恢复；恢复先 ICE restart + 重 POST 同一 WHIP URL，失败再
+   重建 PC；最多 3 次、退避 1s/2s/4s；全失败必须显式提示，UI 不能假装 LIVE。 */
+const RECOVER_MAX_ATTEMPTS = 3;
+const RECOVER_BACKOFF_MS = [1000, 2000, 4000];
+const RECOVER_GRACE_MS = 3000;
+const RECOVER_CONNECT_TIMEOUT_MS = 8000;
+const PUBLISH_HEARTBEAT_MS = 10000;
+
 /* 主播侧：MediaStream → RTCPeerConnection → POST application/sdp。
    摄像头与屏幕共享共用同一条 WHIP/H264/只推视频链路。H2 起返回 true 仅代表
    peer connection 已 connected（不是「answer 回来了」）；失败 / 10s 超时统一
@@ -3007,7 +3096,7 @@ async function startWhipPublish(stream, options) {
   video.srcObject = stream;
   video.dataset.cameraActive = '0';
   video.play().catch(() => {});
-  const pc = new RTCPeerConnection({ iceServers: [] });
+  let pc = new RTCPeerConnection({ iceServers: [] });
   // sessionId：主播切到其他路由时心跳仍要打在这个房间上（见 startLiveHeartbeat）。
   state.liveCamera = { pc, stream, mode,
     sessionId: Number(state.route && state.route.id) || 0 };
@@ -3015,43 +3104,7 @@ async function startWhipPublish(stream, options) {
   window.__h11PublishMode = mode;
   state.livePublishState = 'connecting';
   if (mode === 'screen') watchScreenShareEnded(pc, stream);
-  // MediaMTX 的 HLS muxer 不支持 VP8（日志会 skipping track VP8），必须把
-  // WebRTC 视频限制为 H264；音频保留 Opus（LL-HLS 的 fMP4 支持 Opus）。
-  const videoTrack = stream.getVideoTracks()[0];
-  if (videoTrack) {
-    // H36：屏幕共享是文字/UI，contentHint 用 'detail' 优先保细节；摄像头是运动
-    // 画面，继续 'motion'（带宽优先给运动，允许静态细节降质）。
-    try { videoTrack.contentHint = mode === 'screen' ? 'detail' : 'motion'; } catch (error) { /* 不支持则忽略 */ }
-    const tx = pc.addTransceiver(videoTrack, { direction: 'sendonly', streams: [stream] });
-    try {
-      const caps = RTCRtpSender.getCapabilities('video');
-      const h264 = (caps && caps.codecs ? caps.codecs : []).filter(
-        (codec) => /H264/i.test(codec.mimeType || ''));
-      if (h264.length) tx.setCodecPreferences(h264);
-    } catch (error) { /* 不支持 setCodecPreferences 时保留浏览器默认顺序 */ }
-    // H36：带宽不足时降帧率、保分辨率（maintain-resolution）——文字/UI 糊了不可读；
-    // 4.5Mbps 上限覆盖 1080p30 桌面内容，同时给公网 TCP 隧道留余量。
-    // 浏览器不支持该参数时忽略，不阻塞推流；__whipParams 供验收脚本读取实际生效值。
-    try {
-      const params = tx.sender.getParameters();
-      params.degradationPreference = 'maintain-resolution';
-      if (params.encodings && params.encodings.length) {
-        params.encodings[0].maxBitrate = 4500000;
-        params.encodings[0].maxFramerate = 30;
-      }
-      const applied = tx.sender.setParameters(params);
-      if (applied && typeof applied.catch === 'function') applied.catch(() => {});
-      window.__whipParams = {
-        mode,
-        contentHint: videoTrack.contentHint,
-        degradationPreference: params.degradationPreference,
-        maxBitrate: params.encodings && params.encodings[0] ? params.encodings[0].maxBitrate : null,
-        maxFramerate: params.encodings && params.encodings[0] ? params.encodings[0].maxFramerate : null,
-      };
-    } catch (error) { /* 浏览器不支持 setParameters 时忽略 */ }
-  }
-  // 音频暂不进 WHIP：MediaMTX 的 MPEG-TS HLS 只支持 AAC，而浏览器 WebRTC
-  // 只给 Opus，带音频会让 muxer 报错并丢掉视频；先保证画面链路。
+  configureWhipPublisher(pc, stream, mode);
   let settled = false;
   let settle;
   const settledPromise = new Promise((resolve) => { settle = resolve; });
@@ -3071,15 +3124,272 @@ async function startWhipPublish(stream, options) {
     try { controller.abort(); } catch (error) { /* 已中止 */ }
     failCameraPublish(mode, livePublishFailureToast(mode));
   };
-  pc.addEventListener('connectionstatechange', () => {
-    if (settled || !state.liveCamera || state.liveCamera.pc !== pc) return;
-    if (pc.connectionState === 'connected') {
-      finishSettled(true);
-      markWhipLive(pc, opts);
-    } else if (pc.connectionState === 'failed') {
-      failOnce();
+  /* ---------------- H42：断流检测与自动恢复 ---------------- */
+  let recovering = false;
+  let recoverAttempts = 0;
+  let recoverTimer = 0;
+  let graceTimer = 0;
+  let heartbeatTimer = 0;
+  let recoverAbort = null;
+
+  const publishActive = () => Boolean(state.liveCamera)
+    && state.liveCamera.pc === pc
+    && state.livePublishState !== 'failed'
+    && state.livePublishState !== 'idle';
+
+  const setBadgeText = (text) => {
+    const el = $('#liveState');
+    if (el) { el.textContent = text; el.className = 'live-state'; }
+  };
+
+  const clearGrace = () => {
+    if (graceTimer) { window.clearTimeout(graceTimer); graceTimer = 0; }
+  };
+
+  function finishRecovery(method) {
+    if (!recovering) return;
+    const attempts = recoverAttempts;
+    recovering = false;
+    recoverAttempts = 0;
+    state.liveWhipRecoverAttempt = 0;
+    if (recoverTimer) { window.clearTimeout(recoverTimer); recoverTimer = 0; }
+    clearGrace();
+    if (recoverAbort) {
+      try { recoverAbort.abort(); } catch (error) { /* 已结束 */ }
+      recoverAbort = null;
     }
-  });
+    window.__liveRecovery = {
+      state: 'recovered', method, attempts, at: Date.now(),
+    };
+    markWhipLive(pc, { liveBadge: opts.liveBadge, okToast: '推流已自动恢复' });
+  }
+
+  function failRecovery() {
+    const attempts = recoverAttempts;
+    const pcState = pc.connectionState;
+    recovering = false;
+    recoverAttempts = 0;
+    state.liveWhipRecoverAttempt = 0;
+    if (recoverTimer) { window.clearTimeout(recoverTimer); recoverTimer = 0; }
+    clearGrace();
+    if (recoverAbort) {
+      try { recoverAbort.abort(); } catch (error) { /* 已结束 */ }
+      recoverAbort = null;
+    }
+    window.__liveRecovery = {
+      state: 'failed', attempts, pcState, at: Date.now(),
+    };
+    failCameraPublish(mode, '推流已断开，请重新点击开播', {
+      badgeText: '推流已断开 · 请重新开播',
+      placeholderText: mode === 'screen'
+        ? '推流已断开，请重新点击「屏幕共享开播」'
+        : '推流已断开，请重新点击「摄像头开播」',
+    });
+  }
+
+  function waitPcConnected(target, timeoutMs) {
+    if (target.connectionState === 'connected') return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let timer = 0;
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        target.removeEventListener('connectionstatechange', check);
+        resolve(ok);
+      };
+      const check = () => {
+        if (target.connectionState === 'connected') finish(true);
+        else if (target.connectionState === 'failed'
+          || target.connectionState === 'closed') finish(false);
+      };
+      target.addEventListener('connectionstatechange', check);
+      timer = window.setTimeout(
+        () => finish(target.connectionState === 'connected'), timeoutMs);
+      check();
+    });
+  }
+
+  /* 重新协商：createOffer（ICE restart 时带 iceRestart）→ 等候选收集 → POST
+     同一 WHIP URL → setRemoteDescription。MediaMTX 实测同 publisher 的第二次
+     POST 返回 201 并给出新 answer（不需要 overridePublisher=yes），因此这是
+     首选恢复手段；失败才重建 PC。 */
+  async function repostWhipOffer(target, iceRestart) {
+    const offer = await target.createOffer(iceRestart ? { iceRestart: true } : undefined);
+    await target.setLocalDescription(offer);
+    await waitIceGathering(target, 3000);
+    if (!publishActive()) return { ok: false, reason: 'cancelled' };
+    const ctrl = new AbortController();
+    recoverAbort = ctrl;
+    const timer = window.setTimeout(() => {
+      try { ctrl.abort(); } catch (error) { /* 已中止 */ }
+    }, 5000);
+    try {
+      const resp = await fetch(liveWhipUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/sdp' },
+        body: target.localDescription ? target.localDescription.sdp : offer.sdp,
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) return { ok: false, reason: `WHIP ${resp.status}` };
+      const answer = await resp.text();
+      if (!answer || answer.indexOf('v=0') < 0) {
+        return { ok: false, reason: 'WHIP 未返回有效 answer' };
+      }
+      await target.setRemoteDescription({ type: 'answer', sdp: answer });
+      return { ok: true };
+    } catch (error) {
+      const reason = error && error.name === 'AbortError'
+        ? 'WHIP 请求超时'
+        : (error && error.message ? error.message : 'WHIP 请求失败');
+      return { ok: false, reason };
+    } finally {
+      window.clearTimeout(timer);
+      if (recoverAbort === ctrl) recoverAbort = null;
+    }
+  }
+
+  async function iceRestartOnce() {
+    // 测试钩子 __forcePcFail 会标记 __h42SkipIceRestart：底层 PC 已被关闭，
+    // 再 restartIce 没有意义，直接走重建。
+    if (pc.__h42SkipIceRestart) return { ok: false, reason: 'skip-ice-restart' };
+    if (typeof pc.restartIce !== 'function') {
+      return { ok: false, reason: '浏览器不支持 restartIce' };
+    }
+    if (pc.signalingState === 'closed') return { ok: false, reason: 'pc closed' };
+    pc.restartIce();
+    const res = await repostWhipOffer(pc, true);
+    if (!res.ok) return res;
+    return { ok: await waitPcConnected(pc, RECOVER_CONNECT_TIMEOUT_MS) };
+  }
+
+  async function rebuildOnce() {
+    const oldPc = pc;
+    const npc = new RTCPeerConnection({ iceServers: [] });
+    configureWhipPublisher(npc, stream, mode);
+    pc = npc;
+    if (state.liveCamera && state.liveCamera.pc === oldPc) state.liveCamera.pc = npc;
+    bindConnectionState(npc);
+    // 旧 PC 先断开再重建：MediaMTX 的 path 需要释放旧 publisher，否则
+    // overridePublisher=no 会拒绝新 POST；实测 close 后新 POST 201（129ms）。
+    try { oldPc.close(); } catch (error) { /* 已关闭 */ }
+    const res = await repostWhipOffer(npc, false);
+    if (!res.ok) {
+      try { npc.close(); } catch (error) { /* 已关闭 */ }
+      return res;
+    }
+    return { ok: await waitPcConnected(npc, RECOVER_CONNECT_TIMEOUT_MS) };
+  }
+
+  function scheduleRecovery() {
+    if (!publishActive() || !recovering) return;
+    if (recoverAttempts >= RECOVER_MAX_ATTEMPTS) { failRecovery(); return; }
+    const delay = RECOVER_BACKOFF_MS[
+      Math.min(recoverAttempts, RECOVER_BACKOFF_MS.length - 1)];
+    state.liveWhipRecoverAttempt = recoverAttempts + 1;
+    setBadgeText(`推流中断，正在恢复…（${recoverAttempts + 1}/${RECOVER_MAX_ATTEMPTS}）`);
+    recoverTimer = window.setTimeout(() => {
+      recoverTimer = 0;
+      runRecoveryAttempt();
+    }, delay);
+  }
+
+  async function runRecoveryAttempt() {
+    if (!publishActive() || !recovering) return;
+    recoverAttempts += 1;
+    state.liveWhipRecoverAttempt = recoverAttempts;
+    setBadgeText(`推流中断，正在恢复…（${recoverAttempts}/${RECOVER_MAX_ATTEMPTS}）`);
+    try {
+      let res = await iceRestartOnce();
+      if (res.ok) { finishRecovery('ice-restart'); return; }
+      if (!publishActive() || !recovering) return;
+      res = await rebuildOnce();
+      if (res.ok) { finishRecovery('rebuild'); return; }
+    } catch (error) {
+      // createOffer/setLocalDescription 在异常 PC 上可能抛错；按本次失败继续退避。
+      if (!publishActive() || !recovering) return;
+    }
+    if (!publishActive() || !recovering) return;
+    if (recoverAttempts >= RECOVER_MAX_ATTEMPTS) { failRecovery(); return; }
+    scheduleRecovery();
+  }
+
+  function triggerRecovery(reason) {
+    if (!publishActive() || recovering) return;
+    if (!settled) return;  // 初次握手未完成，交给 10s 超时
+    recovering = true;
+    recoverAttempts = 0;
+    state.liveWhipRecoverAttempt = 1;
+    state.livePublishState = 'recovering';
+    clearGrace();
+    window.__liveRecovery = {
+      state: 'recovering', reason, attempts: 0,
+      pcState: pc.connectionState, at: Date.now(),
+    };
+    toast('推流中断，正在自动恢复…', 'err');
+    scheduleRecovery();
+  }
+
+  function startHeartbeat() {
+    if (heartbeatTimer) return;
+    heartbeatTimer = window.setInterval(() => {
+      if (!state.liveCamera || state.liveCamera.pc !== pc) {
+        window.clearInterval(heartbeatTimer);
+        heartbeatTimer = 0;
+        return;
+      }
+      if (!settled) return;
+      if (state.livePublishState === 'live' && pc.connectionState !== 'connected') {
+        // 事件丢失兜底：每 10s 主动核对一次，非 connected 立即走同一恢复路径。
+        triggerRecovery('heartbeat:' + pc.connectionState);
+      }
+    }, PUBLISH_HEARTBEAT_MS);
+  }
+
+  function onConnectionState(target) {
+    if (target !== pc) return;
+    if (!state.liveCamera || state.liveCamera.pc !== target) return;
+    const now = target.connectionState;
+    if (now === 'connected') {
+      clearGrace();
+      if (!settled) {
+        finishSettled(true);
+        markWhipLive(target, opts);
+        startHeartbeat();
+      } else if (recovering) {
+        finishRecovery('event');
+      } else if (state.livePublishState !== 'live') {
+        markWhipLive(target, { liveBadge: opts.liveBadge, okToast: '推流已自动恢复' });
+      }
+      return;
+    }
+    if (now === 'failed' || now === 'closed') {
+      if (!settled) { failOnce(); return; }
+      if (recovering) return;
+      triggerRecovery(
+        now === 'failed' ? 'connectionstate-failed' : 'connectionstate-closed');
+      return;
+    }
+    if (now === 'disconnected') {
+      if (!settled || recovering) return;
+      // 3s 宽限：ICE 抖动常自愈，期间回到 connected 则什么都不做。
+      if (graceTimer) { window.clearTimeout(graceTimer); graceTimer = 0; }
+      if (state.livePublishState === 'live') setBadgeText('推流中断，等待恢复…');
+      graceTimer = window.setTimeout(() => {
+        graceTimer = 0;
+        if (target !== pc || !state.liveCamera || state.liveCamera.pc !== target) return;
+        if (target.connectionState === 'connected') return;
+        if (state.livePublishState === 'live') triggerRecovery('disconnected-grace');
+      }, RECOVER_GRACE_MS);
+    }
+  }
+
+  function bindConnectionState(target) {
+    target.addEventListener('connectionstatechange', () => onConnectionState(target));
+  }
+
+  bindConnectionState(pc);
   state.liveWhipTimer = window.setTimeout(failOnce, WHIP_CONNECT_TIMEOUT_MS);
   try {
     const offer = await pc.createOffer();
@@ -3100,6 +3410,7 @@ async function startWhipPublish(stream, options) {
     if (pc.connectionState === 'connected') {
       finishSettled(true);
       markWhipLive(pc, opts);
+      startHeartbeat();
     }
     await settledPromise;
     return state.livePublishState === 'live'
