@@ -2533,7 +2533,7 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
     : '';
   // U25：HLS 仅在显式 ?hls=1 时启用；G0 默认不加载占位 mp4，只有 ?demo=1 的
   // 明确演示入口保留循环占位视频。其余情况用静态提示覆盖播放器，避免「假直播」。
-  const hlsSrc = customHls || asset(CAMERA_HLS_SRC);
+  const hlsSrc = customHls || asset(cameraHlsSrc());
   // G0：默认 ?hls=1 只播真实摄像头 HLS，不再回退旧本地演示切片——否则主播
   // 没推流时又会看到「假画面」。demo 演示入口走 mp4，不经过这里。
   const hlsFallback = '';
@@ -2594,6 +2594,13 @@ async function livePage(route) {
    127.0.0.1 指向访问者自己的机器（手机必失败）以及混合内容拦截。
    仍可用 ?whip_url= 覆盖（跨域时由 MediaMTX / 代理返回 CORS 头）。 */
 const CAMERA_HLS_SRC = 'media/live/live/demo/index.m3u8';
+// 公网 HTTPS：MediaMTX 的静态目录 playlist 不刷新，必须走 TLS 代理的 /hls/ 实时转发。
+const CAMERA_HLS_REMOTE = '/hls/live/demo/index.m3u8';
+/* 选 HLS 地址：https 且非本机时用同源 /hls/ 代理，其余用本地静态路径。 */
+function cameraHlsSrc() {
+  const localHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+  return (location.protocol === 'https:' && !localHost) ? CAMERA_HLS_REMOTE : CAMERA_HLS_SRC;
+}
 const DEFAULT_WHIP_URL = 'http://127.0.0.1:8889/live/demo/whip';
 const WHIP_PROXY_PATH = '/whip/live/demo/whip';
 
@@ -3094,7 +3101,7 @@ async function startLiveHls() {
   if (!video || !state.liveHlsRequested) return;
   // U16：state.liveHlsUrl 由 liveRoomPage 从 ?hls_url= 解析；U25 无自定义地址时
   // 先播 MediaMTX 落盘的摄像头 HLS，失败再回退旧本地切片（data-hls-fallback）。
-  const src = state.liveHlsUrl || video.dataset.hlsSrc || asset(CAMERA_HLS_SRC);
+  const src = state.liveHlsUrl || video.dataset.hlsSrc || asset(cameraHlsSrc());
   try {
     const Hls = await loadHlsScript();
     if (!state.liveHlsRequested || !document.contains(video)) return;
