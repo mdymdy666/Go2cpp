@@ -249,6 +249,15 @@ function syncAuthAcrossTabs(event) {
   clearAuth();
   state.notifications = [];
   updateUnreadBadge(0);
+  // H40：当前页有未提交输入（发布文件/标题/评论/私信/搜索）时不重渲染，
+  // 避免其他标签退出登录把正在填的表单清空；只更新顶部入口并提示，
+  // 真正写操作仍由 401 兜底。
+  const dirty = Boolean(state.publishFile)
+    || $$('#view input, #view textarea').some((el) => String(el.value || '').trim());
+  if (dirty) {
+    toast('登录状态已在其他标签变更；当前页有未提交内容，未刷新以免丢失', 'err');
+    return;
+  }
   render().catch(() => {}).finally(() => {
     toast('登录状态已在其他标签变更，已同步为游客', 'ok');
   });
@@ -1411,6 +1420,7 @@ async function profilePage(route) {
            <a class="ghost-btn" href="#/history?tab=later">稍后再看</a>
            <a class="ghost-btn" href="#/settings">设置</a>
            <a class="ghost-btn" href="#/notify-settings">通知设置</a>
+           <a class="ghost-btn" href="#/drafts">草稿箱</a>
            <a class="ghost-btn" href="#/recycle">回收站</a>
            ${state.isAdmin ? '<a class="ghost-btn" href="#/admin/review">审核后台</a>' : ''}
            <button class="ghost-btn" type="button" data-action="edit-profile">编辑资料</button>
@@ -4259,6 +4269,75 @@ async function recyclePage() {
     : emptyView('回', '回收站为空', '删除的作品会在这里保留 7 天。', '')}`;
 }
 
+/* H40：草稿箱与 #/user/:id 兜底。草稿列表走服务端，刷新/切页不会丢；
+   「继续发布」把 video_id 带进 #/publish?draft=ID，发布页再校验作者归属。 */
+const DRAFT_STATUS_LABEL = { draft: '草稿', reviewing: '审核中', rejected: '未通过' };
+const DRAFT_TRANSCODE_LABEL = { pending: '转码中', done: '转码完成', failed: '转码失败' };
+
+async function userAliasPage(route) {
+  const id = Number(route.id) || 0;
+  if (!id) {
+    return emptyView('?', '用户不存在', '链接里的用户 id 无效，请检查后重试。',
+      '<a class="primary-btn" href="#/feed">回首页</a>');
+  }
+  try {
+    const user = await api(`/api/users/${id}`);
+    location.replace(`#/profile/${Number(user.id) || id}`);
+    return loadingView({ name: 'profile' });
+  } catch (error) {
+    if (error && Number(error.status) === 404) {
+      return emptyView('?', '用户不存在', '该用户可能已注销，或链接有误。',
+        '<a class="primary-btn" href="#/feed">回首页</a><a class="ghost-btn" href="#/search">去搜索</a>');
+    }
+    throw error;
+  }
+}
+
+async function draftsPage() {
+  if (!AUTH.token) return loginPrompt('登录后查看草稿箱');
+  const data = await api('/api/users/me/drafts?limit=50');
+  const items = data.items || [];
+  const cards = items.map((video) => {
+    const status = DRAFT_STATUS_LABEL[video.status] || video.status || '草稿';
+    const transcode = DRAFT_TRANSCODE_LABEL[video.transcode_status]
+      || video.transcode_status || '待转码';
+    const failed = video.transcode_status === 'failed';
+    const canContinue = video.status === 'draft' || video.status === 'reviewing';
+    return `<article style="${panelStyle()};display:flex;gap:12px;align-items:flex-start">
+      <a href="#/video/${video.id}" style="flex:0 0 120px">
+        <img src="${esc(asset(video.cover))}" alt="${esc(video.title)}" loading="lazy"
+          style="width:120px;aspect-ratio:16/9;object-fit:cover;border-radius:8px" onerror="this.style.opacity=0">
+      </a>
+      <div style="flex:1;min-width:0">
+        <h3 style="margin:0 0 6px;font-size:15px"><a href="#/video/${video.id}">${esc(video.title)}</a></h3>
+        <p class="hint" style="margin:0 0 6px">状态：${esc(status)} · ${esc(transcode)} · ${fmtDuration(video.duration_ms)}</p>
+        ${failed && video.transcode_error ? `<p class="hint" style="color:#f55;margin:0 0 6px">失败原因：${esc(video.transcode_error)}</p>` : ''}
+        <div class="form-actions" style="margin:8px 0 0">
+          ${canContinue ? `<button class="primary-btn" type="button" data-action="continue-draft" data-id="${video.id}">继续发布</button>` : ''}
+          <button class="ghost-btn" type="button" data-action="delete-draft" data-id="${video.id}">删除</button>
+        </div>
+      </div>
+    </article>`;
+  }).join('');
+  return `${pageHead('草稿箱', '未发布的视频（草稿/审核中/未通过）；刷新或切页后可在这里找回')}
+    <p class="hint">共 ${items.length} 条；点「继续发布」跳到发布页并保留草稿 id。</p>
+    ${items.length ? `<div style="display:grid;gap:10px">${cards}</div>`
+      : emptyView('稿', '草稿箱为空', '上传视频并保存草稿后，会出现在这里。',
+        '<a class="primary-btn" href="#/publish">去发布</a>')}`;
+}
+
+async function deleteDraft(id) {
+  if (!id) return;
+  try {
+    await api(`/api/videos/${id}`, { method: 'DELETE' });
+    if (Number(state.publishVideoId) === Number(id)) state.publishVideoId = 0;
+    toast('草稿已删除', 'ok');
+    await render();
+  } catch (error) {
+    toast('删除失败：' + error.message, 'err');
+  }
+}
+
 async function notifySettingsPage() {
   if (!AUTH.token) return loginPrompt('登录后查看设置');
   const [notif, teen, blocks] = await Promise.all([
@@ -4578,9 +4657,25 @@ async function logout() {
    不再覆盖 handlePublishFile 写入的「非视频 / 超过 30 MB」等具体原因。 */
 const PUBLISH_NOTICE_DEFAULT = '请先选择视频文件（短视频 ≤60 秒；长视频 1–60 分钟，超过 60 分钟不能上传）；标题 2–100 字、标签 1–5 个。';
 
-async function publishPage() {
+async function publishPage(route) {
   const tags = await ensureTags();
   state.publishTags = tags;
+  // H40：刷新/切页后从 ?draft=ID 恢复草稿；只接受本人且未发布的视频，
+  // 避免把他人/已发布 id 塞进发布按钮（发布接口仍有 403/409 兜底）。
+  const queryDraft = Number(route && route.query ? route.query.get('draft') : 0) || 0;
+  if (queryDraft && queryDraft !== Number(state.publishVideoId)) {
+    try {
+      const video = await api(`/api/videos/${queryDraft}`);
+      const own = Boolean(AUTH.user) && Number(video.author_id) === meId();
+      if (own && video.status !== 'published' && video.status !== 'deleted') {
+        state.publishVideoId = queryDraft;
+      } else {
+        state.publishVideoId = 0;
+      }
+    } catch (error) {
+      state.publishVideoId = 0;
+    }
+  }
   if (!state.publishKey) {
     state.publishKey = 'web-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
   }
@@ -4826,6 +4921,7 @@ async function publishVideo(id) {
   try {
     const data = await api(`/api/videos/${id}/publish`, { method: 'POST' });
     state.allVideos = null;
+    state.publishVideoId = 0;
     // 新作品必须重新出现在 Feed：清空 BUG-9 的列表缓存（否则后退复用旧列表）。
     state.feed.items = [];
     state.feed.done = false;
@@ -4920,6 +5016,8 @@ function parseRoute() {
   }
   if (name === 'notify-settings') return { name: 'notify-settings', query };
   if (name === 'live') return { name: 'live', id: Number(segments[1] || 0), query };
+  if (name === 'drafts') return { name: 'drafts', query };
+  if (name === 'user' && segments[1]) return { name: 'user', id: Number(segments[1]), query };
   if (['feed', 'search', 'publish', 'messages', 'login'].includes(name)) return { name, query };
   return { name: 'feed', query };
 }
@@ -4934,7 +5032,7 @@ function goBack() {
 }
 
 function setActiveTab(name) {
-  const map = { feed: 'feed', video: 'feed', search: 'search', topic: 'feed', publish: 'publish', messages: 'messages', profile: 'profile', recycle: 'profile', history: 'profile', settings: 'profile', 'notify-settings': 'profile', 'admin-review': 'profile' };
+  const map = { feed: 'feed', video: 'feed', search: 'search', topic: 'feed', publish: 'publish', messages: 'messages', profile: 'profile', drafts: 'profile', user: 'profile', recycle: 'profile', history: 'profile', settings: 'profile', 'notify-settings': 'profile', 'admin-review': 'profile' };
   document.querySelectorAll('.tab').forEach((tab) => {
     tab.classList.toggle('active', tab.dataset.tab === map[name]);
   });
@@ -5001,7 +5099,9 @@ async function render() {
     else if (route.name === 'search') html = await searchPage(route);
     else if (route.name === 'messages') html = await messagesPage(route);
     else if (route.name === 'live') html = await livePage(route);
-    else if (route.name === 'publish') html = await publishPage();
+    else if (route.name === 'user') html = await userAliasPage(route);
+    else if (route.name === 'drafts') html = await draftsPage();
+    else if (route.name === 'publish') html = await publishPage(route);
     else if (route.name === 'settings') html = await settingsPage();
     else if (route.name === 'notify-settings') html = await notifySettingsPage();
     else if (route.name === 'recycle') html = await recyclePage();
@@ -5400,6 +5500,13 @@ document.addEventListener('click', (event) => {
       break;
     case 'logout':
       logout();
+      break;
+    case 'continue-draft':
+      state.publishVideoId = Number(trigger.dataset.id) || 0;
+      location.hash = `#/publish?draft=${state.publishVideoId}`;
+      break;
+    case 'delete-draft':
+      deleteDraft(Number(trigger.dataset.id) || 0);
       break;
     case 'reset-publish':
       state.publishFile = null;

@@ -570,6 +570,33 @@ async def group_multi(browser, data: Data) -> None:
             with contextlib.suppress(SystemExit):
                 data.token1, _ = login_api("user01")
 
+    async def dirty_form_survives_other_tab_logout():
+        ctx = await new_context(browser)
+        try:
+            p1 = await ctx.new_page()
+            await ui_login(p1, "user01")
+            await goto(p1, "#/publish", wait_ms=600)
+            await p1.wait_for_selector("#titleInput", timeout=10000)
+            await p1.fill("#titleInput", "多标签未提交标题H40")
+            p2 = await ctx.new_page()
+            await goto(p2, "#/feed", wait_ms=700)
+            await ui_logout(p2)
+            with contextlib.suppress(PlaywrightError):
+                await p1.wait_for_function(
+                    "() => (document.querySelector('#authEntry')||{}).textContent === '登录'",
+                    timeout=6000)
+            value = await p1.input_value("#titleInput")
+            entry = await text_or(p1, "#authEntry")
+            toast = await toast_text(p1)
+            ok = (value == "多标签未提交标题H40" and entry == "登录"
+                  and "未刷新" in toast)
+            REC.check("multi", "换号时有未提交表单只提示不重渲染", ok,
+                      "tab1 发布页填标题 → tab2 退出登录（不刷新 tab1）",
+                      "tab1 顶部变「登录」并提示未刷新；标题输入不丢失",
+                      f"value={value!r} entry={entry!r} toast={toast!r}")
+        finally:
+            await ctx.close()
+
     async def two_tabs_like_sync():
         ctx = await new_context(browser)
         try:
@@ -606,6 +633,8 @@ async def group_multi(browser, data: Data) -> None:
          "user01 关注作者 A → 退出 → 登录 user02 → 打开 A 主页", switch_in_same_tab),
         ("multi", "同账号双标签点赞计数一致",
          "tab1 点赞 V；tab2 打开 V", two_tabs_like_sync),
+        ("multi", "换号时有未提交表单只提示不重渲染",
+         "tab1 填发布标题；tab2 退出", dirty_form_survives_other_tab_logout),
     ]
     for group, name, repro, fn in cases:
         await run_case(group, name, repro, fn)
@@ -844,18 +873,35 @@ async def group_route(browser, data: Data) -> None:
             await ctx.close()
             ensure_unfollowed(1, data.author_id, data.token1)
 
-    async def unknown_hash():
+    async def user_alias_route():
         ctx = await new_context(browser)
         try:
             page = await ctx.new_page()
-            await goto(page, "#/user/2", wait_ms=900)
-            body = await text_or(page, "#view")
-            expect_profile = "背包客阿远" in body
-            if expect_profile:
-                REC.observe("route", "非产品路由 #/user/2", "被识别为用户主页（预期外但可用）")
-            else:
-                REC.observe("route", "非产品路由 #/user/2 静默回落 feed",
-                            f"页面文本前 80 字: {body[:80]!r}；产品内所有链接都用 #/profile/:id")
+            probe = Probe(page)
+            await goto(page, f"#/user/{data.author_id}", wait_ms=800)
+            with contextlib.suppress(PlaywrightError):
+                await page.wait_for_function(
+                    "id => location.hash === '#/profile/' + id",
+                    arg=data.author_id, timeout=12000)
+            hash_ok = await page.evaluate("() => location.hash")
+            await wait_view(page, data.author_name)
+            profile_text = await text_or(page, "#view")
+            await goto(page, "#/user/999999", wait_ms=900)
+            await wait_view(page, "用户不存在")
+            missing_text = await text_or(page, "#view")
+            missing_hash = await page.evaluate("() => location.hash")
+            ok = (hash_ok == f"#/profile/{data.author_id}"
+                  and data.author_name in profile_text
+                  and "用户不存在" in missing_text
+                  and "推荐" not in missing_text
+                  and missing_hash == "#/user/999999"
+                  and not probe.pageerrors)
+            REC.check("route", "#/user/:id 有效跳主页、无效明确提示", ok,
+                      f"打开 #/user/{data.author_id} 与 #/user/999999",
+                      "有效 id 跳到 #/profile/:id；无效 id 显示「用户不存在」，不再静默回落 feed",
+                      f"hash={hash_ok!r} profile={data.author_name in profile_text} "
+                      f"missing={missing_text[:80]!r} hash2={missing_hash!r} "
+                      f"pageerrors={probe.pageerrors}")
         finally:
             await ctx.close()
 
@@ -872,9 +918,10 @@ async def group_route(browser, data: Data) -> None:
         ("route", "过期/伪造 token 刷新后清登录态", "bogus token→F5", stale_token),
         ("route", "feed 卡片关注态刷新后保持", "feed 点关注→F5", feed_follow_refresh),
     ]
+    cases.append(("route", "#/user/:id 有效跳主页、无效明确提示",
+                  "#/user/:id 兜底", user_alias_route))
     for group, name, repro, fn in cases:
         await run_case(group, name, repro, fn)
-    await run_case("route", "非产品路由 #/user/2", "#/user/2", unknown_hash)
 
 
 # ---------------------------------------------------------------------------
@@ -1223,6 +1270,59 @@ async def group_permission(browser, data: Data) -> None:
                   "三处都 403（管理白名单 + 作者归属校验）",
                   f"admin={admin} patch={patch} delete={delete}")
 
+    async def draft_box_own_only():
+        # H40：草稿箱接口只能返回 token 本人的草稿；双账号各建一条做交叉验证。
+        seed = server_video(data.video_id)
+        stamp = int(time.time()) % 100000
+        created: list[tuple[int, str]] = []
+
+        def create(token: str, title: str) -> int:
+            status, payload = api("POST", "/api/videos/draft", token=token,
+                                  body={"title": title,
+                                        "description": "H40 草稿箱本人校验",
+                                        "video_path": seed.get("video", ""),
+                                        "cover_path": seed.get("cover", "")})
+            draft_id = 0
+            if isinstance(payload, dict):
+                draft_id = int((payload.get("video") or {}).get("id") or 0)
+            if status not in (200, 201) or not draft_id:
+                raise RuntimeError(f"建草稿失败 status={status} payload={payload}")
+            created.append((draft_id, token))
+            return draft_id
+
+        try:
+            draft1 = create(data.token1, f"H40 草稿甲 {stamp}")
+            draft2 = create(data.token2, f"H40 草稿乙 {stamp}")
+            own_status, own = api("GET", "/api/users/me/drafts?limit=50",
+                                  token=data.token1)
+            other_status, other = api("GET", "/api/users/me/drafts?limit=50",
+                                      token=data.token2)
+            guest = api("GET", "/api/users/me/drafts")[0]
+            own_items = (own.get("items") or []) if isinstance(own, dict) else []
+            other_items = (other.get("items") or []) if isinstance(other, dict) else []
+            own_ids = {int(item.get("id") or 0) for item in own_items}
+            other_ids = {int(item.get("id") or 0) for item in other_items}
+            entry = next((item for item in own_items
+                          if int(item.get("id") or 0) == draft1), {})
+            fields_ok = (str(entry.get("status") or "") == "draft"
+                         and "transcode_status" in entry
+                         and "transcode_error" in entry)
+            ok = (own_status == 200 and other_status == 200 and guest == 401
+                  and draft1 in own_ids and draft2 not in own_ids
+                  and draft2 in other_ids and draft1 not in other_ids
+                  and all(int(item.get("author_id") or 0) == 1
+                          for item in own_items)
+                  and fields_ok)
+            REC.check("permission", "草稿箱仅返回本人草稿且含转码状态", ok,
+                      "user01/user02 各建 1 条草稿 → 分别 GET /api/users/me/drafts；游客再 GET",
+                      "两人只看到自己的草稿；游客 401；条目含 status/transcode_status/transcode_error",
+                      f"own={own_status} ids={sorted(own_ids)} other={other_status} "
+                      f"ids={sorted(other_ids)} guest={guest} fields_ok={fields_ok} "
+                      f"entry={entry}")
+        finally:
+            for draft_id, token in created:
+                api("DELETE", f"/api/videos/{draft_id}", token=token)
+
     cases = [
         ("permission", "游客点赞/收藏/评论都要求登录且带回跳",
          "游客详情页点赞/收藏/评论", guest_write_guard),
@@ -1232,6 +1332,8 @@ async def group_permission(browser, data: Data) -> None:
          "user01 设私密 → user02 互动", private_interaction),
         ("permission", "他人管理/编辑/删除接口一律拒绝",
          "user02 越权调接口", admin_and_ownership),
+        ("permission", "草稿箱仅返回本人草稿且含转码状态",
+         "双账号各建草稿→互查/游客查", draft_box_own_only),
     ]
     for group, name, repro, fn in cases:
         await run_case(group, name, repro, fn)
@@ -1405,8 +1507,146 @@ async def group_network(browser, data: Data) -> None:
         finally:
             await ctx.close()
 
+    async def offline_detail_retry():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await goto(page, "#/feed", wait_ms=800)
+            await wait_view(page)
+            await ctx.set_offline(True)
+            await page.evaluate(
+                "id => { location.hash = '#/video/' + id; }", data.video_id)
+            with contextlib.suppress(PlaywrightError):
+                await page.wait_for_function(
+                    "() => { const v = document.querySelector('#view');"
+                    " return !!v && v.innerText.includes('网络连接不可用'); }",
+                    timeout=12000)
+            error_body = await text_or(page, "#view")
+            retry = page.locator('[data-action="retry"]')
+            retry_count = await retry.count()
+            await ctx.set_offline(False)
+            if retry_count:
+                await retry.first.click()
+            await page.wait_for_selector(".detail-title", timeout=15000)
+            title = await text_or(page, ".detail-title")
+            ok = ("网络连接不可用" in error_body and retry_count > 0
+                  and data.video_title in title and not probe.pageerrors)
+            REC.check("network", "离线详情页明确报错且重试可恢复", ok,
+                      "feed 已加载 → 断网 → 打开视频详情 → 恢复网络点「重试」",
+                      "先显示「网络连接不可用」+重试按钮；恢复后详情正常渲染",
+                      f"error_view={error_body[:90]!r} retry={retry_count} "
+                      f"title={title!r} pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def offline_live_list_retry():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await goto(page, "#/live", wait_ms=700)
+            await wait_view(page, "直播")
+            await ctx.set_offline(True)
+            await page.click("#refreshBtn")
+            await page.wait_for_timeout(1200)
+            error_body = await text_or(page, "#view")
+            retry = page.locator('[data-action="retry"]')
+            retry_count = await retry.count()
+            await ctx.set_offline(False)
+            if retry_count:
+                await retry.first.click()
+            await wait_view(page, "直播", timeout=15000)
+            body_after = await text_or(page, "#view")
+            ok = ("网络连接不可用" in error_body and retry_count > 0
+                  and "直播" in body_after and not probe.pageerrors)
+            REC.check("network", "离线直播列表明确报错且重试可恢复", ok,
+                      "打开 #/live → 断网 → 点顶部刷新 → 恢复网络点「重试」",
+                      "离线显示「网络连接不可用」+重试按钮；恢复后直播列表重新渲染",
+                      f"error_view={error_body[:90]!r} retry={retry_count} "
+                      f"after={body_after[:60]!r} pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def slow_3g_detail():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await goto(page, "#/feed", wait_ms=800)
+            await wait_view(page)
+            cdp = await ctx.new_cdp_session(page)
+            await cdp.send("Network.enable")
+            await cdp.send("Network.emulateNetworkConditions", {
+                "offline": False,
+                "latency": 400,
+                "downloadThroughput": 400 * 1024 // 8,
+                "uploadThroughput": 400 * 1024 // 8,
+                "connectionType": "cellular3g",
+            })
+            await page.evaluate(
+                "id => { location.hash = '#/video/' + id; }", data.video_id)
+            await page.wait_for_timeout(350)
+            early_html = await page.evaluate(
+                "() => { const v = document.querySelector('#view');"
+                " return v ? v.innerHTML : ''; }")
+            loading_ok = ("skeleton" in early_html) or ("加载" in early_html)
+            try:
+                await page.wait_for_selector(".detail-title", timeout=60000)
+                title = await text_or(page, ".detail-title")
+            except PlaywrightError:
+                title = ""
+            ok = loading_ok and data.video_title in title and not probe.pageerrors
+            REC.check("network", "Slow 3G 详情有加载态且最终渲染", ok,
+                      "CDP Slow 3G（400ms / 400kbps）下从 feed 打开视频详情",
+                      "先显示骨架/加载态，60s 内渲染出详情标题，无 pageerror",
+                      f"early={early_html[:70]!r} loading={loading_ok} "
+                      f"title={title!r} pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def slow_3g_live_list():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await goto(page, "#/feed", wait_ms=800)
+            await wait_view(page)
+            cdp = await ctx.new_cdp_session(page)
+            await cdp.send("Network.enable")
+            await cdp.send("Network.emulateNetworkConditions", {
+                "offline": False,
+                "latency": 400,
+                "downloadThroughput": 400 * 1024 // 8,
+                "uploadThroughput": 400 * 1024 // 8,
+                "connectionType": "cellular3g",
+            })
+            await page.evaluate("() => { location.hash = '#/live'; }")
+            await page.wait_for_timeout(350)
+            early_html = await page.evaluate(
+                "() => { const v = document.querySelector('#view');"
+                " return v ? v.innerHTML : ''; }")
+            loading_ok = ("skeleton" in early_html) or ("加载" in early_html)
+            try:
+                await wait_view(page, "直播", timeout=60000)
+                body = await text_or(page, "#view")
+            except PlaywrightError:
+                body = ""
+            ok = loading_ok and "直播" in body and not probe.pageerrors
+            REC.check("network", "Slow 3G 直播列表有加载态且最终渲染", ok,
+                      "CDP Slow 3G 下从 feed 打开 #/live",
+                      "先显示骨架/加载态，60s 内渲染出直播列表，无 pageerror",
+                      f"early={early_html[:70]!r} loading={loading_ok} "
+                      f"body={body[:60]!r} pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
     cases = [
         ("network", "离线 10 秒后恢复可重试", "离线 10s 再恢复", offline_ten_seconds),
+        ("network", "离线详情页明确报错且重试可恢复", "断网开详情再重试", offline_detail_retry),
+        ("network", "离线直播列表明确报错且重试可恢复", "断网刷新直播列表", offline_live_list_retry),
+        ("network", "Slow 3G 详情有加载态且最终渲染", "Slow 3G 开详情", slow_3g_detail),
+        ("network", "Slow 3G 直播列表有加载态且最终渲染", "Slow 3G 开直播列表", slow_3g_live_list),
         ("network", "Slow 3G 首屏有加载态且最终渲染", "CDP Slow 3G 打开 feed", slow_3g_feed),
         ("network", "离线发评论提示失败且不白屏", "详情页断网发评论", offline_comment_guard),
         ("network", "离线打开 feed 有错误提示且可恢复", "离线打开 feed 再恢复", offline_feed),
@@ -1869,16 +2109,102 @@ async def group_publish(browser, data: Data) -> None:
                 await wait_view(page)
                 hint2 = await text_or(page, "#publishFeedHint")
                 if "草稿 #" not in hint2:
-                    REC.observe("publish", "刷新后发布页丢失草稿入口",
-                                f"服务端草稿 #{draft_id} 仍在，但刷新后提示 {hint2!r}；"
-                                "前端只在内存保存 publishVideoId，无草稿箱入口")
+                    REC.observe("publish", "发布页单独 F5 不保留草稿 id（改从草稿箱找回）",
+                                f"服务端草稿 #{draft_id} 仍在，但直接刷新 #/publish 后提示 "
+                                f"{hint2!r}；H40 已提供草稿箱入口，继续发布时带 ?draft=ID")
                 api("DELETE", f"/api/videos/{draft_id}", token=data.token1)
         finally:
             await ctx.close()
 
+    async def draft_box_recover():
+        seed = server_video(data.video_id)
+        title = f"H40 草稿找回 {int(time.time()) % 100000}"
+        status, payload = api("POST", "/api/videos/draft", token=data.token1,
+                              body={"title": title, "description": "H40 刷新找回",
+                                    "video_path": seed.get("video", ""),
+                                    "cover_path": seed.get("cover", "")})
+        draft_id = 0
+        if isinstance(payload, dict):
+            draft_id = int((payload.get("video") or {}).get("id") or 0)
+        if status not in (200, 201) or not draft_id:
+            REC.check("publish", "草稿箱刷新后找回并可继续发布/删除", False,
+                      "user01 建草稿 → 打开草稿箱", "建草稿成功",
+                      f"status={status} payload={payload}")
+            return
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await ui_login(page, "user01")
+            # 1) 草稿箱能列出草稿；刷新后仍在（服务端持久化，不靠内存）。
+            await goto(page, "#/drafts", wait_ms=600)
+            await wait_view(page, "草稿箱")
+            first = title in await text_or(page, "#view")
+            await page.reload(wait_until="domcontentloaded")
+            await wait_view(page, "草稿箱")
+            recovered = title in await text_or(page, "#view")
+            # 2) 个人主页有草稿箱入口，能从入口进入。
+            await goto(page, "#/profile/1", wait_ms=700)
+            await wait_view(page, "草稿箱")
+            entry = await page.locator('a[href="#/drafts"]').count()
+            if entry:
+                await page.click('a[href="#/drafts"]')
+                await wait_view(page, "草稿箱")
+            # 3) 继续发布：跳发布页且草稿 id 生效；F5 后仍生效（query 持久化）。
+            await page.click(f'[data-action="continue-draft"][data-id="{draft_id}"]')
+            await page.wait_for_function(
+                "() => location.hash.startsWith('#/publish')", timeout=8000)
+            with contextlib.suppress(PlaywrightError):
+                await page.wait_for_function(
+                    "id => { const h = document.querySelector('#publishFeedHint');"
+                    " const b = document.querySelector('#publishToFeed');"
+                    " return !!h && h.textContent.includes('草稿 #' + id)"
+                    " && !!b && !b.disabled; }",
+                    arg=draft_id, timeout=12000)
+            hint1 = await text_or(page, "#publishFeedHint")
+            enabled1 = await page.locator("#publishToFeed").is_enabled()
+            await page.reload(wait_until="domcontentloaded")
+            with contextlib.suppress(PlaywrightError):
+                await page.wait_for_function(
+                    "id => { const h = document.querySelector('#publishFeedHint');"
+                    " const b = document.querySelector('#publishToFeed');"
+                    " return !!h && h.textContent.includes('草稿 #' + id)"
+                    " && !!b && !b.disabled; }",
+                    arg=draft_id, timeout=12000)
+            hint2 = await text_or(page, "#publishFeedHint")
+            enabled2 = await page.locator("#publishToFeed").is_enabled()
+            # 4) 草稿箱可删除；删除后详情 404。
+            await goto(page, "#/drafts", wait_ms=600)
+            await wait_view(page, "草稿箱")
+            await page.click(f'[data-action="delete-draft"][data-id="{draft_id}"]')
+            with contextlib.suppress(PlaywrightError):
+                await page.wait_for_function(
+                    "t => { const v = document.querySelector('#view');"
+                    " return !!v && !v.innerText.includes(t); }",
+                    arg=title, timeout=10000)
+            gone = title not in await text_or(page, "#view")
+            server_after = api("GET", f"/api/videos/{draft_id}",
+                               token=data.token1)[0]
+            ok = (first and recovered and entry > 0 and "草稿 #" in hint1
+                  and enabled1 and "草稿 #" in hint2 and enabled2 and gone
+                  and server_after == 404 and not probe.pageerrors)
+            REC.check("publish", "草稿箱刷新后找回并可继续发布/删除", ok,
+                      "user01 建草稿 → 草稿箱 → F5 → 个人页入口 → 继续发布 → F5 → 删除",
+                      "草稿箱列出草稿；刷新/切页后仍能找回；继续发布跳 #/publish 且按钮可用；删除后详情 404",
+                      f"first={first} recovered={recovered} entry={entry} "
+                      f"hint1={hint1!r} enabled1={enabled1} hint2={hint2!r} "
+                      f"enabled2={enabled2} gone={gone} server_after={server_after} "
+                      f"pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+            with contextlib.suppress(Exception):
+                api("DELETE", f"/api/videos/{draft_id}", token=data.token1)
+
     cases = [
         ("publish", "上传转码中切页后草稿状态保留",
          "上传中切首页再回发布页", upload_survives_nav),
+        ("publish", "草稿箱刷新后找回并可继续发布/删除",
+         "建草稿→草稿箱→F5→继续发布→删除", draft_box_recover),
     ]
     for group, name, repro, fn in cases:
         await run_case(group, name, repro, fn)

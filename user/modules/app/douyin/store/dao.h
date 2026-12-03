@@ -521,6 +521,15 @@ public:
     VideoDeletionInfo GetVideoDeletion(std::int64_t video_id);
     std::vector<Video> ListRecycleBin(std::int64_t author_id, int limit);
 
+    /// @brief H40 草稿箱行：视频 + 转码状态/失败原因。
+    struct DraftVideoRow {
+        Video video;
+        std::string transcode_status = "pending";
+        std::string transcode_error;
+    };
+    /// @brief 本人未发布且未删除的视频（draft/reviewing/rejected），按创建时间倒序。
+    std::vector<DraftVideoRow> ListDrafts(std::int64_t author_id, int limit);
+
     // 6.3 私信
     std::optional<DirectMessage> SendMessage(std::int64_t from_user_id,
                                              std::int64_t to_user_id,

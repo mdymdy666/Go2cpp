@@ -1189,6 +1189,36 @@ std::vector<Video> Dao::ListRecycleBin(std::int64_t author_id, int limit) {
     return videos;
 }
 
+std::vector<Dao::DraftVideoRow> Dao::ListDrafts(std::int64_t author_id, int limit) {
+    std::vector<DraftVideoRow> drafts;
+    // H40：草稿箱只查本人；status != published（draft/reviewing/rejected）且未删除。
+    // 转码状态来自 video_uploads，LEFT JOIN 保证旧草稿没有上传行时也能列出。
+    const std::string sql =
+        std::string("SELECT ") + kVideoColumns +
+        ", COALESCE(t.transcode_status, 'pending'),"
+        " COALESCE(t.transcode_error, '')"
+        " FROM videos v JOIN users u ON u.id = v.author_id"
+        " LEFT JOIN video_uploads t ON t.video_id = v.id"
+        " WHERE v.author_id = ? AND v.status <> 'published' AND v.status <> 'deleted'"
+        " ORDER BY v.created_at DESC, v.id DESC LIMIT ?";
+    auto result = m_db.raw()->Query(
+        sql, author_id, static_cast<std::int64_t>(std::max(1, limit)));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return drafts;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        DraftVideoRow row;
+        row.video = ReadVideo(rows);
+        row.video.tags = LoadTags(row.video.id);
+        row.transcode_status = rows.Text(20);
+        row.transcode_error = rows.Text(21);
+        drafts.push_back(std::move(row));
+    }
+    return drafts;
+}
+
 // ---------------- 6.3 私信 ----------------
 
 std::optional<DirectMessage> Dao::SendMessage(std::int64_t from_user_id,

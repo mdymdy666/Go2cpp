@@ -1419,6 +1419,17 @@ std::string UserVideoJson(const Dao::UserVideoRow& row) {
     return json;
 }
 
+/// @brief H40 草稿箱项：视频字段 + 转码状态/失败原因（作者本人可见）。
+std::string DraftVideoJson(const Dao::DraftVideoRow& row) {
+    std::string json = VideoJson(row.video, false);
+    if (!json.empty() && json.back() == '}') {
+        json.pop_back();
+    }
+    json += ",\"transcode_status\":\"" + JsonEscape(row.transcode_status) +
+            "\",\"transcode_error\":\"" + JsonEscape(row.transcode_error) + "\"}";
+    return json;
+}
+
 std::string AdminUserJson(const Dao::AdminUserRow& row) {
     std::string json = ToJson(row.user);
     if (!json.empty() && json.back() == '}') {
@@ -3934,6 +3945,27 @@ void Api::Register(Router& router) {
                    const int limit = static_cast<int>(QueryInt(request, "limit", 20));
                    return Json(http::Status::Ok,
                                VideoListJson(dao().ListRecycleBin(auth->user_id, limit)));
+               });
+
+    // H40：草稿箱。只按 token 本人查询，不接受 user_id 参数，避免越权读他人草稿。
+    router.Add(http::Method::Get, "/api/users/me/drafts",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const auto rows = dao().ListDrafts(
+                       auth->user_id, LimitOf(request, 20, 100));
+                   std::string body = "{\"count\":" + std::to_string(rows.size()) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < rows.size(); ++i) {
+                       if (i != 0) {
+                           body += ',';
+                       }
+                       body += DraftVideoJson(rows[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, std::move(body));
                });
 
     // ================= 6.3 私信 =================
