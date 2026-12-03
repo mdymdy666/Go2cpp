@@ -1003,3 +1003,15 @@ o-letsencrypt）、一直自签。
   2. 启动脚本入库 + 一条命令重建（避免 WSL 重启后手写再丢逻辑）；
   3. 加 `verify_stack.sh` 冒烟：healthz / index / `/whip` GET 405 / 有流时 `/hls` 200。
 - **H40（`460ae8ef`）草稿箱**仍在进行（dao/handlers/app.js/index.html 有改动）。
+
+## 用户硬要求：多标签强制隔离（2026-12-04 00:3x，H41）
+
+- 用户原话：「强制性每个标签页不能互相污染」。
+- **当前污染源**：token 存 `localStorage`（跨标签共享）+ H39 加的 `storage` 事件同步（`syncAuthAcrossTabs`）——其他标签换号/退出会强制本标签变游客。
+- **改造方向**：
+  1. token 改 **sessionStorage**（每标签独立；刷新保留；新标签需重新登录——隔离的代价）；
+  2. **删除跨标签同步**（它就是污染源）；
+  3. 账号相关 localStorage key 按 **user_id 分区**；与账号无关的（theme/音量）保持全局；
+  4. 新增 `verify_tab_isolation.py`：双标签（A=user01、B=user02）互不影响 + A 退出 B 不受影响 + A 刷新仍登录。
+- **冲突约束**：H40（草稿箱）正在改 `app.js`/`handlers.cpp`/`store/**`；H41 开工先看 `git status`，不得覆盖 H40 未提交改动。
+- 验收：双标签 checks=N failures=0、`ui_matrix 109/0`、`e2e 0/0/0`；变异（token 存回 localStorage）红。
