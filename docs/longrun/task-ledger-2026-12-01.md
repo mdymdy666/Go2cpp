@@ -719,3 +719,15 @@
   - **不该接**：转码 4×std::thread（H22 实测 M churn 会涨 RSS）、SSE（前端 EventSource=0）、TLS（基座只有客户端）、WS（0 使用）；
   - **值得接**：`security.cpp` 自写 SHA-256/base64url → 基座 `hash/sha256` + `encoding/base64`（成本低、安全收益）；
   - **可选低优先**：config/logging；**高成本暂缓**：71 处手写 JSON。
+
+## 新专项：直播模块性能优化（2026-12-03 19:5x，用户指令）
+
+> 用户原话：「开启定时任务，对直播模块性能优化」。
+
+- **定时任务**：`schedule-5d6b6804`（每 12 分钟投递本会话；完成条件达成后 `active=false` 自停）。
+- **五项指标**：①端到端延迟 <2s（公网 720p@30）；②首帧 <1.5s；③100 并发观众后端 P99 <200ms、无 5xx；
+  ④`/api/live/*` P99 <50ms；⑤前端弹幕 DOM 上限 + 切 tab 回来不落后（已修，验证不回归）。
+- **优化方向**（按收益排序）：hls.js/LL-HLS 参数、弹幕轮询合并、静态资源缓存、首帧预热、后端热点。
+- **约束**：改 MediaMTX 配置要避开用户直播窗口（先查 publisher），改前备份、精确 pid 重启、改完立即验证 HLS 200；不停 30080。
+- **H32（`012303b6`）基线测量**：新 `scripts/bench_live.py`（A 端到端延迟 / B 首帧 / C 10/50 并发观众 / D 后端 P50/P99 / E 弹幕 DOM），
+  隔离 30193 + 副本 DB + 推流 path `live/bench`；产出 `docs/reports/live-perf-baseline-2026-12-03.md`（≤50 行）。
