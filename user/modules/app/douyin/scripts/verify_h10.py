@@ -465,6 +465,10 @@ async def run(page):
         u2_all = await load_more(page)
         u2_new = [v for v in u2_all if v not in set(u2_p1)]
         b_candidates = [v for v in u2_new if v not in u1_ids]
+        # 第二次加载后必须重读已看快照：video_b 可能来自新一页，
+        # 沿用第一次的 u2_ids 会把「已记录」误判成「未记录」（H10 实测）。
+        u2_seen = await read_seen(page, SEEN_KEYS["u2"])
+        u2_ids = int_keys(u2_seen)
     video_b = b_candidates[0] if b_candidates else 0
     check("B_video_selected", video_b > 0,
           f"B={video_b} u2_new={len(u2_new)} not_in_u1={len(b_candidates)}")
@@ -505,32 +509,42 @@ async def run(page):
     check("B_u1_not_rewritten_by_u2", u1_final_ids == int_keys(u1_after_logout),
           f"u1={len(u1_final_ids)} unchanged_expect={len(int_keys(u1_after_logout))}")
 
-    # ---------- C：guest 独立，登录/退出不清 guest ----------
+    # ---------- C：guest 独立，账号切换不写 guest、guest 浏览不写账号 ----------
+    # 推荐流是确定性的：guest 与账号会看到大量重合 id，不能靠「guest-only id」
+    # 判定隔离（H10 实测重合 100%）。这里改用「集合 + 时间戳不变」判定：
+    #   1) 账号浏览期间 guest 的既有条目时间戳不被改写；
+    #   2) guest 浏览不新增/改写 u1、u2 的 key；
+    #   3) 退出后 guest 的既有条目完整保留。
+    u1_before_guest = await read_seen(page, SEEN_KEYS["u1"])
+    u2_before_guest = await read_seen(page, SEEN_KEYS["u2"])
     await do_logout(page)
-    await load_more(page)  # guest 多看几页，拿到账号没看过的 id
     guest_seen2 = await read_seen(page, SEEN_KEYS["guest"])
-    u1_now = await read_seen(page, SEEN_KEYS["u1"])
-    u2_now = await read_seen(page, SEEN_KEYS["u2"])
-    guest_only = sorted(int_keys(guest_seen2) - int_keys(u1_now) - int_keys(u2_now))
-    video_c = guest_only[0] if guest_only else 0
-    check("C_guest_independent",
-          video_c > 0 and video_c in int_keys(guest_seen2),
-          f"C={video_c} guest_ids={len(int_keys(guest_seen2))} only={len(guest_only)}")
-    check("C_account_not_see_C",
-          video_c > 0 and video_c not in int_keys(u1_now)
-          and video_c not in int_keys(u2_now),
-          f"C={video_c}")
+    kept_ts = sum(1 for key, ts in guest_seen.items() if guest_seen2.get(key) == ts)
+    check("C_guest_independent", kept_ts == len(guest_seen),
+          f"guest_before={len(guest_seen)} after={len(int_keys(guest_seen2))} "
+          f"kept_ts={kept_ts}")
+    await load_more(page)  # guest 继续浏览，只写 guest key
+    guest_seen3 = await read_seen(page, SEEN_KEYS["guest"])
+    u1_mid = await read_seen(page, SEEN_KEYS["u1"])
+    u2_mid = await read_seen(page, SEEN_KEYS["u2"])
+    check("C_account_not_polluted_by_guest",
+          u1_mid == u1_before_guest and u2_mid == u2_before_guest,
+          f"u1_same={u1_mid == u1_before_guest} u2_same={u2_mid == u2_before_guest}")
+    check("C_guest_grows_on_own_feed",
+          len(int_keys(guest_seen3)) > len(int_keys(guest_seen2)),
+          f"before={len(int_keys(guest_seen2))} after={len(int_keys(guest_seen3))}")
 
     await do_login(page, "user01")
     u1_after_relogin = await read_seen(page, SEEN_KEYS["u1"])
-    check("C_u1_no_C_keeps_A",
-          video_c not in int_keys(u1_after_relogin)
-          and video_a in int_keys(u1_after_relogin),
-          f"C={video_c} A={video_a}")
+    a_ts_same = u1_after_relogin.get(str(video_a)) == u1_before_guest.get(str(video_a))
+    check("C_u1_keeps_A_after_guest",
+          a_ts_same and video_a in int_keys(u1_after_relogin),
+          f"A={video_a} ts_same={a_ts_same}")
     await do_logout(page)
-    guest_seen3 = await read_seen(page, SEEN_KEYS["guest"])
-    check("C_logout_keeps_guest", video_c in int_keys(guest_seen3),
-          f"C={video_c} guest_ids={len(int_keys(guest_seen3))}")
+    guest_seen4 = await read_seen(page, SEEN_KEYS["guest"])
+    kept_ts2 = sum(1 for key, ts in guest_seen3.items() if guest_seen4.get(key) == ts)
+    check("C_logout_keeps_guest", kept_ts2 == len(guest_seen3),
+          f"guest={len(int_keys(guest_seen4))} kept_ts={kept_ts2}/{len(guest_seen3)}")
 
     # ---------- D：无页面 JS 异常 ----------
     check("D_no_page_errors", len(page_errors) == 0,
