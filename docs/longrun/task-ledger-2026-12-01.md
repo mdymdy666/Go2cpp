@@ -1047,3 +1047,13 @@ o-letsencrypt）、一直自签。
   公网 `app.js?v=20261203w` 已生效。
 - **用户侧变化**：因旧 `localStorage` token 被主动清理，**刷新后需重新登录一次**；之后每个标签独立账号，互不影响。
 - 代价（既定）：新标签不再自动继承其他标签的登录态。
+
+## H42 派单：推流断流检测与自动重连（2026-12-04 00:4x，用户报致命 bug）
+
+- 用户报：「直播流一段时间自己断开了」；MediaMTX 日志 `[WebRTC] session closed: peer connection closed`（客户端侧断）。
+- **已定位缺陷**（`static/app.js` `startWhipPublish` ~3076-3082）：`connectionstatechange` 里
+  `if (settled || ...) return;` —— **connected 之后 `disconnected/failed` 全被忽略** → 断流后 UI 仍显示 LIVE、不重连、不提示。
+- **H42 任务**：connected 后继续监听；`disconnected` 宽限 3s、`failed` 立即；恢复走 `restartIce + iceRestart offer + POST 同一 WHIP URL`，
+  最多 3 次指数退避；全失败 → `failCameraPublish('推流已断开，请重新点击开播')` 且 badge 变红；另加 10s 兜底心跳；
+  新 `verify_publish_recovery.py`（断流→自动恢复 / 3 次失败→明确降级）。
+- 隔离：30196 + `/var/tmp/douyin-h42` + `live/h42`；不动 30080/MediaMTX/代理/隧道。
