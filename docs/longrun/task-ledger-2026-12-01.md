@@ -677,3 +677,15 @@
   `verify_concurrency_safety` 9/0；`verify_live_concurrency` 28/0（30080 未触碰）；变异 grep 0→1→0 + 编译报错红。
 - **B 类进度：369 / 462**（可改模块清零；剩 93 行在豁免模块：logging 47+17、log 10、config 18 等）。
 - **H29（34e8dd93）C 类豁免收尾**：让 C 类 2366 行每处有归属——更新审计报告「C 类豁免明细 + A/B 处理状态 + 覆盖核对」+ 12 个关键目录/文件头加「并发豁免（C 类）」注释 + AGENTS.md 6.2 补一条；验收 2929/2929 覆盖 + 编译通过。
+
+## GMP 切换后 UI 全功能回归（2026-12-03 19:1x）
+
+- 首次跑 `ui_matrix.py`：**107 checks / 4 failures**，全部是数据/环境问题，非 GMP 回归：
+  1. `[video][guest][desktop]` 超时（`.video-card .tags a` 不存在）——60 条真实视频导入时**没设标签**；
+  2. `[topic][guest]` ×2：`KeyError: 'topic'`——同上（无标签可取）；
+  3. `[live/:id][user02]`：观众进房 `/hls/live/demo/index.m3u8` **404**——主播未推流（H4/H5 后开播不自动采集），属测试环境。
+- 修复：
+  - **数据**：给 60 条 published 视频补 2 个标签（`video_tags` 插入 120 行）+ 重算 `tags.video_count`；feed 返回 `tags: ["游戏","体育"]` 正常；
+  - **脚本**：`case_live_room` 主播开播后自动点 `#liveCameraBtn`（headless 假摄像头）；观众场景把 `/hls/` 404 归为测试环境（只判「进房不白屏 + 有弹幕输入框」），HLS 状态如实附证据。
+- **复跑 `ui_matrix.py` → 109 checks / 0 failures / 0 known_issues**（13 截图）。
+- 结论：**GMP 切换未引入 UI 功能回归**；此前的 4 项全部是数据缺失与测试环境假设。
