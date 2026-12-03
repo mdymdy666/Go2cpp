@@ -522,3 +522,12 @@
   - 连接表已清（`gmp_http_server.cpp:330/351`），结束 tasks=1、fd=30、Threads=12。
 - **H22（b2baa915）**：M 退役时析构 TLS FiberBin/StackCache + replacement M 池上限 + 每 M G 缓存上限；
   验收：同一 100 并发 fresh 60s → RSS 增幅 <100MB（原 424MB）、VmSize 增幅 <2GB（原 35GB）。
+
+## 决策：授权修正 app_test_a2 的时序假设断言（2026-12-03 18:0x）
+
+- H21 改造 `src/app/connection.cpp`（锁内只入队 + IO owner 锁外 `DrainTxQueue` + `Step` 的 Read 移出锁）后，
+  `tests/app/app_test_a2.cpp:478` 的 `failed_sends > 0` 变 flaky（新实现 3 次跑 failed=0/2/0）。
+- 根因：该断言依赖「旧实现发送线程与 pump 争锁 → 断连后必失败」的时序；新实现让发送更快、断连窗口内全部成功入队（成为在途丢失，`completed < ok_sends` 仍覆盖）。
+- **决策**：授权改断言为不依赖失败次数的断连语义（`attempted > 0` + `attempted - completed > 0`，保留 `completed <= ok_sends`），
+  要求改后 3 次连跑稳定 0 failures，报告写明「原断言是时序假设」。
+- 理由：测试不应固化实现速度；`failed_sends > 0` 不是产品语义。
