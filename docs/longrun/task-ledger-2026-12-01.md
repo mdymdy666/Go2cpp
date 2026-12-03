@@ -130,6 +130,14 @@
 - hls.js：默认配置（`lowLatencyMode: false`，`liveSyncDurationCount` 默认 2），不做 LL 花活。
 - 不做 WHEP（长远再议）。
 - 依据：H7 观测到用户真实推流是 2560x1600@60fps，是延迟大头；抖音默认 720p/30fps。
+
+## 决策：多标签登录隔离（2026-12-03 15:3x，用户报「同一浏览器账户默认相同」）
+
+- 现状：`static/app.js` 的 `AUTH.token` 存 `localStorage`，同浏览器所有标签共享——这是 Web 标准（抖音 Web 版同样），不算 bug。
+- 需求：用户要在一个浏览器里同时开主播/观众两个账号（测试/演示）。
+- 方案：**标签级登录**——token 优先读 `sessionStorage`（标签级），回退 `localStorage`（默认账号）；登录写两者；退出清两者。
+- 效果：标签 A 登录 user02 不影响标签 B 的 user01；新标签默认沿用 localStorage 账号；刷新不丢（sessionStorage 同标签保留）。
+- 排期：等 H5 提交 app.js 后立即改（避免冲突）。
 | D5 | 真实视频数据 60 条（不生成） | 协调者 + H6 | `data/media/videos/**`、`data/douyin.db` | 60 条不同真实视频、时长 ≥10s、带音频 | 进行中（28/60） | - | 已识别 60 条 v0XX 为合成彩条并换掉；现 28 条真实拍摄（10-40s）；H6 下载补 32 条 |
 | H6 | 下载真实素材补足 60 条 | 子 agent `91fd3986` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-60-2026-12-03.md` | published=60、≥10s、画面去重 | 完成（已验收） | `59b221a7` | 我复验：60/60 ≥10s、60 首帧直方图两两 0 重复；有音轨 5（基线）、55 条 Mixkit 静音如实 |
 | H6b | 有声真实素材替换 55 条静音 | 子 agent `8b490cb7` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-audio-*` | with_audio ≥50、画面 dups=0、≥10s | 派单中 | - | 15:1x 派单：Pexels CDN/Coverr/archive.org/Pixabay 多源找带音轨素材 |
