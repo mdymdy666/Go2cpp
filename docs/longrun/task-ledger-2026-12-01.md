@@ -431,3 +431,18 @@
 - **H18（909f9bc）P0 批**：`mcp/src/server/server.cpp:105/202`、`stdio_transport.cpp:37`、`socket_registry.cpp:473`、
   `user/modules/app/chat_server_full/logger.cpp:91`——锁只入队/IO 移出锁，验收 `--workers 4` 压测 + 变异红绿。
 - 后续批次：H19 `src/logging` 17 + `src/storage` 21；H20 `src/app/connection.cpp` 23 + `src/os/pool` + `src/log`；B 类 462 按模块批量换基座原语。
+
+## 并发 100% 覆盖：批次计划（2026-12-03 17:2x）
+
+按 H17 报告 `concurrency-full-audit-2026-12-03.md` 的 A/B/C 排批（文件不重叠，可并行度 ≤2）：
+
+| 批 | 范围 | 处理方式 | 验收 |
+|---|---|---|---|
+| H18（进行中 `f909f9bc`） | `mcp/src/server/server.cpp:105/202`、`stdio_transport.cpp:37`、`socket_registry.cpp:473`、`user/chat_server_full/logger.cpp:91`（5 行） | 锁只入队，IO/flush 移出锁 | `mcp --workers 4` 压测 + 变异红绿 |
+| H19 | `src/logging/log.cpp` 17 行 + `src/storage/db.cpp` 11 + `leveldb_kv.cpp` 4 + `queue.cpp` 6（38 行） | 同步 sink 改锁外/异步；DB 锁只包句柄不包 IO | 日志/DB 压测无死锁 + 编译 |
+| H20 | `src/app/connection.cpp` 23 + `src/os/pool.cpp:332` + `src/log/log.cpp:96/113`（26 行） | `sync::Mutex` 或锁收窄；`cv.wait` 改基座 CV | 连接层压测 + 编译 |
+| H21+ | B 类 462 行（45 文件） | 按模块批量换基座原语（先 `src/os`、`src/storage`、`src/metrics` 等纯内存热点） | 每模块编译 + 抽样压测 |
+| H-last | C 类 2366 行 | 批量加「豁免理由」注释（基座 runtime/native 线程模型/H16 已换） | `grep` 复核 + 报告条数一致 |
+
+- **完成条件复核**：A=0、B=0、C 全部有豁免注释、`grep` 命中行与报告一致、全项目编译通过 → 停定时任务。
+- **线 1 状态**：H13 的 GMP soak 实例（pid 382818，30199）仍在跑；main.cpp 未提交；待并发专项完成后恢复。
