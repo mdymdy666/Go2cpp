@@ -24,6 +24,10 @@
 #include "server/stream_multipart.h"
 #include "server/security.h"
 
+#if defined(DOUYIN_HAVE_BENTO_HTTP)
+#include "go2cpp/network/http.hpp"
+#endif
+
 namespace douyin {
 
 namespace {
@@ -1385,6 +1389,111 @@ bool AdminCheck(AuthService& auth, Dao& dao, const http::Request& request,
     }
     return true;
 }
+
+#if defined(DOUYIN_HAVE_BENTO_HTTP)
+/// HLS 上游 MediaMTX 的实时端点：与 /tmp/mediamtx.yml 的 hlsAddress 一致。
+constexpr const char* kHlsUpstreamHost = "127.0.0.1";
+constexpr std::uint16_t kHlsUpstreamPort = 8888;
+/// 同机回环的 playlist/分片读取应在毫秒级；5s 只兜底 MediaMTX 卡死。
+constexpr std::chrono::seconds kHlsUpstreamTimeout{5};
+
+/// @brief GET/HEAD `/hls/**` -> MediaMTX 8888 同路径反代（本地实时 HLS）。
+///
+/// ## 定位
+/// 30080 原有的 `/media/live/live/demo/index.m3u8` 读的是 hlsDirectory 里
+/// 的静态副本；MediaMTX 只在启动/切流时写一次 playlist，H8 实测
+/// Last-Modified 落后 1 小时。唯一持续刷新的是 8888 的 HTTP 端点，因此
+/// 本地与公网观众都必须经这里读实时 playlist。
+///
+/// ## 步骤
+/// step1. 从 `request.target` 切掉 `/hls` 前缀，保留 query（hls.js 的
+///        `_HLS_msn`/cache-bust 参数在 query 里）；
+/// step2. 同步客户端请求 127.0.0.1:8888，5s 超时（同机回环，正常 <10ms）；
+/// step3. 透传状态码与 Content-Type/Cache-Control/ETag/Last-Modified 等头，
+///        丢弃 hop-by-hop 与长度/编码头（由 bento 序列化器重算）；
+/// step4. 上游不可达返回 503 JSON——不能返回 404，否则 hls.js 会当「流结束」。
+///
+/// ## 并发/失败语义
+/// - 在 bento 的连接 Fiber 里调用；socket 走 hook，等待上游时让出 Fiber，
+///   不阻塞 worker 线程（见 src/network/socket.cpp 的 hook 接线）。
+/// - 每次请求新建连接，不复用：HLS 轮询间隔 >=1s，keep-alive 收益可忽略。
+/// - body 一次性读入后回写：bento 的 `RequestHandler` 只接受完整 Response，
+///   没有 chunked 写出接口（include/go2cpp/bento/net/http_server.hpp:178）。
+http::Response ProxyHls(const http::Request& request) {
+    // step1: 防御性前缀检查；路由层已保证段数匹配。
+    const std::string& target = request.target;
+    if (target.rfind("/hls/", 0) != 0) {
+        return ErrorJson(http::Status::NotFound, "hls_path_invalid");
+    }
+    std::string upstream_target = target.substr(4);  // 去掉 "/hls"
+
+    // step2: 组装上游请求；条件请求头原样透传（分片 Range / 缓存校验）。
+    go2cpp::http::Request upstream;
+    upstream.method = request.method == http::Method::Head
+                          ? go2cpp::http::Method::Head
+                          : go2cpp::http::Method::Get;
+    upstream.target = upstream_target;
+    upstream.version = "HTTP/1.1";
+    upstream.header.set("Host", std::string(kHlsUpstreamHost) + ":" +
+                                    std::to_string(kHlsUpstreamPort));
+    upstream.header.set("Connection", "close");
+    for (const char* name : {"range", "if-none-match", "if-modified-since"}) {
+        const auto found = request.headers.find(name);
+        if (found != request.headers.end() && !found->second.empty()) {
+            upstream.header.set(name, found->second);
+        }
+    }
+    go2cpp::http::Client client(kHlsUpstreamTimeout);
+    const go2cpp::http::Result result =
+        client.do_request(upstream, kHlsUpstreamHost, kHlsUpstreamPort);
+    if (!result.ok() || !result.response) {
+        return ErrorJson(http::Status::ServiceUnavailable,
+                         "hls_upstream_unreachable", result.message);
+    }
+
+    // step3: 透传状态与头；长度/分块/连接管理交给 bento 重新生成。
+    http::Response response;
+    response.status =
+        static_cast<http::Status>(static_cast<int>(result.response->status));
+    bool has_content_type = false;
+    for (const auto& entry : result.response->header.entries()) {
+        const std::string name = LowerAscii(entry.first);
+        if (name == "content-length" || name == "transfer-encoding" ||
+            name == "connection" || name == "keep-alive" || name == "trailer" ||
+            name == "upgrade") {
+            continue;
+        }
+        if (name == "content-type") {
+            response.content_type = entry.second;
+            has_content_type = true;
+        } else if (name == "location") {
+            // 上游若重定向到 8888 的绝对地址，改写成同源 /hls 前缀。
+            std::string location = entry.second;
+            const std::string prefix =
+                std::string("http://") + kHlsUpstreamHost + ":" +
+                std::to_string(kHlsUpstreamPort);
+            if (location.rfind(prefix, 0) == 0) {
+                location = "/hls" + location.substr(prefix.size());
+            }
+            response.headers["location"] = std::move(location);
+        } else {
+            response.headers[name] = entry.second;
+        }
+    }
+    if (!has_content_type) {
+        response.content_type = target.find(".m3u8") != std::string::npos
+                                    ? "application/vnd.apple.mpegurl"
+                                    : "video/mp2t";
+    }
+    response.body = result.response->body;
+    return response;
+}
+#else
+/// @brief 未启用 bento 的骨架构建：HLS 反代不可用（保留路由形状供前端探测）。
+http::Response ProxyHls(const http::Request&) {
+    return ErrorJson(http::Status::ServiceUnavailable, "hls_proxy_disabled");
+}
+#endif
 
 }  // namespace
 
@@ -4688,6 +4797,19 @@ void Api::Register(Router& router) {
     router.Add(http::Method::Get, "/api/routes", [&router](const http::Request&, const PathParams&) {
         return Json(http::Status::Ok, "{\"routes\":\"" + JsonEscape(router.Describe()) + "\"}");
     });
+
+    // ---------------- 本地实时 HLS 反代 ----------------
+    // 本地 /media/live/... 是 MediaMTX 的静态落盘副本（不刷新），必须改走 8888。
+    // douyin::Router 无前缀通配，HLS 只有 `.../<path>/<file>` 4~5 段，逐层注册。
+    {
+        const auto hls_proxy = [](const http::Request& request, const PathParams&) {
+            return ProxyHls(request);
+        };
+        router.Add(http::Method::Get, "/hls/:a/:b/:c", hls_proxy);
+        router.Add(http::Method::Get, "/hls/:a/:b/:c/:d", hls_proxy);
+        router.Add(http::Method::Head, "/hls/:a/:b/:c", hls_proxy);
+        router.Add(http::Method::Head, "/hls/:a/:b/:c/:d", hls_proxy);
+    }
 }
 
 }  // namespace douyin

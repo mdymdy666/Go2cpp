@@ -2600,13 +2600,13 @@ async function livePage(route) {
    127.0.0.1）；H3 起 https 公网页面改走同源 /whip 代理，避免 https 页面里
    127.0.0.1 指向访问者自己的机器（手机必失败）以及混合内容拦截。
    仍可用 ?whip_url= 覆盖（跨域时由 MediaMTX / 代理返回 CORS 头）。 */
-const CAMERA_HLS_SRC = 'media/live/live/demo/index.m3u8';
-// 公网 HTTPS：MediaMTX 的静态目录 playlist 不刷新，必须走 TLS 代理的 /hls/ 实时转发。
-const CAMERA_HLS_REMOTE = '/hls/live/demo/index.m3u8';
-/* 选 HLS 地址：https 且非本机时用同源 /hls/ 代理，其余用本地静态路径。 */
+/* MediaMTX 的 hlsDirectory 只在切流时写 playlist（H8 实测落后 1h 以上），
+   本地 /media/live/live/demo/index.m3u8 是旧静态副本；本地与公网统一走同源
+   /hls/ 反代，由 30080 转发到 MediaMTX 8888 的实时端点（handlers.cpp ProxyHls）。 */
+const CAMERA_HLS_SRC = '/hls/live/demo/index.m3u8';
+/* 选 HLS 地址：本地与公网都读实时反代，不再回退落盘副本。 */
 function cameraHlsSrc() {
-  const localHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
-  return (location.protocol === 'https:' && !localHost) ? CAMERA_HLS_REMOTE : CAMERA_HLS_SRC;
+  return CAMERA_HLS_SRC;
 }
 const DEFAULT_WHIP_URL = 'http://127.0.0.1:8889/live/demo/whip';
 const WHIP_PROXY_PATH = '/whip/live/demo/whip';
