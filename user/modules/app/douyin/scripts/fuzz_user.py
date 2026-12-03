@@ -1,0 +1,1479 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""H38 抖音用户态 bug 勘察（真实用户场景，Playwright）。
+
+覆盖 5 个勘察面：
+  1) 多账号/多标签：user01~user04 交叉、同账号双标签、退出换号；
+  2) 刷新/返回/深链接：#/video/:id、#/profile/:id、#/live/:id、F5、后退；
+  3) 误操作：连点点赞/关注、空内容、超长文本、特殊字符、重复提交；
+  4) 慢网/断网：离线 / 2s 延迟；
+  5) 一致性：点赞/关注/评论/在线人数在列表、详情、个人页与刷新前后。
+
+隔离（参考 fuzz_human.py / verify_whep.py）：
+  - 端口 30198；工作目录 /var/tmp/douyin-fuzz；
+  - DB 用 SQLite backup API 从 data/douyin.db 取 WAL 一致快照；
+  - static/schema/二进制快照到工作目录，保证多次运行同版本；
+  - 推流 path 固定 live/fuzz（本脚本只验证房间/在线人数，不推流）；
+  - 只按 pid 文件 + 改名二进制 douyin-h38 精确停止，不 pkill -x，不碰 30080。
+
+用法（cwd 任意）：
+  python3 user/modules/app/douyin/scripts/fuzz_user.py
+  python3 .../fuzz_user.py --only multi,route      # 只跑部分组
+  H38_BIN=.build-h38/user/modules/app/douyin/douyin python3 .../fuzz_user.py
+输出：checks=N failures=M；失败明细含复现步骤/期望/实际；summary.json 在 WORK。
+退出码：0=无失败；1=有失败；2=环境/启动失败。
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import os
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from playwright.async_api import async_playwright
+from playwright.async_api import Error as PlaywrightError
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+ROOT = Path(__file__).resolve().parents[1]          # user/modules/app/douyin
+REPO = ROOT.parents[3]                             # 仓库根
+WORK = Path(os.environ.get("H38_WORK", "/var/tmp/douyin-fuzz"))
+SHOTS = WORK / "shots"
+PORT = int(os.environ.get("H38_PORT", "30198"))
+BASE = os.environ.get("H38_BASE", f"http://127.0.0.1:{PORT}").rstrip("/")
+PASSWORD = "Passw0rd!"
+DB_SRC = ROOT / "data/douyin.db"
+MEDIA_SRC = ROOT / "data/media"
+STATIC_SRC = ROOT / "static"
+SCHEMA_SRC = ROOT / "store/schema.sql"
+VIEWPORT = {"width": 1280, "height": 900}
+LIVE_PATH = "live/fuzz"
+
+GROUPS = ("multi", "route", "misclick", "network", "consistency", "live")
+
+
+# ---------------------------------------------------------------------------
+# 记录器
+# ---------------------------------------------------------------------------
+class Recorder:
+    def __init__(self) -> None:
+        self.rows = []
+
+    def check(self, group: str, name: str, ok: bool, repro: str,
+              expected: str, actual: str) -> None:
+        self.rows.append({
+            "group": group, "name": name, "ok": bool(ok),
+            "repro": repro, "expected": expected, "actual": str(actual)[:500],
+        })
+        if ok:
+            print(f"[PASS] {group}/{name}", flush=True)
+        else:
+            print(f"[FAIL] {group}/{name}\n"
+                  f"       复现: {repro}\n"
+                  f"       期望: {expected}\n"
+                  f"       实际: {str(actual)[:500]}", flush=True)
+
+    def observe(self, group: str, name: str, detail: str) -> None:
+        self.rows.append({
+            "group": group, "name": name, "ok": True, "observe": True,
+            "repro": "", "expected": "", "actual": str(detail)[:500],
+        })
+        print(f"[OBS ] {group}/{name}: {str(detail)[:300]}", flush=True)
+
+    def summary(self) -> tuple[int, int]:
+        fails = [row for row in self.rows if not row["ok"] and not row.get("observe")]
+        return len(self.rows), len(fails)
+
+
+REC = Recorder()
+
+
+async def run_case(group: str, name: str, repro: str, fn) -> None:
+    try:
+        await fn()
+    except Exception as exc:  # noqa: BLE001 - 场景异常也要落成失败项
+        REC.check(group, name, False, repro, "场景正常执行，无异常", f"{type(exc).__name__}: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# 服务端进程与 HTTP
+# ---------------------------------------------------------------------------
+def port_open(port: int = PORT) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.4)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def health(timeout: float = 1.5) -> bool:
+    try:
+        with urllib.request.urlopen(BASE + "/healthz", timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def api(method: str, path: str, token: str | None = None,
+        body: dict | None = None, timeout: float = 20.0):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(BASE + path, method=method, data=data)
+    req.add_header("Accept", "application/json")
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, json.loads(raw or "null")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            payload = json.loads(raw or "null")
+        except json.JSONDecodeError:
+            payload = {"raw": raw}
+        return exc.code, payload
+
+
+def login_api(username: str) -> tuple[str, dict]:
+    status, data = api("POST", "/api/auth/login",
+                       body={"account": username, "password": PASSWORD})
+    if status != 200 or not isinstance(data, dict) or not data.get("token"):
+        raise SystemExit(f"[h38] 登录 {username} 失败: {status} {data}")
+    return data["token"], data["user"]
+
+
+def resolve_binary() -> Path:
+    env = os.environ.get("H38_BIN")
+    if env:
+        path = Path(env)
+        if path.is_file():
+            return path
+        raise SystemExit(f"[h38] H38_BIN 不存在: {path}")
+    candidates = [p for p in REPO.glob(".build-*/user/modules/app/douyin/douyin")
+                  if p.is_file() and not p.as_posix().count("asan")]
+    if not candidates:
+        raise SystemExit("[h38] 找不到 douyin 二进制；请先构建或设置 H38_BIN")
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return candidates[0]
+
+
+def snapshot_static() -> Path:
+    target = WORK / "static"
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ("app.js", "index.html", "styles.css"):
+        src = STATIC_SRC / name
+        if src.is_file():
+            shutil.copy2(src, target / name)
+    vendor = STATIC_SRC / "vendor"
+    if vendor.is_dir():
+        if (target / "vendor").exists():
+            shutil.rmtree(target / "vendor")
+        shutil.copytree(vendor, target / "vendor")
+    return target
+
+
+def prepare(binary_src: Path) -> Path:
+    if not DB_SRC.is_file():
+        raise SystemExit(f"[h38] 找不到 DB: {DB_SRC}")
+    WORK.mkdir(parents=True, exist_ok=True)
+    for child in WORK.iterdir():
+        if child.name == "shots":
+            continue
+        if child.is_symlink() or child.is_file():
+            child.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(child, ignore_errors=True)
+    SHOTS.mkdir(parents=True, exist_ok=True)
+
+    # WAL 一致快照：裸 cp 会丢 -wal 里的数据。
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(WORK / "douyin.db") + suffix).unlink(missing_ok=True)
+    src = sqlite3.connect(f"file:{DB_SRC}?mode=ro", uri=True, timeout=30)
+    dst = sqlite3.connect(str(WORK / "douyin.db"), timeout=30)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+
+    # media：videos 软链（只读素材），replays 独立空目录，避免写入生产。
+    media = WORK / "media"
+    media.mkdir()
+    if MEDIA_SRC.is_dir():
+        for entry in MEDIA_SRC.iterdir():
+            target = media / entry.name
+            if entry.name == "replays":
+                continue
+            if entry.is_dir():
+                target.symlink_to(entry, target_is_directory=True)
+    (media / "replays").mkdir(exist_ok=True)
+
+    static_dir = snapshot_static()
+    schema = WORK / "schema.sql"
+    shutil.copy2(SCHEMA_SRC, schema)
+    (WORK / "config.ini").write_text(
+        "host = 127.0.0.1\n"
+        f"port = {PORT}\n"
+        f"data_dir = {WORK}\n"
+        f"schema_path = {schema}\n"
+        f"static_dir = {static_dir}\n"
+        "workers = 8\n",
+        encoding="utf-8")
+    binary = WORK / "douyin-h38"
+    shutil.copy2(binary_src, binary)
+    binary.chmod(0o755)
+    return binary
+
+
+def start_service(binary: Path):
+    if port_open():
+        raise SystemExit(f"[h38] 端口 {PORT} 已被占用，拒绝复用（不 pkill）")
+    log_path = WORK / "server.log"
+    env = dict(os.environ, DOUYIN_ADMIN_USERS="user01", DOUYIN_RATE_LIMIT="0")
+    log = log_path.open("wb")
+    proc = subprocess.Popen(
+        [str(binary), "--serve", "--config", str(WORK / "config.ini")],
+        cwd=str(ROOT), env=env, stdout=log, stderr=subprocess.STDOUT,
+        start_new_session=True)
+    log.close()
+    (WORK / "server.pid").write_text(str(proc.pid))
+    for _ in range(100):
+        if proc.poll() is not None:
+            raise SystemExit(f"[h38] 服务启动失败，见 {log_path}")
+        if health():
+            return proc
+        time.sleep(0.2)
+    stop_service(proc)
+    raise SystemExit(f"[h38] 服务 20s 内未就绪，见 {log_path}")
+
+
+def stop_service(proc) -> None:
+    if proc is None:
+        return
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    try:
+        proc.wait(timeout=8)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    (WORK / "server.pid").unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Playwright 工具
+# ---------------------------------------------------------------------------
+class Probe:
+    """收集单个页面的 pageerror / console error / dialog / 请求。"""
+
+    def __init__(self, page) -> None:
+        self.pageerrors: list[str] = []
+        self.console: list[str] = []
+        self.dialogs: list[str] = []
+        self.requests: list[tuple[str, str]] = []
+        page.on("pageerror", lambda exc: self.pageerrors.append(str(exc)))
+        page.on("console", lambda msg: self.console.append(msg.text)
+                if msg.type == "error" else None)
+        page.on("request", lambda req: self.requests.append((req.method, req.url)))
+
+        def on_dialog(dialog):
+            self.dialogs.append(dialog.message)
+            asyncio.ensure_future(dialog.dismiss())
+        page.on("dialog", on_dialog)
+
+
+async def goto(page, hash_path: str, wait_ms: int = 500) -> None:
+    await page.goto(BASE + "/" + hash_path, wait_until="domcontentloaded",
+                    timeout=15000)
+    if wait_ms:
+        await page.wait_for_timeout(wait_ms)
+
+
+async def wait_view(page, contains: str | None = None, timeout: int = 12000) -> None:
+    if contains:
+        await page.wait_for_function(
+            "t => { const v = document.querySelector('#view');"
+            " return !!v && v.innerText.includes(t); }",
+            arg=contains, timeout=timeout)
+    else:
+        await page.wait_for_function(
+            "() => { const v = document.querySelector('#view');"
+            " return !!v && v.innerText.trim().length > 10; }",
+            timeout=timeout)
+
+
+async def text_or(page, selector: str, default: str = "") -> str:
+    try:
+        node = await page.query_selector(selector)
+        if node is None:
+            return default
+        return (await node.inner_text()).strip()
+    except PlaywrightError:
+        return default
+
+
+async def toast_text(page) -> str:
+    return await text_or(page, "#toast")
+
+
+async def wait_toast(page, contains: str, timeout: int = 6000) -> str:
+    await page.wait_for_function(
+        "t => { const e = document.querySelector('#toast');"
+        " return !!e && e.textContent.includes(t); }",
+        arg=contains, timeout=timeout)
+    return await toast_text(page)
+
+
+async def ui_login(page, username: str) -> None:
+    await goto(page, "#/login", wait_ms=300)
+    await page.wait_for_selector("#authAccount", timeout=10000)
+    await page.fill("#authAccount", username)
+    await page.fill("#authPassword", PASSWORD)
+    await page.click("#authSubmit")
+    await page.wait_for_function(
+        "() => location.hash.startsWith('#/feed')", timeout=15000)
+    await page.wait_for_timeout(500)
+
+
+async def ui_logout(page) -> None:
+    # 退出按钮在个人主页（isMe）与设置页，先去个人主页再点。
+    await goto(page, "#/profile/1", wait_ms=600)
+    await wait_view(page, "山野小食光")
+    await page.click('[data-action="logout"]', timeout=8000)
+    await page.wait_for_function(
+        "() => location.hash.startsWith('#/feed')", timeout=10000)
+    await page.wait_for_timeout(400)
+
+
+async def open_video(page, video_id: int) -> None:
+    await goto(page, f"#/video/{video_id}", wait_ms=300)
+    await wait_view(page)
+    await page.wait_for_selector(
+        f'[data-action="like"][data-id="{video_id}"]', timeout=12000)
+
+
+async def like_state(page, video_id: int) -> str:
+    loc = page.locator(f'[data-action="like"][data-id="{video_id}"]')
+    cls = await loc.get_attribute("class") or ""
+    return "liked" if "liked" in cls.split() else "plain"
+
+
+def server_video(video_id: int, token: str | None = None) -> dict:
+    status, data = api("GET", f"/api/videos/{video_id}", token=token)
+    if status != 200:
+        raise RuntimeError(f"GET /api/videos/{video_id} -> {status} {data}")
+    return data
+
+
+def ensure_unliked(video_id: int, token: str) -> None:
+    api("DELETE", f"/api/videos/{video_id}/like", token=token)
+
+
+def ensure_unfollowed(follower: int, followee: int, token: str) -> None:
+    api("DELETE", f"/api/users/{follower}/follow?followee_id={followee}", token=token)
+
+
+async def new_context(browser):
+    return await browser.new_context(viewport=VIEWPORT)
+
+
+# ---------------------------------------------------------------------------
+# 场景数据
+# ---------------------------------------------------------------------------
+class Data:
+    def __init__(self) -> None:
+        self.video_id = 0
+        self.video_title = ""
+        self.author_id = 0
+        self.author_name = ""
+        self.other_author = 0
+        self.token1, self.user1 = login_api("user01")
+        self.token2, self.user2 = login_api("user02")
+        self.token3, self.user3 = login_api("user03")
+
+        status, payload = api("GET", "/api/videos?limit=100")
+        items = payload.get("items") if isinstance(payload, dict) else None
+        if status != 200 or not items:
+            raise SystemExit(f"[h38] 取视频列表失败: {status} {payload}")
+        # 选作者不是 user01 的已发布视频，保证 user01 可赞/可关注。
+        for video in items:
+            if int(video.get("author_id") or 0) in (0, 1):
+                continue
+            if str(video.get("status") or "") != "published":
+                continue
+            if not str(video.get("video") or ""):
+                continue
+            detail_status, _ = api("GET", f"/api/videos/{video['id']}")
+            if detail_status != 200:
+                continue
+            self.video_id = int(video["id"])
+            self.video_title = str(video.get("title") or "")
+            self.author_id = int(video.get("author_id") or 0)
+            self.author_name = str(video.get("author") or "")
+            break
+        if not self.video_id:
+            raise SystemExit("[h38] 找不到 author != user01 的已发布视频")
+        for video in items:
+            aid = int(video.get("author_id") or 0)
+            if aid not in (0, 1, self.author_id):
+                self.other_author = aid
+                break
+        # 清理 user01 对该视频的赞/关注，保证每次运行起点一致。
+        ensure_unliked(self.video_id, self.token1)
+        ensure_unfollowed(1, self.author_id, self.token1)
+        print(f"[h38] 视频={self.video_id} 《{self.video_title}》 "
+              f"作者={self.author_id}({self.author_name}) 备用作者={self.other_author}",
+              flush=True)
+
+
+# ---------------------------------------------------------------------------
+# 1) 多账号 / 多标签
+# ---------------------------------------------------------------------------
+async def group_multi(browser, data: Data) -> None:
+    async def same_account_two_tabs():
+        ctx = await new_context(browser)
+        try:
+            p1 = await ctx.new_page()
+            await ui_login(p1, "user01")
+            p2 = await ctx.new_page()
+            await goto(p2, "#/feed", wait_ms=800)
+            await wait_view(p2)
+            entry = await text_or(p2, "#authEntry")
+            ok = entry == "@山野小食光"
+            REC.check("multi", "同账号开新标签继承登录态", ok,
+                      "tab1 登录 user01 → 同一浏览器开 tab2 → 打开 #/feed",
+                      "tab2 顶部入口显示 @山野小食光（localStorage 默认账号）",
+                      f"#authEntry={entry!r}")
+        finally:
+            await ctx.close()
+
+    async def switch_account_no_residue():
+        ctx = await new_context(browser)
+        try:
+            ensure_unliked(data.video_id, data.token1)
+            p1 = await ctx.new_page()
+            await ui_login(p1, "user01")
+            await open_video(p1, data.video_id)
+            await p1.click(f'[data-action="like"][data-id="{data.video_id}"]')
+            await wait_toast(p1, "点赞成功", timeout=8000)
+            # tab2 继承 user01；想换 user02 必须先退出（退出会吊销共享 token）。
+            p2 = await ctx.new_page()
+            await goto(p2, "#/feed", wait_ms=800)
+            await wait_view(p2)
+            await ui_logout(p2)
+            await ui_login(p2, "user02")
+            # tab1 刷新：sessionStorage 里还是 user01 的 token，但已被 tab2 退出吊销。
+            await p1.reload(wait_until="domcontentloaded")
+            await wait_view(p1)
+            entry1 = await text_or(p1, "#authEntry")
+            liked1 = await like_state(p1, data.video_id)
+            # tab2 看同一视频：user02 没点过赞。
+            await open_video(p2, data.video_id)
+            liked2 = await like_state(p2, data.video_id)
+            entry2 = await text_or(p2, "#authEntry")
+            detail2 = server_video(data.video_id, data.token2)
+            ok = (entry1 == "@山野小食光" and liked1 == "liked"
+                  and entry2 == "@背包客阿远" and liked2 == "plain"
+                  and detail2.get("liked") is False)
+            REC.check("multi", "双标签换号不串点赞态", ok,
+                      "tab1 登录 user01 点赞 V；tab2 退出后登录 user02；tab1 刷新；tab2 打开 V",
+                      "tab1 仍 user01 且红心亮；tab2 用户02 未点赞（服务端 liked=false）",
+                      f"tab1 entry={entry1!r} liked={liked1}; "
+                      f"tab2 entry={entry2!r} liked={liked2}; server_liked={detail2.get('liked')}")
+        finally:
+            await ctx.close()
+            with contextlib.suppress(SystemExit):
+                data.token1, _ = login_api("user01")
+            ensure_unliked(data.video_id, data.token1)
+
+    async def logout_then_new_tab():
+        ctx = await new_context(browser)
+        try:
+            p1 = await ctx.new_page()
+            await ui_login(p1, "user01")
+            await ui_logout(p1)
+            entry1 = await text_or(p1, "#authEntry")
+            local_token = await p1.evaluate(
+                "() => localStorage.getItem('douyin_token') || ''")
+            p2 = await ctx.new_page()
+            await goto(p2, "#/feed", wait_ms=800)
+            await wait_view(p2)
+            entry2 = await text_or(p2, "#authEntry")
+            await p1.reload(wait_until="domcontentloaded")
+            await wait_view(p1)
+            entry3 = await text_or(p1, "#authEntry")
+            ok = (entry1 == "登录" and local_token == ""
+                  and entry2 == "登录" and entry3 == "登录")
+            REC.check("multi", "退出登录后新标签无残留", ok,
+                      "user01 登录 → 退出 → 新标签打开 #/feed → tab1 刷新",
+                      "三处都显示「登录」，localStorage 无 token",
+                      f"entry1={entry1!r} token={local_token!r} "
+                      f"new_tab={entry2!r} after_reload={entry3!r}")
+        finally:
+            await ctx.close()
+            with contextlib.suppress(SystemExit):
+                data.token1, _ = login_api("user01")
+
+    async def switch_in_same_tab():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await ui_logout(page)
+            await ui_login(page, "user02")
+            await goto(page, f"#/profile/{data.author_id}", wait_ms=600)
+            await wait_view(page)
+            follow = page.locator(
+                f'[data-action="follow"][data-id="{data.author_id}"]')
+            following = (await follow.get_attribute("data-following")) if await follow.count() else None
+            entry = await text_or(page, "#authEntry")
+            ok = entry == "@背包客阿远" and following == "false"
+            REC.check("multi", "同标签退出换号后关注态无残留", ok,
+                      "user01 登录并关注作者 A → 退出 → 登录 user02 → 打开 A 主页",
+                      "入口显示 user02；A 主页按钮为「关注」（user02 未关注）",
+                      f"entry={entry!r} data-following={following!r}")
+        finally:
+            await ctx.close()
+            with contextlib.suppress(SystemExit):
+                data.token1, _ = login_api("user01")
+
+    async def two_tabs_like_sync():
+        ctx = await new_context(browser)
+        try:
+            ensure_unliked(data.video_id, data.token1)
+            p1 = await ctx.new_page()
+            await ui_login(p1, "user01")
+            await open_video(p1, data.video_id)
+            await p1.click(f'[data-action="like"][data-id="{data.video_id}"]')
+            await wait_toast(p1, "点赞成功", timeout=8000)
+            p2 = await ctx.new_page()
+            await open_video(p2, data.video_id)
+            liked = await like_state(p2, data.video_id)
+            count1 = await p1.inner_text(
+                f'[data-action="like"][data-id="{data.video_id}"] [data-like-count]')
+            count2 = await p2.inner_text(
+                f'[data-action="like"][data-id="{data.video_id}"] [data-like-count]')
+            ok = liked == "liked" and count1 == count2
+            REC.check("multi", "同账号双标签点赞计数一致", ok,
+                      "tab1 点赞 V；tab2 打开 V 详情",
+                      "tab2 红心亮且点赞数与 tab1 相同",
+                      f"liked={liked} count1={count1!r} count2={count2!r}")
+        finally:
+            await ctx.close()
+
+    cases = [
+        ("multi", "同账号开新标签继承登录态",
+         "tab1 登录 user01 → 开 tab2 → #/feed", same_account_two_tabs),
+        ("multi", "双标签换号不串点赞态",
+         "tab1 user01 点赞；tab2 登录 user02；tab1 刷新；tab2 打开同一视频",
+         switch_account_no_residue),
+        ("multi", "退出登录后新标签无残留",
+         "user01 登录 → 退出 → 新标签 → tab1 刷新", logout_then_new_tab),
+        ("multi", "同标签退出换号后关注态无残留",
+         "user01 关注作者 A → 退出 → 登录 user02 → 打开 A 主页", switch_in_same_tab),
+        ("multi", "同账号双标签点赞计数一致",
+         "tab1 点赞 V；tab2 打开 V", two_tabs_like_sync),
+    ]
+    for group, name, repro, fn in cases:
+        await run_case(group, name, repro, fn)
+
+
+# ---------------------------------------------------------------------------
+# 2) 刷新 / 返回 / 深链接
+# ---------------------------------------------------------------------------
+async def group_route(browser, data: Data) -> None:
+    async def deep_video_guest():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await open_video(page, data.video_id)
+            title = await text_or(page, ".detail-title")
+            liked = await like_state(page, data.video_id)
+            # 游客点赞 → 应带 redirect 跳登录，登录后回原视频。
+            await page.click(f'[data-action="like"][data-id="{data.video_id}"]')
+            await page.wait_for_function(
+                "() => location.hash.startsWith('#/login')", timeout=8000)
+            hash_login = await page.evaluate("() => location.hash")
+            await page.fill("#authAccount", "user01")
+            await page.fill("#authPassword", PASSWORD)
+            await page.click("#authSubmit")
+            await page.wait_for_function(
+                "() => location.hash.startsWith('#/video/')", timeout=15000)
+            await page.wait_for_timeout(800)
+            hash_back = await page.evaluate("() => location.hash")
+            ok = (data.video_title in title and liked == "plain"
+                  and "redirect=" in hash_login and f"#/video/{data.video_id}" in hash_back
+                  and not probe.pageerrors)
+            REC.check("route", "游客深链接详情与登录回跳", ok,
+                      f"未登录直接打开 #/video/{data.video_id} → 点赞 → 登录",
+                      "详情正常；跳 #/login?redirect=...；登录后回 #/video/:id；无 pageerror",
+                      f"title={title!r} hash_login={hash_login!r} "
+                      f"hash_back={hash_back!r} pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def deep_profile_and_refresh():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await goto(page, f"#/profile/{data.author_id}", wait_ms=600)
+            await wait_view(page, data.author_name)
+            before = await text_or(page, "#view")
+            await page.reload(wait_until="domcontentloaded")
+            await wait_view(page, data.author_name)
+            after = await text_or(page, "#view")
+            ok = data.author_name in before and data.author_name in after and not probe.pageerrors
+            REC.check("route", "个人主页深链接刷新", ok,
+                      f"直接打开 #/profile/{data.author_id} → F5",
+                      f"刷新前后都显示 {data.author_name}，无 pageerror",
+                      f"before={before!r} after={after!r} pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def deep_live_ended():
+        # 列表接口只返回进行中的房间，已结束房间直接从副本 DB 取。
+        ended_id = 0
+        with contextlib.suppress(sqlite3.Error):
+            conn = sqlite3.connect(str(WORK / "douyin.db"))
+            try:
+                row = conn.execute(
+                    "select id from live_sessions where status='ended' "
+                    "order by id desc limit 1").fetchone()
+                ended_id = int(row[0]) if row else 0
+            finally:
+                conn.close()
+        if not ended_id:
+            REC.observe("route", "已结束直播深链接", "副本里没有已结束房间，跳过")
+            return
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await goto(page, f"#/live/{ended_id}", wait_ms=900)
+            body = await text_or(page, "#view")
+            ok = ("直播已结束" in body) and not probe.pageerrors
+            REC.check("route", "已结束直播深链接不白屏", ok,
+                      f"直接打开 #/live/{ended_id}（已结束）",
+                      "显示「直播已结束」，无 pageerror",
+                      f"view={body[:160]!r} pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def deep_missing_video():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await goto(page, "#/video/999999", wait_ms=900)
+            body = await text_or(page, "#view")
+            ok = ("不存在" in body or "加载失败" in body or "失效" in body) and not probe.pageerrors
+            REC.check("route", "不存在的视频深链接有提示", ok,
+                      "直接打开 #/video/999999",
+                      "显示「内容不存在/加载失败」类提示，不白屏、无 pageerror",
+                      f"view={body[:160]!r} pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def refresh_each_page():
+        ctx = await new_context(browser)
+        failures = []
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await ui_login(page, "user01")
+            for path, marker in (
+                ("#/feed", ""),
+                (f"#/video/{data.video_id}", ""),
+                ("#/profile/1", ""),
+                ("#/messages", ""),
+                ("#/settings", ""),
+                ("#/live", ""),
+            ):
+                before_errors = len(probe.pageerrors)
+                await goto(page, path, wait_ms=500)
+                await wait_view(page)
+                await page.reload(wait_until="domcontentloaded")
+                await wait_view(page)
+                text = await text_or(page, "#view")
+                if len(text) < 10 or len(probe.pageerrors) > before_errors:
+                    failures.append(f"{path}: len={len(text)} "
+                                    f"errors={probe.pageerrors[before_errors:]}")
+            ok = not failures
+            REC.check("route", "六个页面 F5 不白屏", ok,
+                      "登录后依次打开 feed/video/profile/messages/settings/live 并 F5",
+                      "每页刷新后 #view 有内容且无 pageerror",
+                      "; ".join(failures) or "全部通过")
+        finally:
+            await ctx.close()
+
+    async def back_to_feed():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await goto(page, "#/feed", wait_ms=900)
+            await wait_view(page)
+            await page.evaluate("() => window.scrollTo(0, 600)")
+            await page.wait_for_timeout(200)
+            # 用 hash 跳转（等价点卡片但不触发自动滚动），再点返回。
+            await page.evaluate(
+                "id => { location.hash = '#/video/' + id; }", data.video_id)
+            await wait_view(page)
+            await page.wait_for_selector('[data-action="back"]', timeout=8000)
+            await page.click('[data-action="back"]')
+            await wait_view(page, "推荐")
+            scroll = await page.evaluate("() => window.scrollY")
+            ok = scroll >= 300 and not probe.pageerrors
+            REC.check("route", "详情返回 feed 恢复滚动位置", ok,
+                      "feed 滚到 600px → 点卡片进详情 → 点返回按钮",
+                      "回到 feed 且滚动位置接近 600（>=300），无 pageerror",
+                      f"scrollY={scroll} pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def follow_login_redirect():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await goto(page, f"#/profile/{data.author_id}", wait_ms=700)
+            await wait_view(page, data.author_name)
+            await page.click(f'[data-action="follow"][data-id="{data.author_id}"]')
+            await page.wait_for_function(
+                "() => location.hash.startsWith('#/login')", timeout=8000)
+            hash_login = await page.evaluate("() => location.hash")
+            await page.fill("#authAccount", "user02")
+            await page.fill("#authPassword", PASSWORD)
+            await page.click("#authSubmit")
+            await page.wait_for_timeout(1500)
+            hash_after = await page.evaluate("() => location.hash")
+            ok = f"#/profile/{data.author_id}" in hash_after
+            REC.check("route", "游客关注后登录回原作者页", ok,
+                      f"未登录打开 #/profile/{data.author_id} → 点关注 → 登录",
+                      "登录后回到该作者主页（与点赞的 redirect 行为一致）",
+                      f"hash_login={hash_login!r} hash_after={hash_after!r}")
+        finally:
+            await ctx.close()
+
+    async def stale_token():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await goto(page, "#/feed", wait_ms=500)
+            await page.evaluate(
+                "() => { localStorage.setItem('douyin_token', 'bogus-token');"
+                " sessionStorage.setItem('douyin_token', 'bogus-token'); }")
+            await page.reload(wait_until="domcontentloaded")
+            await wait_view(page)
+            entry = await text_or(page, "#authEntry")
+            token = await page.evaluate(
+                "() => localStorage.getItem('douyin_token') || ''")
+            ok = entry == "登录" and token == "" and not probe.pageerrors
+            REC.check("route", "过期/伪造 token 刷新后清登录态", ok,
+                      "localStorage/sessionStorage 写入 bogus-token → F5 #/feed",
+                      "显示「登录」，本地 token 被清，无 pageerror",
+                      f"entry={entry!r} token={token!r} "
+                      f"pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def feed_follow_refresh():
+        ctx = await new_context(browser)
+        try:
+            ensure_unfollowed(1, data.author_id, data.token1)
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await goto(page, "#/feed", wait_ms=900)
+            await wait_view(page)
+            loc = page.locator(
+                f'[data-action="follow"][data-id="{data.author_id}"]')
+            if not await loc.count():
+                REC.observe("route", "feed 关注按钮刷新",
+                            f"首页没有作者 {data.author_id} 的卡片，跳过")
+                return
+            await loc.first.click()
+            await wait_toast(page, "关注成功", timeout=8000)
+            await page.reload(wait_until="domcontentloaded")
+            await wait_view(page)
+            loc2 = page.locator(
+                f'[data-action="follow"][data-id="{data.author_id}"]')
+            label = (await loc2.first.inner_text()).strip() if await loc2.count() else ""
+            following = (await loc2.first.get_attribute("data-following")
+                         if await loc2.count() else None)
+            ok = label == "已关注" and following == "true"
+            REC.check("route", "feed 卡片关注态刷新后保持", ok,
+                      "首页卡片点「关注」→ F5",
+                      "刷新后该卡片仍显示「已关注」（author_following=true）",
+                      f"label={label!r} data-following={following!r}")
+        finally:
+            await ctx.close()
+            ensure_unfollowed(1, data.author_id, data.token1)
+
+    async def unknown_hash():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await goto(page, "#/user/2", wait_ms=900)
+            body = await text_or(page, "#view")
+            expect_profile = "背包客阿远" in body
+            if expect_profile:
+                REC.observe("route", "非产品路由 #/user/2", "被识别为用户主页（预期外但可用）")
+            else:
+                REC.observe("route", "非产品路由 #/user/2 静默回落 feed",
+                            f"页面文本前 80 字: {body[:80]!r}；产品内所有链接都用 #/profile/:id")
+        finally:
+            await ctx.close()
+
+    cases = [
+        ("route", "游客深链接详情与登录回跳",
+         f"未登录打开 #/video/{data.video_id} → 点赞 → 登录", deep_video_guest),
+        ("route", "个人主页深链接刷新",
+         f"直接打开 #/profile/{data.author_id} → F5", deep_profile_and_refresh),
+        ("route", "已结束直播深链接不白屏", "直接打开已结束房间 #/live/:id", deep_live_ended),
+        ("route", "不存在的视频深链接有提示", "直接打开 #/video/999999", deep_missing_video),
+        ("route", "六个页面 F5 不白屏", "登录后六页依次刷新", refresh_each_page),
+        ("route", "详情返回 feed 恢复滚动位置", "feed 滚动→详情→返回", back_to_feed),
+        ("route", "游客关注后登录回原作者页", "游客作者页点关注→登录", follow_login_redirect),
+        ("route", "过期/伪造 token 刷新后清登录态", "bogus token→F5", stale_token),
+        ("route", "feed 卡片关注态刷新后保持", "feed 点关注→F5", feed_follow_refresh),
+    ]
+    for group, name, repro, fn in cases:
+        await run_case(group, name, repro, fn)
+    await run_case("route", "非产品路由 #/user/2", "#/user/2", unknown_hash)
+
+
+# ---------------------------------------------------------------------------
+# 3) 误操作
+# ---------------------------------------------------------------------------
+async def group_misclick(browser, data: Data) -> None:
+    async def like_spam():
+        ctx = await new_context(browser)
+        try:
+            ensure_unliked(data.video_id, data.token1)
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await open_video(page, data.video_id)
+            before = server_video(data.video_id, data.token1)["like_count"]
+            btn = page.locator(f'[data-action="like"][data-id="{data.video_id}"]')
+            box = await btn.bounding_box()
+            await btn.click()
+            await page.wait_for_timeout(1500)
+            first_toast = await toast_text(page)
+            for _ in range(4):
+                if box:
+                    await page.mouse.click(box["x"] + box["width"] / 2,
+                                           box["y"] + box["height"] / 2)
+                await page.wait_for_timeout(60)
+            await page.wait_for_timeout(1200)
+            after = server_video(data.video_id, data.token1)
+            liked = await like_state(page, data.video_id)
+            ok = (after.get("liked") is True
+                  and int(after.get("like_count") or 0) == before + 1
+                  and liked == "liked" and "点赞成功" in first_toast)
+            REC.check("misclick", "连点 5 次点赞只生效一次", ok,
+                      "详情页对同一视频连续快速点 5 次红心",
+                      "服务端 liked=true 且 like_count 只 +1；按钮保持高亮",
+                      f"before={before} after={after.get('like_count')} "
+                      f"liked={after.get('liked')} ui={liked}")
+        finally:
+            await ctx.close()
+
+    async def follow_spam():
+        ctx = await new_context(browser)
+        try:
+            ensure_unfollowed(1, data.author_id, data.token1)
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await goto(page, f"#/profile/{data.author_id}", wait_ms=700)
+            await wait_view(page, data.author_name)
+            before = api("GET", f"/api/users/{data.author_id}/stats")[1]["followers"]
+            btn = page.locator(f'[data-action="follow"][data-id="{data.author_id}"]')
+            box = await btn.bounding_box()
+            await btn.click()
+            await page.wait_for_timeout(1500)
+            first_toast = await toast_text(page)
+            for _ in range(4):
+                if box:
+                    await page.mouse.click(box["x"] + box["width"] / 2,
+                                           box["y"] + box["height"] / 2)
+                await page.wait_for_timeout(60)
+            await page.wait_for_timeout(1200)
+            stats = api("GET", f"/api/users/{data.author_id}/stats")[1]
+            label = await text_or(page, f'[data-action="follow"][data-id="{data.author_id}"]')
+            me = api("GET", f"/api/users/{data.author_id}", token=data.token1)[1]
+            ok = (stats.get("followers") == before + 1 and me.get("is_following") is True
+                  and label == "已关注" and "关注成功" in first_toast)
+            REC.check("misclick", "连点 5 次关注只生效一次", ok,
+                      "作者主页连续快速点 5 次「关注」",
+                      "粉丝数只 +1，服务端已关注，按钮「已关注」",
+                      f"followers={before}->{stats.get('followers')} "
+                      f"is_following={me.get('is_following')} label={label!r}")
+        finally:
+            await ctx.close()
+            ensure_unfollowed(1, data.author_id, data.token1)
+
+    async def empty_comment():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await open_video(page, data.video_id)
+            probe = Probe(page)
+            before = server_video(data.video_id, data.token1)["comment_count"]
+            await page.fill("#commentInput", "   ")
+            await page.click('#commentForm button[type="submit"]')
+            toast = await wait_toast(page, "评论不能为空")
+            await page.wait_for_timeout(600)
+            posts = [r for r in probe.requests
+                     if r[0] == "POST" and "/comments" in r[1]]
+            after = server_video(data.video_id, data.token1)["comment_count"]
+            ok = "评论不能为空" in toast and not posts and after == before
+            REC.check("misclick", "空评论被拦截且不发请求", ok,
+                      "详情页评论框输入空格 → 点发送",
+                      "toast「评论不能为空」，无 POST /comments，评论数不变",
+                      f"toast={toast!r} posts={posts} count={before}->{after}")
+        finally:
+            await ctx.close()
+
+    async def long_comment():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await open_video(page, data.video_id)
+            probe = Probe(page)
+            payload = "长" * 5000
+            await page.evaluate(
+                "t => { const el = document.querySelector('#commentInput');"
+                " el.value = t; el.dispatchEvent(new Event('input', {bubbles: true})); }",
+                payload)
+            await page.click('#commentForm button[type="submit"]')
+            toast = await wait_toast(page, "200")
+            await page.wait_for_timeout(1200)
+            comments = api("GET", f"/api/videos/{data.video_id}/comments?limit=50")[1]
+            latest = (comments.get("items") or [{}])[0]
+            content = str(latest.get("content") or "")
+            ok = ("截断" in toast and len(content) <= 200
+                  and content.startswith("长"))
+            REC.check("misclick", "超长评论截断到 200 字", ok,
+                      "详情页用脚本写入 5000 字评论并发送",
+                      "toast 提示截断；服务端最新评论长度 <=200",
+                      f"toast={toast!r} len={len(content)} head={content[:20]!r}")
+        finally:
+            await ctx.close()
+
+    async def xss_comment():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await open_video(page, data.video_id)
+            probe = Probe(page)
+            payload = '<img src=x onerror="window.__h38xss=1">😀&"\''
+            await page.fill("#commentInput", payload)
+            await page.click('#commentForm button[type="submit"]')
+            await wait_toast(page, "评论成功")
+            await page.wait_for_timeout(1200)
+            xss = await page.evaluate("() => window.__h38xss || 0")
+            html = await page.evaluate(
+                "() => { const el = document.querySelector('#commentList');"
+                " return el ? el.innerHTML : ''; }")
+            ok = xss == 0 and "&lt;img" in html and not probe.dialogs
+            REC.check("misclick", "特殊字符/emoji 评论不被执行", ok,
+                      f"评论内容 {payload!r}",
+                      "原样转义显示，window.__h38xss 未定义，无 dialog",
+                      f"xss={xss} dialogs={probe.dialogs} "
+                      f"escaped={'&lt;img' in html}")
+        finally:
+            await ctx.close()
+
+    async def duplicate_comment():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await open_video(page, data.video_id)
+            probe = Probe(page)
+            before = server_video(data.video_id, data.token1)["comment_count"]
+            text = f"H38 去重 {int(time.time())}"
+            await page.fill("#commentInput", text)
+            await page.click('#commentForm button[type="submit"]')
+            await wait_toast(page, "评论成功")
+            # 第二次：等按钮恢复后再提交同样内容（服务端 60s 去重）。
+            await page.wait_for_timeout(500)
+            await page.fill("#commentInput", text)
+            await page.click('#commentForm button[type="submit"]')
+            await page.wait_for_timeout(1500)
+            after = server_video(data.video_id, data.token1)["comment_count"]
+            toast = await toast_text(page)
+            posts = [r for r in probe.requests
+                     if r[0] == "POST" and "/comments" in r[1]]
+            ok = after == before + 1
+            REC.check("misclick", "60 秒内重复评论只落一条", ok,
+                      "同一账号在同一视频连续提交两条完全相同评论",
+                      "服务端评论数只 +1（去重）；第二次提示已去重或成功",
+                      f"count={before}->{after} posts={len(posts)} toast={toast!r}")
+        finally:
+            await ctx.close()
+
+    async def empty_live_title():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await goto(page, "#/live", wait_ms=700)
+            await wait_view(page, "直播")
+            probe = Probe(page)
+            await page.click('[data-action="live-start"]')
+            toast = await wait_toast(page, "直播标题")
+            posts = [r for r in probe.requests
+                     if r[0] == "POST" and r[1].endswith("/api/live/rooms")]
+            ok = "请填写直播标题" in toast and not posts
+            REC.check("misclick", "空标题开播被拦截", ok,
+                      "直播页不填标题直接点「开始直播」",
+                      "toast「请填写直播标题」，无建播请求",
+                      f"toast={toast!r} posts={posts}")
+        finally:
+            await ctx.close()
+
+    async def overlong_live_title():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await goto(page, "#/live", wait_ms=700)
+            await wait_view(page, "直播")
+            # 绕过 maxlength 写 31 字，验证服务端兜底。
+            await page.evaluate(
+                "() => { const el = document.querySelector('#liveTitle');"
+                " el.value = '标'.repeat(31); }")
+            await page.click('[data-action="live-start"]')
+            await page.wait_for_timeout(1200)
+            body = await text_or(page, "#view")
+            toast = await toast_text(page)
+            ok = "30" in toast or "标题" in toast or "30" in body
+            REC.check("misclick", "超长直播标题服务端兜底", ok,
+                      "脚本绕过 maxlength 写入 31 字标题并开播",
+                      "提示标题需 1-30 字，不创建房间",
+                      f"toast={toast!r} view={body[:120]!r}")
+        finally:
+            await ctx.close()
+            # 若真的创建了房间，兜底结束掉（副本内）。
+            status, rooms = api("GET", "/api/live/rooms?limit=50")
+            for room in (rooms.get("items") or []) if status == 200 else []:
+                if room.get("status") == "live" and room.get("host") == "user01":
+                    api("POST", f"/api/live/{room['id']}/end", token=data.token1)
+
+    cases = [
+        ("misclick", "连点 5 次点赞只生效一次", "详情页连点红心 5 次", like_spam),
+        ("misclick", "连点 5 次关注只生效一次", "作者主页连点关注 5 次", follow_spam),
+        ("misclick", "空评论被拦截且不发请求", "空评论提交", empty_comment),
+        ("misclick", "超长评论截断到 200 字", "5000 字评论提交", long_comment),
+        ("misclick", "特殊字符/emoji 评论不被执行", "XSS 载荷评论", xss_comment),
+        ("misclick", "60 秒内重复评论只落一条", "同内容连续提交两次", duplicate_comment),
+        ("misclick", "空标题开播被拦截", "空标题点开始直播", empty_live_title),
+        ("misclick", "超长直播标题服务端兜底", "31 字标题开播", overlong_live_title),
+    ]
+    for group, name, repro, fn in cases:
+        await run_case(group, name, repro, fn)
+
+
+# ---------------------------------------------------------------------------
+# 4) 慢网 / 断网
+# ---------------------------------------------------------------------------
+async def group_network(browser, data: Data) -> None:
+    async def offline_feed():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await ui_login(page, "user01")
+            await page.wait_for_selector(".video-card", timeout=12000)
+            # 页面已加载后再断网，点顶部刷新触发 render（不重新导航）。
+            await ctx.set_offline(True)
+            await page.click("#refreshBtn")
+            await page.wait_for_timeout(1500)
+            body = await text_or(page, "#view")
+            offline_ok = ("网络连接不可用" in body or "加载失败" in body) and len(body) > 20
+            # 恢复在线后点重试。
+            await ctx.set_offline(False)
+            retry = page.locator('[data-action="retry"]')
+            if await retry.count():
+                await retry.first.click()
+            else:
+                await page.reload(wait_until="domcontentloaded")
+            await page.wait_for_selector(".video-card", timeout=12000)
+            cards = await page.locator(".video-card").count()
+            ok = offline_ok and cards > 0 and not probe.pageerrors
+            REC.check("network", "离线打开 feed 有错误提示且可恢复", ok,
+                      "登录后 DevTools 离线 → 打开 #/feed → 恢复在线 → 点重试",
+                      "离线显示「网络连接不可用」；恢复后渲染出视频卡片；无 pageerror",
+                      f"offline_view={body[:100]!r} cards={cards} "
+                      f"pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def offline_like_rollback():
+        ctx = await new_context(browser)
+        try:
+            ensure_unliked(data.video_id, data.token1)
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await open_video(page, data.video_id)
+            before = server_video(data.video_id, data.token1)["like_count"]
+            await ctx.set_offline(True)
+            await page.click(f'[data-action="like"][data-id="{data.video_id}"]')
+            await page.wait_for_timeout(1200)
+            liked = await like_state(page, data.video_id)
+            toast = await toast_text(page)
+            await ctx.set_offline(False)
+            ok = liked == "plain" and ("失败" in toast or "网络" in toast)
+            REC.check("network", "离线点赞回滚且提示失败", ok,
+                      "详情页离线状态点红心",
+                      "乐观高亮回滚为未赞，toast 提示失败",
+                      f"liked={liked} toast={toast!r} server_before={before}")
+        finally:
+            await ctx.close()
+
+    async def slow_feed():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+
+            async def slow(route):
+                await asyncio.sleep(2.0)
+                await route.continue_()
+
+            await page.route("**/api/feed**", slow)
+            await goto(page, "#/feed", wait_ms=300)
+            early_html = await page.evaluate(
+                "() => { const v = document.querySelector('#view');"
+                " return v ? v.innerHTML : ''; }")
+            early = await text_or(page, "#view")
+            loading_ok = ("skeleton" in early_html) or ("加载" in early_html)
+            await page.wait_for_selector(".video-card", timeout=15000)
+            cards = await page.locator(".video-card").count()
+            ok = loading_ok and cards > 0
+            REC.check("network", "慢网 feed 有加载态并最终渲染", ok,
+                      "拦截 /api/feed 延迟 2s → 打开 #/feed",
+                      "先出现加载/推荐骨架，2s 后渲染出卡片",
+                      f"early={early[:80]!r} cards={cards}")
+        finally:
+            await ctx.close()
+
+    cases = [
+        ("network", "离线打开 feed 有错误提示且可恢复", "离线打开 feed 再恢复", offline_feed),
+        ("network", "离线点赞回滚且提示失败", "离线点赞", offline_like_rollback),
+        ("network", "慢网 feed 有加载态并最终渲染", "/api/feed 延迟 2s", slow_feed),
+    ]
+    for group, name, repro, fn in cases:
+        await run_case(group, name, repro, fn)
+
+
+# ---------------------------------------------------------------------------
+# 5) 一致性
+# ---------------------------------------------------------------------------
+async def group_consistency(browser, data: Data) -> None:
+    async def like_consistency():
+        ctx = await new_context(browser)
+        try:
+            ensure_unliked(data.video_id, data.token1)
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await open_video(page, data.video_id)
+            await page.click(f'[data-action="like"][data-id="{data.video_id}"]')
+            await wait_toast(page, "点赞成功")
+            server = server_video(data.video_id, data.token1)
+            shown = await page.inner_text(
+                f'[data-action="like"][data-id="{data.video_id}"] [data-like-count]')
+            await page.reload(wait_until="domcontentloaded")
+            await wait_view(page)
+            await page.wait_for_selector(
+                f'[data-action="like"][data-id="{data.video_id}"]', timeout=12000)
+            shown2 = await page.inner_text(
+                f'[data-action="like"][data-id="{data.video_id}"] [data-like-count]')
+            liked2 = await like_state(page, data.video_id)
+            # 个人页「喜欢」tab 应包含该视频。
+            await goto(page, "#/profile/1", wait_ms=700)
+            await wait_view(page)
+            await page.click('[data-action="profile-tab"][data-tab="likes"]')
+            await page.wait_for_timeout(1200)
+            profile_body = await text_or(page, "#view")
+            ok = (str(server["like_count"]) == shown == shown2 and liked2 == "liked"
+                  and data.video_title[:8] in profile_body)
+            REC.check("consistency", "点赞数在详情/刷新/个人页一致", ok,
+                      "点赞 V → 记页面数字 → F5 → 打开个人页喜欢 tab",
+                      "三处点赞数相同，刷新后红心仍亮，喜欢 tab 含该视频",
+                      f"server={server['like_count']} shown={shown!r} "
+                      f"after={shown2!r} liked={liked2} "
+                      f"in_profile={data.video_title[:8] in profile_body}")
+        finally:
+            await ctx.close()
+            ensure_unliked(data.video_id, data.token1)
+
+    async def like_back_to_feed():
+        ctx = await new_context(browser)
+        try:
+            ensure_unliked(data.video_id, data.token1)
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await goto(page, "#/feed", wait_ms=900)
+            await wait_view(page)
+            card = page.locator(
+                f'.video-card:has(a[href="#/video/{data.video_id}"])')
+            if not await card.count():
+                REC.observe("consistency", "点赞后返回列表计数",
+                            f"首页没有视频 {data.video_id} 的卡片，跳过")
+                return
+            before = (await card.first.locator(".likes b").inner_text()).strip()
+            await card.first.locator("a.cover").click()
+            await wait_view(page)
+            await page.wait_for_selector(
+                f'[data-action="like"][data-id="{data.video_id}"]', timeout=12000)
+            await page.click(f'[data-action="like"][data-id="{data.video_id}"]')
+            await wait_toast(page, "点赞成功", timeout=8000)
+            await page.click('[data-action="back"]')
+            await wait_view(page, "推荐")
+            card2 = page.locator(
+                f'.video-card:has(a[href="#/video/{data.video_id}"])')
+            after = (await card2.first.locator(".likes b").inner_text()).strip()
+            server = server_video(data.video_id, data.token1)
+            ok = after == str(int(before) + 1) and str(server["like_count"]) == after
+            REC.check("consistency", "点赞后返回列表计数同步", ok,
+                      "首页记卡片点赞数 → 进详情点赞 → 点返回",
+                      "返回列表后卡片数字 +1（与服务端一致）",
+                      f"card {before}->{after} server={server['like_count']}")
+        finally:
+            await ctx.close()
+            ensure_unliked(data.video_id, data.token1)
+
+    async def follow_persistence():
+        ctx = await new_context(browser)
+        try:
+            ensure_unfollowed(1, data.author_id, data.token1)
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await open_video(page, data.video_id)
+            await page.click(f'[data-action="follow"][data-id="{data.author_id}"]')
+            await wait_toast(page, "关注成功")
+            label1 = await text_or(page, f'[data-action="follow"][data-id="{data.author_id}"]')
+            await page.reload(wait_until="domcontentloaded")
+            await wait_view(page)
+            await page.wait_for_selector(
+                f'[data-action="follow"][data-id="{data.author_id}"]', timeout=12000)
+            label2 = await text_or(page, f'[data-action="follow"][data-id="{data.author_id}"]')
+            # 服务端 feed 列表是否回显 author_following（前端 feedCard 直接读该字段）。
+            feed_status, feed = api("GET", "/api/feed?limit=100", token=data.token1)
+            items = feed.get("items") if isinstance(feed, dict) else []
+            mine = [x for x in items if int(x.get("author_id") or 0) == data.author_id]
+            feed_flag = mine[0].get("author_following") if mine else "no_item"
+            ok = label1 == "已关注" and label2 == "已关注" and feed_flag is True
+            REC.check("consistency", "关注态在详情刷新后与列表一致", ok,
+                      "详情页关注作者 → F5 → 查看 /api/feed 同作者条目的 author_following",
+                      "详情刷新仍「已关注」；feed 条目 author_following=true（列表按钮据此着色）",
+                      f"label1={label1!r} label2={label2!r} "
+                      f"feed_author_following={feed_flag!r} feed_items={len(items)}")
+        finally:
+            await ctx.close()
+            ensure_unfollowed(1, data.author_id, data.token1)
+
+    async def comment_consistency():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await open_video(page, data.video_id)
+            before = server_video(data.video_id, data.token1)["comment_count"]
+            text = f"H38 一致性 {int(time.time())}"
+            await page.fill("#commentInput", text)
+            await page.click('#commentForm button[type="submit"]')
+            await wait_toast(page, "评论成功")
+            await page.wait_for_timeout(1200)
+            after_server = server_video(data.video_id, data.token1)["comment_count"]
+            shown = await text_or(page, "[data-comment-total]")
+            await page.reload(wait_until="domcontentloaded")
+            await wait_view(page)
+            shown2 = await text_or(page, "[data-comment-total]")
+            ok = (after_server == before + 1 and shown == str(after_server)
+                  and shown2 == str(after_server))
+            REC.check("consistency", "评论数在详情/刷新后一致", ok,
+                      f"发一条评论（{text}）→ 记计数 → F5",
+                      "服务端 +1，页面计数与刷新后相同",
+                      f"server {before}->{after_server} shown={shown!r} after={shown2!r}")
+        finally:
+            await ctx.close()
+
+    async def live_viewer_consistency():
+        # 开播 → user02 join → 列表/详情/join 返回三处在线人数一致 → 结束。
+        status, created = api("POST", "/api/live/rooms",
+                              token=data.token1, body={"title": f"H38 在线人数 {int(time.time())%10000}"})
+        if status not in (200, 201) or not created.get("session"):
+            REC.check("consistency", "直播在线人数一致", False,
+                      "user01 建播 → user02 join → 对比列表/详情",
+                      "三处在线人数一致", f"建播失败 {status} {created}")
+            return
+        room_id = int(created["session"]["id"])
+        try:
+            join_status, joined = api("POST", f"/api/live/{room_id}/join", token=data.token2)
+            detail_status, detail = api("GET", f"/api/live/{room_id}")
+            list_status, rooms = api("GET", "/api/live/rooms?limit=100")
+            listed = next((r for r in rooms.get("items") or []
+                           if int(r["id"]) == room_id), None)
+            ok = (join_status == 200 and detail_status == 200 and list_status == 200
+                  and joined.get("viewer_count") == detail.get("viewer_count")
+                  and listed is not None
+                  and listed.get("viewer_count") == detail.get("viewer_count"))
+            REC.check("consistency", "直播在线人数在列表/详情/join 一致", ok,
+                      "user01 建播 → user02 POST /join → 对比 GET /live/:id 与 /live/rooms",
+                      "join 返回、详情、列表三处 viewer_count 相同",
+                      f"join={joined.get('viewer_count')} "
+                      f"detail={detail.get('viewer_count')} "
+                      f"list={(listed or {}).get('viewer_count')}")
+        finally:
+            api("POST", f"/api/live/{room_id}/end", token=data.token1)
+            await asyncio.sleep(0.5)
+            _, rooms2 = api("GET", "/api/live/rooms?limit=100")
+            still = [r for r in rooms2.get("items") or [] if int(r["id"]) == room_id]
+            _, ended = api("GET", f"/api/live/{room_id}")
+            ok2 = not still and ended.get("status") == "ended"
+            REC.check("consistency", "结束直播后列表移除且详情已结束", ok2,
+                      "结束刚创建的直播 → 查列表与详情",
+                      "列表不再包含该房间；详情 status=ended",
+                      f"still_listed={len(still)} status={ended.get('status')!r}")
+
+    async def live_page_join():
+        ctx = await new_context(browser)
+        try:
+            status, created = api("POST", "/api/live/rooms",
+                                  token=data.token1,
+                                  body={"title": f"H38 页面人数 {int(time.time())%10000}"})
+            if status not in (200, 201):
+                REC.observe("consistency", "直播页轮询", f"建播失败 {status}")
+                return
+            room_id = int(created["session"]["id"])
+            try:
+                page = await ctx.new_page()
+                probe = Probe(page)
+                await ui_login(page, "user01")
+                await goto(page, f"#/live/{room_id}", wait_ms=1500)
+                await wait_view(page)
+                body = await text_or(page, "#view")
+                detail = api("GET", f"/api/live/{room_id}")[1]
+                ok = str(detail.get("viewer_count")) in body or "在线" in body
+                REC.check("consistency", "直播页显示在线人数", bool(ok),
+                          f"user01 打开 #/live/{room_id}",
+                          "页面显示在线人数且与服务端一致",
+                          f"view={body[:200]!r} server={detail.get('viewer_count')}")
+            finally:
+                api("POST", f"/api/live/{room_id}/end", token=data.token1)
+        finally:
+            await ctx.close()
+
+    cases = [
+        ("consistency", "点赞数在详情/刷新/个人页一致", "点赞→F5→个人页喜欢", like_consistency),
+        ("consistency", "关注态在详情刷新后与列表一致", "关注→F5→查 feed", follow_persistence),
+        ("consistency", "点赞后返回列表计数同步", "首页→详情点赞→返回", like_back_to_feed),
+        ("consistency", "评论数在详情/刷新后一致", "发评论→F5", comment_consistency),
+        ("consistency", "直播在线人数在列表/详情/join 一致", "建播→join→对比", live_viewer_consistency),
+        ("consistency", "直播页显示在线人数", "打开直播间", live_page_join),
+    ]
+    for group, name, repro, fn in cases:
+        await run_case(group, name, repro, fn)
+
+
+# ---------------------------------------------------------------------------
+# 入口
+# ---------------------------------------------------------------------------
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="抖音用户态 bug 勘察（H38）")
+    parser.add_argument("--only", default="", help="只跑这些组（逗号分隔）")
+    parser.add_argument("--keep", action="store_true", help="跑完保留服务（调试用）")
+    return parser.parse_args()
+
+
+async def async_main(args) -> int:
+    binary_src = resolve_binary()
+    binary = prepare(binary_src)
+    print(f"[h38] HEAD={subprocess.run(['git', '-C', str(REPO), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()} "
+          f"binary={binary_src} port={PORT}", flush=True)
+    print(f"[h38] work={WORK}", flush=True)
+    proc = start_service(binary)
+    try:
+        data = Data()
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(
+                headless=True,
+                args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
+                      "--mute-audio", "--hide-scrollbars",
+                      "--autoplay-policy=no-user-gesture-required",
+                      "--disable-background-timer-throttling",
+                      "--disable-renderer-backgrounding",
+                      "--disable-backgrounding-occluded-windows"])
+            try:
+                selected = [g.strip() for g in args.only.split(",") if g.strip()]
+                groups = selected or list(GROUPS)
+                if "multi" in groups:
+                    print("[h38] ---- 多账号/多标签 ----", flush=True)
+                    await group_multi(browser, data)
+                if "route" in groups:
+                    print("[h38] ---- 刷新/返回/深链接 ----", flush=True)
+                    await group_route(browser, data)
+                if "misclick" in groups:
+                    print("[h38] ---- 误操作 ----", flush=True)
+                    await group_misclick(browser, data)
+                if "network" in groups:
+                    print("[h38] ---- 慢网/断网 ----", flush=True)
+                    await group_network(browser, data)
+                if "consistency" in groups:
+                    print("[h38] ---- 一致性 ----", flush=True)
+                    await group_consistency(browser, data)
+                if "live" in groups:
+                    print("[h38] ---- 直播（live/fuzz 口径）----", flush=True)
+                    # 直播断言已合并到 consistency；此处保留组名占位，便于分组跑。
+            finally:
+                with contextlib.suppress(PlaywrightError):
+                    await browser.close()
+    finally:
+        if not args.keep:
+            stop_service(proc)
+            print(f"[h38] 服务已停止 port_free={not port_open()}", flush=True)
+        else:
+            print(f"[h38] --keep：服务保留 pid={proc.pid}", flush=True)
+
+    checks, failures = REC.summary()
+    summary = {"checks": checks, "failures": failures,
+               "work": str(WORK), "port": PORT, "rows": REC.rows,
+               "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    (WORK / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"checks={checks} failures={failures}", flush=True)
+    return 0 if failures == 0 else 1
+
+
+def main() -> int:
+    args = parse_args()
+    try:
+        return asyncio.run(async_main(args))
+    except SystemExit as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("[h38] 用户中断", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

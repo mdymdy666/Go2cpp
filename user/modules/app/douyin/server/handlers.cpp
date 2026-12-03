@@ -11,6 +11,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -399,14 +400,18 @@ std::string SensitiveWord(std::string_view text) {
     return {};
 }
 
-std::string VideoJson(const Video& video, bool favorited, bool liked = false) {
+/// @brief 视频 JSON；author_following 由带查看者的列表（Feed）显式传入。
+std::string VideoJson(const Video& video, bool favorited, bool liked = false,
+                      bool author_following = false) {
     std::string json = ToJson(video);
     if (!json.empty() && json.back() == '}') {
         json.pop_back();
     }
     json += ",\"status\":\"" + JsonEscape(video.status) +
             "\",\"favorited\":" + (favorited ? "true" : "false") +
-            ",\"liked\":" + (liked ? "true" : "false") + "}";
+            ",\"liked\":" + (liked ? "true" : "false") +
+            ",\"author_following\":" + (author_following ? "true" : "false") +
+            "}";
     return json;
 }
 
@@ -569,14 +574,19 @@ std::vector<User> FilterBlockedUsers(Dao& dao, std::int64_t viewer_id,
     return visible;
 }
 
+/// @brief 查询「查看者是否已关注作者」；空对象表示匿名/不需要。
+using FollowingLookup = std::function<bool(std::int64_t)>;
+
 /// @brief 视频数组 JSON（不含外层 count/items，供 Feed/搜索复用）。
-std::string VideoItemsJson(const std::vector<Video>& items) {
+std::string VideoItemsJson(const std::vector<Video>& items,
+                           const FollowingLookup& following = {}) {
     std::string body = "[";
     for (std::size_t i = 0; i < items.size(); ++i) {
         if (i != 0) {
             body += ',';
         }
-        body += VideoJson(items[i], false);
+        const bool followed = following && following(items[i].author_id);
+        body += VideoJson(items[i], false, false, followed);
     }
     body += "]";
     return body;
@@ -586,7 +596,8 @@ std::string VideoItemsJson(const std::vector<Video>& items) {
 std::string FeedPageJson(const std::vector<Video>& ordered, int limit,
                          std::int64_t cursor, const std::set<std::int64_t>& exclude,
                          std::string_view tab, bool degraded,
-                         std::string_view ab_variant) {
+                         std::string_view ab_variant,
+                         const FollowingLookup& following = {}) {
     std::size_t pos = cursor > 0 ? static_cast<std::size_t>(cursor) : 0;
     if (pos > ordered.size()) {
         pos = ordered.size();
@@ -607,7 +618,7 @@ std::string FeedPageJson(const std::vector<Video>& ordered, int limit,
         page.push_back(video);
     }
     return "{\"count\":" + std::to_string(page.size()) +
-           ",\"items\":" + VideoItemsJson(page) +
+           ",\"items\":" + VideoItemsJson(page, following) +
            ",\"tab\":\"" + JsonEscape(std::string(tab)) + "\"" +
            ",\"cursor\":" + std::to_string(cursor) +
            ",\"next_cursor\":" + std::to_string(pos) +
@@ -619,9 +630,10 @@ std::string FeedPageJson(const std::vector<Video>& ordered, int limit,
 
 /// @brief 推荐计算异常时的降级响应：时间序 + degraded=true（需求 3.5）。
 std::string FallbackFeedJson(const std::vector<Video>& items, std::string_view tab,
-                             std::string_view ab_variant) {
+                             std::string_view ab_variant,
+                             const FollowingLookup& following = {}) {
     return "{\"count\":" + std::to_string(items.size()) +
-           ",\"items\":" + VideoItemsJson(items) +
+           ",\"items\":" + VideoItemsJson(items, following) +
            ",\"tab\":\"" + JsonEscape(std::string(tab)) + "\"" +
            ",\"cursor\":0,\"next_cursor\":0,\"has_more\":false" +
            ",\"total\":" + std::to_string(items.size()) +
@@ -1711,6 +1723,14 @@ void Api::Register(Router& router) {
         const std::string ab_key =
             auth ? "u" + std::to_string(auth->user_id) : "anon-" + ClientKey(request);
         const AbVariant ab = AssignAbVariant(ab_key);
+        // 列表关注态按查看者计算：前端 feedCard 直接读 author_following。
+        FollowingLookup following_lookup;
+        if (viewer_id != 0) {
+            const std::int64_t viewer = viewer_id;
+            following_lookup = [this, viewer](std::int64_t author_id) {
+                return dao().IsFollowing(viewer, author_id);
+            };
+        }
 
         if (tab == "following") {
             if (!auth) {
@@ -1729,7 +1749,7 @@ void Api::Register(Router& router) {
             DropUnplayableVideos(&following);
             return Json(http::Status::Ok,
                         FeedPageJson(following, limit, cursor, {}, "following", false,
-                                     ab.variant));
+                                     ab.variant, following_lookup));
         }
 
         try {
@@ -1743,7 +1763,8 @@ void Api::Register(Router& router) {
                     dao().ListFeed(limit, before_id, viewer_id);
                 DropUnplayableVideos(&fallback);
                 return Json(http::Status::Ok,
-                            FallbackFeedJson(fallback, "recommend", ab.variant));
+                            FallbackFeedJson(fallback, "recommend", ab.variant,
+                                             following_lookup));
             }
             // A/B（3.3）：control=时间序（ListFeed 已 created_at DESC），
             // treatment=热度推荐（RankRecommendVideos）。
@@ -1755,13 +1776,14 @@ void Api::Register(Router& router) {
             }
             return Json(http::Status::Ok,
                         FeedPageJson(ordered, limit, cursor, exclude, "recommend", false,
-                                     ab.variant));
+                                     ab.variant, following_lookup));
         } catch (const std::exception&) {
             std::vector<Video> fallback =
                 dao().ListFeed(limit, before_id, viewer_id);
             DropUnplayableVideos(&fallback);
             return Json(http::Status::Ok,
-                        FallbackFeedJson(fallback, "recommend", ab.variant));
+                        FallbackFeedJson(fallback, "recommend", ab.variant,
+                                         following_lookup));
         }
     });
 
@@ -2029,7 +2051,10 @@ void Api::Register(Router& router) {
         }
         // F14/P3-4：详情页需要转码状态；video_uploads 没有记录时按发布状态兜底，
         // 只新增字段，不改变既有 status/favorited/liked 语义。
-        std::string detail = VideoJson(*video, favorited, liked);
+        const bool author_following =
+            auth && auth->user_id != video->author_id &&
+            dao().IsFollowing(auth->user_id, video->author_id);
+        std::string detail = VideoJson(*video, favorited, liked, author_following);
         const auto transcode = dao().GetVideoTranscode(video->id);
         const std::string transcode_status =
             transcode.found ? transcode.transcode_status

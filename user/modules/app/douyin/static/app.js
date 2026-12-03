@@ -947,7 +947,12 @@ async function likeVideo(button) {
   paint(Math.max(0, before + (liked ? -1 : 1)));
   try {
     const data = await api(`/api/videos/${id}/like`, { method: liked ? 'DELETE' : 'POST' });
-    if (data && typeof data.like_count === 'number') paint(data.like_count);
+    if (data && typeof data.like_count === 'number') {
+      paint(data.like_count);
+      // H38：同步 feed 缓存，goBack 复用 state.feed.items 时列表数字不落后。
+      const cached = state.feed.items.find((v) => Number(v.id) === Number(id));
+      if (cached) cached.like_count = Number(data.like_count);
+    }
     toast(liked ? '已取消点赞' : '点赞成功', 'ok');
   } catch (error) {
     button.classList.toggle('liked', liked);
@@ -972,7 +977,7 @@ function updateFollowFans(button, delta) {
 }
 
 async function followUser(button) {
-  if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
+  if (!AUTH.token) { toast('请先登录'); location.hash = loginRedirectHash(); return; }
   const followee = Number(button.dataset.id);
   if (!followee) return;
   if (followee === meId()) {
