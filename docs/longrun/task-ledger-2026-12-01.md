@@ -593,3 +593,12 @@
 - **切换门槛**：H22 验收通过（同一 fresh 60s 负载 RSS 增幅 <100MB、VmSize 增幅 <2GB）+ keepalive 不回归 + `verify_gmp 19/0`。
 - **切换步骤**（H13 报告 `docs/reports/gmp-soak-2026-12-03.md` 已有）：备份 `/proc/336256/exe` → SIGTERM → `.build-gmp` 默认启动 → healthz 校验 → 回滚命令。
 - **执行时机**：H22 完成后由协调者在低风险窗口执行，并向用户报告前后数字。
+
+## 并发批：H22/H23 实时状态（2026-12-03 18:0x）
+
+- **H22（内存泄漏 `b2baa915`）**：工作区已改 `include/go2cpp/concurrency/scheduler/scheduler.hpp`、`src/concurrency/fiber.cpp`、`src/concurrency/scheduler.cpp`（+ 新 `fiber_thread_cache.hpp`）；
+  测试实例 `douyin-h22`（`--gmp` + 副本）在跑；未提交。
+- **H23（storage B 类 `2cb25e21`）**：工作区已改 `cmake/Go2CppLevelDb.cmake`、`Go2CppStorage.cmake`、`Go2CppTests.cmake`、
+  `include/go2cpp/storage/{db,kv,memcache,orm}.hpp`；未提交。
+- 推送：GitHub 连续 502/408（`ab57e6ac` 起本地积压），本地 commit 均成功，恢复后统一推。
+- **30080 决策**：保持 bento，等 H22 验收通过再切（`ab57e6ac` 已记录）。
