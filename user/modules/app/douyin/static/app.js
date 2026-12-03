@@ -1,7 +1,7 @@
 'use strict';
 
 /* Go2Cpp 抖音演示前端：无框架、hash 路由、移动端优先。
-   本轮接入真实登录（Bearer token 存 localStorage）、上传发布、评论、收藏、
+   本轮接入真实登录（Bearer token 存 sessionStorage，每标签隔离）、上传发布、评论、收藏、
    通知已读、资料编辑；读接口（feed/详情/搜索）保持匿名可访问。
    U16：直播页 ?hls=1 支持 hls_url 指定 MediaMTX 的 HLS 地址（缺省仍用本地切片）。
    U25：主播可在直播间用浏览器摄像头经 WHIP 推流到 MediaMTX，观众侧优先播
@@ -15,9 +15,9 @@ const PAGE_SIZE = 8;
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
 const AUTH = {
-  // 多标签隔离：token 优先读 sessionStorage（本标签），回退 localStorage（默认账号）。
-  token: sessionStorage.getItem('douyin_token')
-    || localStorage.getItem('douyin_token') || '',
+  // H41 多标签隔离：token 只读本标签 sessionStorage；不再回退 localStorage，
+  // 否则新标签会自动继承别的标签的登录态（跨标签污染）。
+  token: sessionStorage.getItem('douyin_token') || '',
   user: null,
 };
 
@@ -222,47 +222,21 @@ function setAuth(token, user) {
     tab: 'recommend', degraded: false,
   };
   state.feedRestore = false;
-  // 多标签隔离：登录态写 sessionStorage（本标签）+ localStorage（默认账号）；退出清两者。
+  // H41 多标签隔离：登录态只写本标签 sessionStorage；绝不写 localStorage
+  // （localStorage 跨标签共享，会让别的标签继承/丢失登录态）。
   if (token) {
     sessionStorage.setItem('douyin_token', token);
-    localStorage.setItem('douyin_token', token);
   } else {
     sessionStorage.removeItem('douyin_token');
-    localStorage.removeItem('douyin_token');
   }
+  // 迁移清理：旧版本把 token 写进 localStorage，这里删掉，避免旧值被任何标签读到。
+  localStorage.removeItem('douyin_token');
   updateAuthEntry();
 }
 
 function clearAuth() {
   setAuth('', null);
 }
-
-/* H39：全局账号同步。同一浏览器里退出登录/换号会改写 localStorage 的默认账号，
-   其他标签若正依赖这个 token，必须立即回游客态并重渲染；否则会带着已吊销的
-   token 继续显示「已关注/已点赞」，直到下一次请求 401 才回退（多标签互踢窗口）。 */
-function syncAuthAcrossTabs(event) {
-  if (event.storageArea !== localStorage) return;
-  if (event.key !== 'douyin_token' && event.key !== null) return;
-  const oldValue = event.key === null ? '' : (event.oldValue || '');
-  const newValue = event.key === null ? '' : (event.newValue || '');
-  if (!AUTH.token || AUTH.token !== oldValue || newValue === oldValue) return;
-  clearAuth();
-  state.notifications = [];
-  updateUnreadBadge(0);
-  // H40：当前页有未提交输入（发布文件/标题/评论/私信/搜索）时不重渲染，
-  // 避免其他标签退出登录把正在填的表单清空；只更新顶部入口并提示，
-  // 真正写操作仍由 401 兜底。
-  const dirty = Boolean(state.publishFile)
-    || $$('#view input, #view textarea').some((el) => String(el.value || '').trim());
-  if (dirty) {
-    toast('登录状态已在其他标签变更；当前页有未提交内容，未刷新以免丢失', 'err');
-    return;
-  }
-  render().catch(() => {}).finally(() => {
-    toast('登录状态已在其他标签变更，已同步为游客', 'ok');
-  });
-}
-window.addEventListener('storage', syncAuthAcrossTabs);
 
 function updateAuthEntry() {
   const entry = $('#authEntry');
