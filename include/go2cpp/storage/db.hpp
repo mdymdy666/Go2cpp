@@ -811,7 +811,7 @@ private:
     void StoreError(const Error& error);
 
     /// @brief 句柄锁：只保护 m_db / m_last_error 等纯内存元数据，绝不跨 IO。
-    mutable std::mutex m_mutex;
+    mutable go2cpp::sync::Mutex m_mutex;
     /// @brief IO 锁：串行化同一连接上的 SQLite 调用（含 close）。
     /// @details 受管 G 等待时 park（让出 M），普通线程等待时原生阻塞；
     ///          锁序固定为 m_io -> m_mutex，任何路径都不得反向获取。

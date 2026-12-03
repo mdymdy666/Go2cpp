@@ -16,6 +16,7 @@
 #include "go2cpp/cache/detail/intrusive.hpp"
 #include "go2cpp/cache/detail/time_wheel.hpp"
 #include "go2cpp/storage/kv.hpp"
+#include "go2cpp/sync.hpp"
 
 namespace go2cpp {
 namespace storage {
@@ -91,7 +92,7 @@ class MemCache::Impl {
                                      : 0;
     const std::uint64_t expire = ttl_ms == 0 ? 0 : now + ttl_ms;
     {
-      std::lock_guard<std::mutex> lk(shard.mu);
+      std::lock_guard<go2cpp::sync::Mutex> lk(shard.mu);
       PurgeLocked(shard, now, opt_.purge_batch);
       Entry* entry = FindLocked(shard, h, key);
       if (entry != nullptr) {
@@ -133,7 +134,7 @@ class MemCache::Impl {
     Shard& shard = ShardFor(h);
     const std::uint64_t now = NowMs();
     {
-      std::lock_guard<std::mutex> lk(shard.mu);
+      std::lock_guard<go2cpp::sync::Mutex> lk(shard.mu);
       // 过期扫描节流：每 64 次 Get 才批量清理一次；命中的条目额外做一次
       // 「这一条是否已过期」的判定，保证语义精确。
       if (opt_.purge_on_get) {
@@ -178,7 +179,7 @@ class MemCache::Impl {
     }
     const std::uint32_t h = internal::Hash32(key);
     Shard& shard = ShardFor(h);
-    std::lock_guard<std::mutex> lk(shard.mu);
+    std::lock_guard<go2cpp::sync::Mutex> lk(shard.mu);
     PurgeLocked(shard, NowMs(), opt_.purge_batch);
     Entry* entry = FindLocked(shard, h, key);
     if (entry == nullptr) {
@@ -199,7 +200,7 @@ class MemCache::Impl {
     Shard& shard = ShardFor(h);
     bool removed = false;
     {
-      std::lock_guard<std::mutex> lk(shard.mu);
+      std::lock_guard<go2cpp::sync::Mutex> lk(shard.mu);
       Entry* entry = FindLocked(shard, h, key);
       if (entry != nullptr) {
         RemoveLocked(shard, entry);
@@ -219,7 +220,7 @@ class MemCache::Impl {
     }
     const std::uint32_t h = internal::Hash32(key);
     Shard& shard = ShardFor(h);
-    std::lock_guard<std::mutex> lk(shard.mu);
+    std::lock_guard<go2cpp::sync::Mutex> lk(shard.mu);
     Entry* entry = FindLocked(shard, h, key);
     if (entry == nullptr) {
       return false;
@@ -232,7 +233,7 @@ class MemCache::Impl {
   void Clear() {
     for (auto& shard_ptr : shards_) {
       Shard& shard = *shard_ptr;
-      std::lock_guard<std::mutex> lk(shard.mu);
+      std::lock_guard<go2cpp::sync::Mutex> lk(shard.mu);
       while (shard.lru_head != nullptr) {
         RemoveLocked(shard, shard.lru_head);
       }
@@ -247,7 +248,7 @@ class MemCache::Impl {
     const std::uint64_t now = NowMs();
     for (auto& shard_ptr : shards_) {
       Shard& shard = *shard_ptr;
-      std::lock_guard<std::mutex> lk(shard.mu);
+      std::lock_guard<go2cpp::sync::Mutex> lk(shard.mu);
       const std::uint64_t before =
           expirations_.load(std::memory_order_relaxed);
       PurgeLocked(shard, now, static_cast<std::size_t>(-1));
@@ -265,7 +266,7 @@ class MemCache::Impl {
     std::size_t total = 0;
     for (auto& shard_ptr : shards_) {
       Shard& shard = *shard_ptr;
-      std::lock_guard<std::mutex> lk(shard.mu);
+      std::lock_guard<go2cpp::sync::Mutex> lk(shard.mu);
       total += shard.size;
     }
     return total;
@@ -285,7 +286,7 @@ class MemCache::Impl {
     s.capacity = capacity_;
     for (auto& shard_ptr : shards_) {
       Shard& shard = *shard_ptr;
-      std::lock_guard<std::mutex> lk(shard.mu);
+      std::lock_guard<go2cpp::sync::Mutex> lk(shard.mu);
       s.size += shard.size;
       s.bytes += shard.size * sizeof(Entry) +
                  shard.buckets.size() * sizeof(Entry*);
@@ -304,18 +305,18 @@ class MemCache::Impl {
   }
 
   bool ok() const {
-    std::lock_guard<std::mutex> lk(err_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(err_mu_);
     return error_.empty();
   }
 
   std::string LastError() const {
     // P2（F1）：同 Watcher，持锁拷贝，避免并发 Fail() 读到悬垂文本。
-    std::lock_guard<std::mutex> lk(err_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(err_mu_);
     return error_;
   }
 
   bool Fail(const std::string& what) {
-    std::lock_guard<std::mutex> lk(err_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(err_mu_);
     if (error_.empty()) {
       error_ = what;
     }
@@ -406,7 +407,7 @@ class MemCache::Impl {
   };
 
   struct Shard {
-    std::mutex mu;
+    go2cpp::sync::Mutex mu;
     std::vector<Entry*> buckets;
     std::size_t bucket_mask = 0;
     Entry* lru_head = nullptr;
@@ -546,7 +547,7 @@ class MemCache::Impl {
   std::size_t shard_mask_ = 0;
   bool opened_ = false;
 
-  mutable std::mutex err_mu_;
+  mutable go2cpp::sync::Mutex err_mu_;
   std::string error_;
 
   std::atomic<std::uint64_t> gets_{0};

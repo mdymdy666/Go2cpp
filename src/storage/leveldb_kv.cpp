@@ -9,6 +9,8 @@
 
 #include "go2cpp/storage/leveldb_kv.hpp"
 
+#include "go2cpp/sync.hpp"
+
 #include <leveldb/cache.h>
 #include <leveldb/db.h>
 #include <leveldb/filter_policy.h>
@@ -230,9 +232,9 @@ struct DbImpl {
   // Close() 只是把成员置空，真正 delete 延迟到最后一个使用者放手。
   // 这消除了「Close 与 Get/Put/Write 并发 -> 裸指针 UAF」（P1-d）。
   std::shared_ptr<leveldb::DB> db;
-  mutable std::mutex db_mutex;
+  mutable go2cpp::sync::Mutex db_mutex;
 
-  mutable std::mutex error_mutex;
+  mutable go2cpp::sync::Mutex error_mutex;
   mutable std::string last_error;
   std::atomic<bool> ok{true};
 
@@ -246,13 +248,13 @@ struct DbImpl {
   std::atomic<std::uint64_t> bytes_written{0};
 
   std::shared_ptr<leveldb::DB> LoadDb() const {
-    std::lock_guard<std::mutex> lock(db_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(db_mutex);
     return db;
   }
 
   bool Fail(const leveldb::Status& status) {
     {
-      std::lock_guard<std::mutex> lock(error_mutex);
+      std::lock_guard<go2cpp::sync::Mutex> lock(error_mutex);
       last_error = status.ToString();
     }
     ok.store(false, std::memory_order_relaxed);
@@ -261,7 +263,7 @@ struct DbImpl {
 
   bool Fail(const char* message) {
     {
-      std::lock_guard<std::mutex> lock(error_mutex);
+      std::lock_guard<go2cpp::sync::Mutex> lock(error_mutex);
       last_error = message;
     }
     ok.store(false, std::memory_order_relaxed);
@@ -341,7 +343,7 @@ std::unique_ptr<DB> DB::Open(const std::string& path, const Options& options) {
         delete p;
       });
   {
-    std::lock_guard<std::mutex> lock(impl.db_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(impl.db_mutex);
     impl.db = std::move(holder);
   }
   LastOpenErrorSlot().clear();
@@ -553,11 +555,11 @@ void DB::Close() {
   // 副本，最后一个使用者放手时才真正 delete；锁不跨越用户调用的耗时。
   std::shared_ptr<leveldb::DB> closing;
   {
-    std::lock_guard<std::mutex> lock(impl_->db_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(impl_->db_mutex);
     closing = std::move(impl_->db);
   }
   closing.reset();
-  std::lock_guard<std::mutex> lock(impl_->db_mutex);
+  std::lock_guard<go2cpp::sync::Mutex> lock(impl_->db_mutex);
   // cache/filter 的最终释放由 DB deleter 捕获的副本保证晚于 DB 析构；
   // 这里只释放本层引用（幂等 Close）。
   impl_->filter_policy.reset();
@@ -571,7 +573,7 @@ void DB::Close() {
 bool DB::ok() const { return impl_->ok.load(std::memory_order_relaxed); }
 
 std::string DB::LastError() const {
-  std::lock_guard<std::mutex> lock(impl_->error_mutex);
+  std::lock_guard<go2cpp::sync::Mutex> lock(impl_->error_mutex);
   return impl_->last_error;
 }
 

@@ -13,7 +13,7 @@
 //     时 Get 未命中从 KV 回填，构成 cache-aside。
 //
 // 并发：按哈希分片（默认 8 片），每片一把锁 + 独立的表/LRU/TTL 轮。
-// 单线程访问时锁无竞争（std::mutex 无竞争约 20ns）。
+// 单线程访问时锁无竞争（go2cpp::sync::Mutex 无竞争约 20ns，与 std::mutex 同量级）。
 
 #ifndef GO2CPP_STORAGE_MEMCACHE_HPP
 #define GO2CPP_STORAGE_MEMCACHE_HPP

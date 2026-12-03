@@ -78,6 +78,12 @@ message(STATUS "LevelDB storage: include=${LEVELDB_INCLUDE}")
 add_library(go2cpp_leveldb STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/leveldb_kv.cpp)
 add_library(go2cpp::leveldb ALIAS go2cpp_leveldb)
+# leveldb_kv.cpp 的锁用 go2cpp::sync::Mutex；静态库不内联 Mutex 的
+# lock/UnlockSlow，最终可执行必须链 libgo2cpp_sync（PUBLIC 以便传递）。
+if (TARGET go2cpp_sync)
+    target_link_libraries(go2cpp_leveldb PUBLIC go2cpp_sync)
+endif()
+
 
 target_include_directories(go2cpp_leveldb
     PUBLIC

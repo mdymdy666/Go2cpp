@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+
+#include "go2cpp/sync.hpp"
 #include <string>
 #include <string_view>
 #include <vector>
@@ -214,14 +216,14 @@ class KV {
   ///
   /// ## 用法（Watcher 等外部组件）
   /// @code
-  /// std::lock_guard<std::mutex> lk(token->mu);
+  /// std::lock_guard<go2cpp::sync::Mutex> lk(token->mu);
   /// if (!token->alive) return false;   // 判定与下面的使用同一临界区
   /// kv->Write(batch);
   /// @endcode
   ///
-  /// @note 同一时刻只允许 1 个持有者（普通 std::mutex，非递归）。
+  /// @note 同一时刻只允许 1 个持有者（go2cpp::sync::Mutex，非递归）。
   struct LifetimeToken {
-    std::mutex mu;   ///< 保护 alive 与「持有期间的 KV 使用」。
+    go2cpp::sync::Mutex mu;   ///< 保护 alive 与「持有期间的 KV 使用」。
     bool alive = true;  ///< KV 析构开始后为 false；受 mu 保护。
   };
   /// @brief 取得生命周期令牌（与 ~KV 互斥的共享对象）。

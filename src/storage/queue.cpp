@@ -136,7 +136,7 @@ class Queue::Impl {
     }
     TopicState& state = GetOrCreate(topic);
     {
-      std::lock_guard<std::mutex> lk(state.mu);
+      std::lock_guard<go2cpp::sync::Mutex> lk(state.mu);
       const std::uint64_t off = state.next_offset;
       static thread_local std::string* rec_slot = nullptr;
       if (rec_slot == nullptr) rec_slot = new (std::nothrow) std::string();
@@ -184,7 +184,7 @@ class Queue::Impl {
       return Fail("null message");
     }
     TopicState& state = GetOrCreate(topic);
-    std::lock_guard<std::mutex> lk(state.mu);
+    std::lock_guard<go2cpp::sync::Mutex> lk(state.mu);
     const std::uint64_t cur = LoadCursorLocked(state, consumer);
     // 内存命中
     if (cur >= state.front_offset &&
@@ -215,7 +215,7 @@ class Queue::Impl {
     TopicState& state = GetOrCreate(topic);
     bool need_flush = false;
     {
-      std::lock_guard<std::mutex> lk(state.mu);
+      std::lock_guard<go2cpp::sync::Mutex> lk(state.mu);
       std::uint64_t cur = LoadCursorLocked(state, consumer);
       if (offset + 1 > cur) {
         cur = offset + 1;
@@ -238,7 +238,7 @@ class Queue::Impl {
       return Fail("queue not open");
     }
     TopicState& state = GetOrCreate(topic);
-    std::lock_guard<std::mutex> lk(state.mu);
+    std::lock_guard<go2cpp::sync::Mutex> lk(state.mu);
     state.cursors[std::string(consumer)] = offset;
     MarkDirty(topic, consumer, offset);
     ReclaimLocked(state);
@@ -247,20 +247,20 @@ class Queue::Impl {
 
   std::uint64_t Cursor(std::string_view topic, std::string_view consumer) {
     TopicState& state = GetOrCreate(topic);
-    std::lock_guard<std::mutex> lk(state.mu);
+    std::lock_guard<go2cpp::sync::Mutex> lk(state.mu);
     return LoadCursorLocked(state, consumer);
   }
 
   std::uint64_t Head(std::string_view topic) {
     TopicState& state = GetOrCreate(topic);
-    std::lock_guard<std::mutex> lk(state.mu);
+    std::lock_guard<go2cpp::sync::Mutex> lk(state.mu);
     return state.next_offset;
   }
 
   bool FlushCursors() {
     std::vector<DirtyCursor> batch;
     {
-      std::lock_guard<std::mutex> lk(cursor_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> lk(cursor_mu_);
       batch.swap(dirty_);
       ack_since_flush_ = 0;
     }
@@ -312,10 +312,10 @@ class Queue::Impl {
       s.buffered_bytes = log_->buffered_bytes();
       s.segments = log_->segment_count();
     }
-    std::lock_guard<std::mutex> lk(topics_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(topics_mu_);
     for (const auto& kv : topics_) {
       const TopicState& st = *kv.second;
-      std::lock_guard<std::mutex> topic_lk(st.mu);
+      std::lock_guard<go2cpp::sync::Mutex> topic_lk(st.mu);
       s.retained += st.pending.size();
       s.consumers += st.cursors.size();
     }
@@ -336,7 +336,7 @@ class Queue::Impl {
 
   std::vector<std::string> Topics() const {
     std::vector<std::string> out;
-    std::lock_guard<std::mutex> lk(topics_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(topics_mu_);
     out.reserve(topics_.size());
     for (const auto& kv : topics_) {
       out.push_back(kv.first);
@@ -349,20 +349,20 @@ class Queue::Impl {
   }
 
   bool ok() const {
-    std::lock_guard<std::mutex> lk(err_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(err_mu_);
     return error_.empty();
   }
 
   std::string LastError() const {
     // P2（F1）：同 Watcher，持锁拷贝，避免并发 Fail() 读到悬垂文本。
-    std::lock_guard<std::mutex> lk(err_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(err_mu_);
     return error_;
   }
 
   const QueueOptions& options() const { return opt_; }
 
   bool Fail(const std::string& what) {
-    std::lock_guard<std::mutex> lk(err_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(err_mu_);
     if (error_.empty()) {
       error_ = what;
     }
@@ -378,7 +378,7 @@ class Queue::Impl {
 
   struct TopicState {
     std::string name;
-    mutable std::mutex mu;
+    mutable go2cpp::sync::Mutex mu;
     std::deque<Entry> pending;
     std::uint64_t front_offset = 0;      // pending.front().offset
     std::uint64_t front_global_seq = 0;  // pending.front().global_seq
@@ -423,7 +423,7 @@ class Queue::Impl {
         std::memcmp(cached->name.data(), topic.data(), topic.size()) == 0) {
       return *cached;
     }
-    std::lock_guard<std::mutex> lk(topics_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(topics_mu_);
     auto it = topics_.find(std::string(topic));
     if (it != topics_.end()) {
       if (opt_.topic_cache) {
@@ -461,7 +461,7 @@ class Queue::Impl {
 
   void MarkDirty(std::string_view topic, std::string_view consumer,
                  std::uint64_t offset) {
-    std::lock_guard<std::mutex> lk(cursor_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(cursor_mu_);
     for (auto& c : dirty_) {
       if (c.consumer == consumer && c.topic == topic) {
         c.offset = offset;
@@ -477,7 +477,7 @@ class Queue::Impl {
 
   // 需要持 state.mu。
   bool BumpAckLocked() {
-    std::lock_guard<std::mutex> lk(cursor_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(cursor_mu_);
     ++ack_since_flush_;
     return opt_.cursor_flush_interval != 0 &&
            ack_since_flush_ >= opt_.cursor_flush_interval;
@@ -601,7 +601,7 @@ class Queue::Impl {
         continue;
       }
       TopicState& state = GetOrCreate(topic);
-      std::lock_guard<std::mutex> lk(state.mu);
+      std::lock_guard<go2cpp::sync::Mutex> lk(state.mu);
       if (offset + 1 > state.next_offset) {
         state.next_offset = offset + 1;
       }
@@ -612,15 +612,15 @@ class Queue::Impl {
   QueueOptions opt_;
   std::string dir_;
   std::unique_ptr<SegLog> log_;
-  mutable std::mutex topics_mu_;
+  mutable go2cpp::sync::Mutex topics_mu_;
   std::unordered_map<std::string, std::unique_ptr<TopicState>> topics_;
   // 保护 SegLog 写端（Append/Sync/Close/Flush）。用 sync::Mutex 而非
   // std::mutex：受管 G 在等待写端 IO 时 park 而非钉死 M；普通线程仍原生阻塞。
   go2cpp::sync::Mutex log_mu_;
-  mutable std::mutex err_mu_;
+  mutable go2cpp::sync::Mutex err_mu_;
   std::string error_;
   Counters stats_;
-  std::mutex cursor_mu_;
+  go2cpp::sync::Mutex cursor_mu_;
   std::vector<DirtyCursor> dirty_;
   std::size_t ack_since_flush_ = 0;
   bool opened_ = false;

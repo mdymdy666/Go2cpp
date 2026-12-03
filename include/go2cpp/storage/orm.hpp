@@ -115,6 +115,8 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+
+#include "go2cpp/sync.hpp"
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1211,7 +1213,7 @@ public:
         static_assert(std::is_same_v<ResultType, Error> ||
                           std::is_same_v<ResultType, void>,
                       "Session::Transaction body must return Error or void");
-        std::unique_lock<std::mutex> lock(m_mutex, std::defer_lock);
+        std::unique_lock<go2cpp::sync::Mutex> lock(m_mutex, std::defer_lock);
         if (t_transaction_owner != this) {
             lock.lock();
         }
@@ -1303,8 +1305,8 @@ private:
 
     /// @brief 加会话锁；事务 body 内同线程已持锁时返回未上锁的 unique_lock。
     /// @note 非事务路径每次加锁（互斥量无竞争快路径）；事务路径零锁。
-    std::unique_lock<std::mutex> Lock() const {
-        std::unique_lock<std::mutex> lock(m_mutex, std::defer_lock);
+    std::unique_lock<go2cpp::sync::Mutex> Lock() const {
+        std::unique_lock<go2cpp::sync::Mutex> lock(m_mutex, std::defer_lock);
         if (t_transaction_owner != this) {
             lock.lock();
         }
@@ -1316,7 +1318,7 @@ private:
     ///        `DB` 的互斥量与 `Handle()`。生命周期由 `DB` 保证（Session 不得
     ///        比 DB 活得久）。
     sqlite3* m_raw = nullptr;
-    mutable std::mutex m_mutex;
+    mutable go2cpp::sync::Mutex m_mutex;
     /// @brief 当前线程正持有本会话事务的标记（见 Transaction）。
     static thread_local Session* t_transaction_owner;
     std::unordered_map<const void*, std::unique_ptr<TableState>> m_tables;

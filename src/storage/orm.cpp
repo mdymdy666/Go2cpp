@@ -809,7 +809,7 @@ Result<bool> Session::FindImpl(const TableDef& table, std::int64_t key,
  * step6. 每行先计数再回调，回调返回 false 立即停止。
  *
  * ## 并发/失败语义
- * - 调用约束：内部持 Session 锁且**覆盖整个迭代**；sink 内**禁止**再调用同一 Session（std::mutex 非递归，会死锁）。
+ * - 调用约束：内部持 Session 锁且**覆盖整个迭代**；sink 内**禁止**再调用同一 Session（go2cpp::sync::Mutex 非递归，会死锁）。
  * - 原子性：单次查询；无跨行事务保证。
  * - 失败语义：Step 失败立即返回错误；语句已 Reset，可再次调用。
  * - 不变量：返回 n 表示 sink 恰好被调用 n 次且都返回 true，或第 n 次返回 false。

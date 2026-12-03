@@ -137,6 +137,11 @@ if (GO2CPP_STORAGE_TESTS)
     endif()
     target_compile_options(go2cpp_storage_orm_test PRIVATE
         ${GO2CPP_WARN_FLAGS})
+    if (TARGET go2cpp_sync)
+        target_link_libraries(go2cpp_storage_orm_test PRIVATE go2cpp_sync)
+    endif()
+
+
     add_test(NAME go2cpp_storage_orm_test
              COMMAND go2cpp_storage_orm_test)
     set_tests_properties(go2cpp_storage_orm_test PROPERTIES TIMEOUT 900)

@@ -2085,6 +2085,12 @@ if (GO2CPP_BUILD_TESTS)
         # go2cpp_platform 的 socket_option/wake_event 在 Windows 走 ws2_32。
         target_link_libraries(go2cpp_storage_cross_test PRIVATE ws2_32)
     endif()
+    # kv.cpp 等源码直接编进本目标（不链 go2cpp_kv）：sync::Mutex 的
+    # lock/UnlockSlow 是非内联符号，必须显式链接 libgo2cpp_sync。
+    if (TARGET go2cpp_sync)
+        target_link_libraries(go2cpp_storage_cross_test PRIVATE go2cpp_sync)
+    endif()
+
     add_test(NAME go2cpp_storage_cross_test
              COMMAND go2cpp_storage_cross_test)
     # 600s：Windows 只读目标重试约 1s + 600 条 SSTable + KV 重开；实测 < 2s。

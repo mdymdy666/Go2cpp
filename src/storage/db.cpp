@@ -615,7 +615,7 @@ Error DB::Close() {
     std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
     sqlite3* db = nullptr;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         if (m_db == nullptr) {
             return {};
         }
@@ -626,7 +626,7 @@ Error DB::Close() {
     }
     const int rc = sqlite3_close_v2(db);
     if (rc != SQLITE_OK) {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_db = db;
         m_last_error = ErrorFromDb(db, rc);
         return m_last_error;
@@ -635,22 +635,22 @@ Error DB::Close() {
 }
 
 bool DB::IsOpen() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_db != nullptr;
 }
 
 sqlite3* DB::Handle() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_db;
 }
 
 sqlite3* DB::LoadHandle() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_db;
 }
 
 void DB::StoreError(const Error& error) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     m_last_error = error;
 }
 
@@ -1164,7 +1164,7 @@ int DB::Changes() const {
 }
 
 Error DB::LastError() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_last_error;
 }
 

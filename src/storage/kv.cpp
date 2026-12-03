@@ -29,6 +29,8 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+
+#include "go2cpp/sync.hpp"
 #include <queue>
 #include <string>
 #include <thread>
@@ -331,7 +333,7 @@ class EpochManager {
   }
 
   void Retire(std::function<void()> fn) {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
     const std::uint64_t e = epoch_.load(std::memory_order_relaxed);
     epoch_.store(e + 1, std::memory_order_release);
     retired_.push_back({std::move(fn), e});
@@ -344,7 +346,7 @@ class EpochManager {
     }
     std::vector<Retired> free_now;
     {
-      std::lock_guard<std::mutex> lk(mu_);
+      std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
       if (retired_.empty()) {
         return;
       }
@@ -410,7 +412,7 @@ class EpochManager {
     // 线程后耗尽，新线程永久未注册 → Reclaim 永久保守）。
     std::uint32_t idx = kMaxSlots;
     {
-      std::lock_guard<std::mutex> lk(free_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> lk(free_mu_);
       if (!free_slots_.empty()) {
         idx = free_slots_.back();
         free_slots_.pop_back();
@@ -431,7 +433,7 @@ class EpochManager {
 
   /// @brief 线程退出时归还槽索引（由 Tls 析构调用）。
   void ReleaseSlot(std::uint32_t index) {
-    std::lock_guard<std::mutex> lk(free_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(free_mu_);
     if (free_slots_.size() < kMaxSlots) {
       free_slots_.push_back(index);
     }
@@ -440,11 +442,11 @@ class EpochManager {
   std::atomic<std::uint64_t> epoch_{1};
   Slot slots_[kMaxSlots];
   std::atomic<std::uint32_t> next_slot_{1};  // 0 号槽不再被超限线程共享
-  std::mutex free_mu_;                      ///< 保护 free_slots_（线程退出路径）。
+  go2cpp::sync::Mutex free_mu_;                      ///< 保护 free_slots_（线程退出路径）。
   std::vector<std::uint32_t> free_slots_;   ///< 已归还的槽索引（复用优先）。
   /// 未注册读者数（槽位耗尽时 >0）：Reclaim 在非零时保守不回收。
   std::atomic<std::uint32_t> unregistered_{0};
-  std::mutex mu_;
+  go2cpp::sync::Mutex mu_;
   std::vector<Retired> retired_;
 };
 
@@ -772,11 +774,11 @@ class MergingIterator : public Iterator {
 class IteratorRegistry {
  public:
   void Add(MergingIterator* it) {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
     live_.push_back(it);
   }
   void Remove(MergingIterator* it) {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
     for (auto i = live_.begin(); i != live_.end(); ++i) {
       if (*i == it) {
         live_.erase(i);
@@ -785,7 +787,7 @@ class IteratorRegistry {
     }
   }
   void ReleaseAll() {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
     for (auto* it : live_) {
       it->ReleaseFiles();
     }
@@ -793,7 +795,7 @@ class IteratorRegistry {
   }
 
  private:
-  std::mutex mu_;
+  go2cpp::sync::Mutex mu_;
   std::vector<MergingIterator*> live_;
 };
 
@@ -942,11 +944,11 @@ class KV::Impl {
   void Close();
 
   bool ok() const {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
     return last_error_.empty();
   }
   std::string LastError() const {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
     return last_error_;
   }
   Stats GetStats() const;
@@ -977,7 +979,7 @@ class KV::Impl {
 
   Options opt_;
   std::string dir_;
-  mutable std::mutex mu_;
+  mutable go2cpp::sync::Mutex mu_;
   std::unique_ptr<MemTable> mutable_;
   std::atomic<MemTable*> mutable_ptr_{nullptr};
   std::atomic<const Snapshot*> snapshot_{nullptr};
@@ -995,7 +997,7 @@ class KV::Impl {
   std::atomic<std::uint64_t> issued_{0};
   std::atomic<std::uint64_t> sync_done_{0};
   std::atomic<bool> sync_failed_{false};
-  std::mutex sync_mu_;
+  go2cpp::sync::Mutex sync_mu_;
   mutable Counters counters_;
   std::string last_error_;
   std::string scratch_;
@@ -1295,7 +1297,7 @@ bool KV::Impl::WriteSingle(std::string_view key, std::string_view value,
   }
   std::uint64_t my = 0;
   {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
     if (closed_) {
       SetError("closed");
       return false;
@@ -1344,7 +1346,7 @@ bool KV::Impl::Write(const WriteBatch& batch) {
   }
   std::uint64_t my = 0;
   {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
     if (closed_) {
       SetError("closed");
       return false;
@@ -1376,7 +1378,7 @@ bool KV::Impl::GroupSync(std::uint64_t seq) {
     // 成功路径上的清零永远不可达 → 瞬态 I/O 错误后永久失败。现在失败
     // 后仍会重试一次完整 leader 流程：成功则清零（见下方 kWalSyncs 处），
     // 失败则重新置位并返回 false（不会无限重试，每次调用最多尝试一轮）。
-    std::unique_lock<std::mutex> leader(sync_mu_, std::try_to_lock);
+    std::unique_lock<go2cpp::sync::Mutex> leader(sync_mu_, std::try_to_lock);
     if (!leader.owns_lock()) {
       std::this_thread::yield();
       continue;
@@ -1388,7 +1390,7 @@ bool KV::Impl::GroupSync(std::uint64_t seq) {
     // 与持锁的 AddRecord 互斥）。
     std::shared_ptr<WalWriter> writer;
     {
-      std::lock_guard<std::mutex> lk(mu_);
+      std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
       writer = wal_;
       if (writer == nullptr || !writer->FlushBuffer()) {
         // 错误必须可见：调用方只能看到 Put 返回 false，没有 LastError
@@ -1410,7 +1412,7 @@ bool KV::Impl::GroupSync(std::uint64_t seq) {
       // 只有 writer 仍是当前 wal_ 时才是真正的同步失败（磁盘错误）。
       bool rotated = false;
       {
-        std::lock_guard<std::mutex> lk(mu_);
+        std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
         rotated = (wal_.get() != writer.get());
       }
       if (rotated) {
@@ -1420,7 +1422,7 @@ bool KV::Impl::GroupSync(std::uint64_t seq) {
       // 真失败（磁盘错误）：同样要让 LastError 可见。SetError 只写
       // last_error_，那把锁保护的是它与 LastError() 的并发。
       {
-        std::lock_guard<std::mutex> lk(mu_);
+        std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
         SetError("wal sync failed");
       }
       sync_failed_.store(true, std::memory_order_release);
@@ -1901,7 +1903,7 @@ void KV::Impl::MaybeCompactLocked() {
 }
 
 void KV::Impl::Flush() {
-  std::lock_guard<std::mutex> lk(mu_);
+  std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
   if (closed_) {
     return;
   }
@@ -1913,7 +1915,7 @@ std::unique_ptr<Iterator> KV::Impl::NewIterator() {
   std::vector<std::unique_ptr<MergeCursor>> cursors;
   std::vector<std::shared_ptr<SSTable>> tables;
   {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
     if (closed_) {
       return nullptr;
     }
@@ -1964,7 +1966,7 @@ std::unique_ptr<Iterator> KV::Impl::NewIterator() {
 void KV::Impl::Close() {
   bool ok = true;
   {
-    std::lock_guard<std::mutex> lk(mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
     if (closed_) {
       return;
     }
@@ -2010,7 +2012,7 @@ Stats KV::Impl::GetStats() const {
   // 指针也可能在换段后被 epoch 回收。Stats 是诊断接口，不在热路径上，直接
   // 借写锁取得一致视图（TSAN 实测：无锁读 mutable_->MemoryUsage() 与写路径
   // 的 Arena::AllocateFallback 构成 data race）。
-  std::lock_guard<std::mutex> lk(mu_);
+  std::lock_guard<go2cpp::sync::Mutex> lk(mu_);
   const Snapshot* snap = snapshot_.load(std::memory_order_acquire);
   if (snap != nullptr) {
     s.immutable_count = snap->immutables.size();
@@ -2076,7 +2078,7 @@ KV::~KV() {
     // 把锁内完成「判定 + 解引用」，因此这里拿到锁就说明没有 Watcher 正在使用
     // kv_；此后任何新的使用点都会看到 false，不会解引用已销毁的 impl_。
     if (lifetime_) {
-        std::lock_guard<std::mutex> lk(lifetime_->mu);
+        std::lock_guard<go2cpp::sync::Mutex> lk(lifetime_->mu);
         lifetime_->alive = false;
     }
     // 兼容旧的无锁快查接口（Watcher::KvAlive 快路径）。

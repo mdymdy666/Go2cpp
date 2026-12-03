@@ -10,6 +10,8 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+
+#include "go2cpp/sync.hpp"
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -160,7 +162,7 @@ class Watcher::Impl {
     }
     FlushOffsets();
     if (log_ != nullptr) {
-      std::lock_guard<std::mutex> lk(log_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> lk(log_mu_);
       log_->Close();
     }
   }
@@ -190,14 +192,14 @@ class Watcher::Impl {
     }
     sub->last_seq.store(start, std::memory_order_relaxed);
 
-    std::lock_guard<std::mutex> lk(subs_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(subs_mu_);
     subs_[id] = sub;
     sub_count_.store(subs_.size(), std::memory_order_release);
     return id;
   }
 
   bool Unwatch(std::uint64_t id) {
-    std::lock_guard<std::mutex> lk(subs_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(subs_mu_);
     const auto it = subs_.find(id);
     if (it == subs_.end()) {
       return false;
@@ -289,7 +291,7 @@ class Watcher::Impl {
     }
     std::vector<std::shared_ptr<Subscription>> matched;
     {
-      std::lock_guard<std::mutex> lk(subs_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> lk(subs_mu_);
       matched.reserve(subs_.size());
       for (auto& item : subs_) {
         if (PrefixMatch(item.second->prefix, key)) {
@@ -313,7 +315,7 @@ class Watcher::Impl {
       std::string& rec = *rec_slot;
       EncodeEvent(&rec, key, value, deleted);
       std::uint64_t seq = 0;
-      std::lock_guard<std::mutex> lk(log_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> lk(log_mu_);
       if (!log_->Append(rec, &seq)) {
         return Fail(log_->last_error());
       }
@@ -340,7 +342,7 @@ class Watcher::Impl {
     }
     std::shared_ptr<Subscription> sub;
     {
-      std::lock_guard<std::mutex> lk(subs_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> lk(subs_mu_);
       const auto it = subs_.find(id);
       if (it == subs_.end()) {
         return Fail("unknown subscription");
@@ -349,7 +351,7 @@ class Watcher::Impl {
     }
     {
       // 重放读的是文件；先把写缓冲刷进内核，否则刚产生的事件还不可见。
-      std::lock_guard<std::mutex> lk(log_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> lk(log_mu_);
       log_->Flush();
     }
     SegLog::Cursor cursor;
@@ -382,7 +384,7 @@ class Watcher::Impl {
   }
 
   std::uint64_t Offset(std::uint64_t id) const {
-    std::lock_guard<std::mutex> lk(subs_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(subs_mu_);
     const auto it = subs_.find(id);
     if (it == subs_.end()) {
       return 0;
@@ -397,7 +399,7 @@ class Watcher::Impl {
     }
     std::vector<std::pair<std::uint64_t, std::uint64_t>> pending;
     {
-      std::lock_guard<std::mutex> lk(subs_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> lk(subs_mu_);
       pending.reserve(subs_.size());
       for (auto& item : subs_) {
         const std::uint64_t seq =
@@ -439,7 +441,7 @@ class Watcher::Impl {
     if (log_ == nullptr) {
       return false;
     }
-    std::lock_guard<std::mutex> lk(log_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(log_mu_);
     return log_->Flush();
   }
 
@@ -450,7 +452,7 @@ class Watcher::Impl {
     }
     bool ok = true;
     if (log_ != nullptr) {
-      std::lock_guard<std::mutex> lk(log_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> lk(log_mu_);
       ok = log_->Sync();
     }
     return FlushOffsets() && ok;
@@ -483,21 +485,21 @@ class Watcher::Impl {
   }
 
   bool ok() const {
-    std::lock_guard<std::mutex> lk(err_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(err_mu_);
     return error_.empty();
   }
 
   std::string LastError() const {
     // P2（F1）：error_ 可能被另一线程的 Fail() 改写，必须持锁拷贝；
     // 返回引用会让调用方在锁外读到被重新分配的 std::string（UAF/竞争）。
-    std::lock_guard<std::mutex> lk(err_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(err_mu_);
     return error_;
   }
 
   const WatchOptions& options() const { return opt_; }
 
   bool Fail(const std::string& what) {
-    std::lock_guard<std::mutex> lk(err_mu_);
+    std::lock_guard<go2cpp::sync::Mutex> lk(err_mu_);
     if (error_.empty()) {
       error_ = what;
     }
@@ -574,9 +576,9 @@ class Watcher::Impl {
   WatchOptions opt_;
   std::string dir_;
   std::unique_ptr<SegLog> log_;
-  std::mutex log_mu_;
+  go2cpp::sync::Mutex log_mu_;
 
-  mutable std::mutex subs_mu_;
+  mutable go2cpp::sync::Mutex subs_mu_;
   std::unordered_map<std::uint64_t, std::shared_ptr<Subscription>> subs_;
   std::unordered_map<std::uint64_t, std::uint64_t> persisted_;
   std::atomic<std::size_t> sub_count_{0};
@@ -584,7 +586,7 @@ class Watcher::Impl {
   std::atomic<std::uint64_t> last_seq_{0};
   std::atomic<std::uint64_t> mem_seq_{0};
 
-  mutable std::mutex err_mu_;
+  mutable go2cpp::sync::Mutex err_mu_;
   std::string error_;
   std::atomic<bool> opened_{false};
 
