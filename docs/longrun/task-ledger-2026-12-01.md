@@ -331,3 +331,18 @@
      独立 30199 与 30080 对比；**验收硬证据**：`/debug/scheduler` 的 p/m/runqueue 数字 + 100 并发下线程数不随连接增长 + P99 不劣化。
   2. Stage 2（后续）：store 层对齐基座 storage；Stage 3：媒体/SSE。
 - **纪律**：不破坏 30080；先 PoC 验收再切换默认。
+
+## H12 交付：GMP HTTP 连接层 PoC（2026-12-03 16:4x）
+
+- commit `caa0ddc8`（6 文件 +1295/−8）：`server/gmp_http_server.{h,cpp}`（606+67 行）、`main.cpp` 加 `--gmp`/`DOUYIN_GMP`、
+  `CMakeLists` 链接基座、`scripts/verify_gmp.py`（仓库根）、报告 `docs/reports/gmp-refactor-2026-12-03.md`。
+- **我复跑 `scripts/verify_gmp.py` → `checks=19 failures=0`**。
+- 硬证据（原始 JSON）：
+  - `/debug/scheduler`：`available=true`、`processor_count=4`、`worker_count=4`、`tasks=101`（100 连接）、
+    `metrics.task_runs=532`、`fiber_resume_ns=283992373`（hook 真 park）；
+  - 线程数：GMP 12（10→100 连接**不增长**）vs bento 14；
+  - P99：GMP 52.5ms vs bento 54.8ms（**GMP 更快**）；
+  - `/api/feed?limit=3` 30199 与 30080 `cmp` 完全一致。
+- 变异：每连接 `std::thread` → `checks=19 failures=4`（peak 52、22→112、112>14、tasks=1）→ 还原 19/0。
+- 未做（如实）：SSE/TLS/WS 未接（501）；转码队列仍 4 个 std::thread；未 30min soak。
+- 下一步：30min soak → 评估把 30080 默认切 `--gmp`；再进 Stage 2（store 对齐基座 storage）。
