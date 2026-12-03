@@ -62,3 +62,41 @@
 - 改 MediaMTX 配置：备份 → 精确 pid 重启 → 立即验证 HLS 200；
 - GitHub 推送在 Windows 侧用 `python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\push_all.py`（408/502 重试）；
 - 子 agent prompt 必须含「思考过程（reasoning）与所有汇报必须使用简体中文，禁止用英文思考。」
+
+## 七、重要发现：基座有自研 WebRTC，但 douyin 直播没用它（2026-12-03 20:4x）
+
+用户指出「项目里复刻过 WebRTC」——核实成立：
+
+| 模块 | 内容 |
+|---|---|
+| `src/media/`（`go2cpp::media`） | RTP/RTCP、SRTP/SRTCP、DTLS-SRTP（`dtls_srtp.cpp`/`dtls_transport.cpp`）、RTX/NACK、TWCC/GCC/Pacer（`gcc_controller.cpp`/`pacer.cpp`）、jitter buffer、degradation、**SFU（`sfu.hpp`）**、**SDP 信令（`signaling.cpp`）**、H.264（ffmpeg/NVENC）、X11 采集、渲染 |
+| `src/p2p/` | ICE 候选对（`ice_pair.cpp`）、NAT 穿透 |
+| `src/net/` | FEC（`fec_controller.hpp`）、重排直方图 |
+| `src/bento/net/` | `bwe_gcc.cpp`（拥塞控制） |
+| 文档/示例 | `docs/modules/webrtc-media.md`、`examples/webrtc_min`、`examples/media_e2e` |
+
+- 文档定位（`docs/modules/webrtc-media.md` §1）：「M0 采集 + 编码 ✅、M1 端到端闭环 ✅、**与标准 WebRTC 互通 ⚠️ 部分**——仍未与浏览器互通验证，ICE 由 `p2p` 模块另供」。
+- **但当前 douyin 直播链路的服务端是 MediaMTX（Go 外部进程）+ 浏览器原生 RTCPeerConnection**；`grep -rn 'go2cpp/media' user/modules/app/douyin` → **0 行**（自研 media 栈未参与）。
+- 当时取舍：MediaMTX 现成 SFU + HLS mux，几分钟打通；自研栈停在单测/回环阶段。
+
+### 「自研 WebRTC 替换 MediaMTX」缺口清单（下次可立项）
+
+| 缺口 | 现状 | 要做的事 | 估算 |
+|---|---|---|---|
+| 浏览器互通 | 未验证 | 与 Chrome 真机互通（DTLS 指纹/ICE candidate/SDP 协商） | 1 周 |
+| ICE 选对 | `p2p/ice_pair` 有 | 服务端 ICE 应答 + 候选收集 | 3–5 天 |
+| WHIP/WHEP 信令 | `signaling.cpp` 有 SDP | 补 HTTP 端点（POST offer / GET answer） | 3–5 天 |
+| SFU 转发 | `sfu.hpp` 有 | 一路推流 → N 路转发，接 douyin 直播间 | 1 周 |
+| HLS 输出 | 无 | 补 fMP4 muxer，**或放弃 HLS 只走 WebRTC**（前端去掉 hls.js） | 1–2 周 / 0 |
+| 多观众扩展 | 未验证 | SFU 转发压测（100 观众） | 3–5 天 |
+
+**结论**：整体 2–4 周；方向正确（这是「整个 douyin 跑在基座上」的最后一块外部依赖），但需要用户拍板是否启动。
+
+## 八、收尾状态（2026-12-03 20:4x，用户要求结束本轮）
+
+- 本轮所有已交付 commit 见第二节；H36 的收尾提交见 `git log`。
+- **定时任务 `schedule-5d6b6804` 已停**（`active=false`）。
+- 下次恢复：按第五节「恢复入口」六步执行；优先事项按优先级：
+  1. H36 未完成项（100 并发观众 / WHEP 绝对延迟若未交）；
+  2. 画质验收（主播重新共享后抓 master 的 RESOLUTION/AVERAGE-BANDWIDTH）；
+  3. 「自研 WebRTC 替换 MediaMTX」是否立项（需用户拍板）。
