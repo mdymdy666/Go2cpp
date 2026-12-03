@@ -2580,11 +2580,16 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
   // G0：默认 ?hls=1 只播真实摄像头 HLS，不再回退旧本地演示切片——否则主播
   // 没推流时又会看到「假画面」。demo 演示入口走 mp4，不经过这里。
   const hlsFallback = '';
+  // 关键：推流中（摄像头/屏幕共享已成功）时，渲染不能把 badge/占位重置成「未开启」；
+  // 否则每次弹幕轮询触发的 render 都会刷掉 LIVE 状态，主播会以为没推流。
+  const publishing = Boolean(state.liveCamera && state.livePublishState === 'live');
   const waitText = !live
     ? '直播已结束'
-    : (isHost
-      ? '摄像头未开启（点上方「摄像头开播」）'
-      : '主播还未开启画面');
+    : (publishing
+      ? ''
+      : (isHost
+        ? '摄像头未开启（点上方「摄像头开播」）'
+        : '主播还未开启画面'));
   let stage;
   if (demoMode) {
     // 显式演示入口：只有 ?demo=1 才播占位 mp4，用于离线演示/录屏。
@@ -2594,15 +2599,15 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
     stage = `<video class="live-video" id="livePlayer" data-hls-src="${esc(hlsSrc)}"
         data-hls-fallback="${esc(hlsFallback)}" data-hls-origin="${customHls ? 'mediamtx' : 'local'}"
         autoplay muted playsinline></video>
-      <div class="live-placeholder" id="livePlaceholder"><p id="livePlaceholderText">${live ? (autoHls && !hlsDemo ? '主播还未开启画面' : '正在连接主播画面…') : '直播已结束'}</p></div>
-      <span class="live-state live-state-hls" id="liveState">${live ? '等待主播画面' : '直播已结束'}</span>`;
+      <div class="live-placeholder" id="livePlaceholder"${publishing ? ' hidden' : ''}><p id="livePlaceholderText">${!live ? '直播已结束' : (publishing ? '' : (autoHls && !hlsDemo ? '主播还未开启画面' : '正在连接主播画面…'))}</p></div>
+      <span class="live-state live-state-hls" id="liveState">${!live ? '直播已结束' : (publishing ? 'LIVE · 摄像头推流中（WHIP）' : '等待主播画面')}</span>`;
   } else {
     stage = `<video class="live-video" id="livePlayer" autoplay muted playsinline></video>
-      <div class="live-placeholder" id="livePlaceholder">
+      <div class="live-placeholder" id="livePlaceholder"${publishing ? ' hidden' : ''}>
         <p id="livePlaceholderText">${esc(waitText)}</p>
-        ${live && !isHost ? '<p class="live-placeholder-sub">主播开启画面后，可在地址后加 ?hls=1 观看 HLS</p>' : ''}
+        ${live && !isHost && !publishing ? '<p class="live-placeholder-sub">主播开启画面后，可在地址后加 ?hls=1 观看 HLS</p>' : ''}
       </div>
-      <span class="live-state" id="liveState">${live ? '等待主播画面' : '直播已结束'}</span>`;
+      <span class="live-state" id="liveState">${!live ? '直播已结束' : (publishing ? 'LIVE · 摄像头推流中（WHIP）' : '等待主播画面')}</span>`;
   }
   const hlsNote = showHls
     ? `<p class="live-hls-note" id="liveHlsNote">${customHls
