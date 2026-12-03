@@ -953,3 +953,13 @@
   这条要加进 MCP/审查 checklist，不能只靠「专项已收尾」。
 - **附带清理**：H39 的 fuzz 曾借软链写穿生产 `data/media`，12 个孤儿文件（DB 未引用）已删除；
   H39 已修隔离（`2d667383`，软链→硬链接）。
+
+## 公网证书：补 SAN（2026-12-04 00:0x）
+
+- 现状核实：服务器**无域名**、**从没申请过 Let's Encrypt**（
+o-letsencrypt）、一直自签。
+- 影响澄清：自签只导致浏览器「不安全」提示；isSecureContext=true（已验证），**摄像头/屏幕共享/WHEP 与证书无关**。
+- 处理：无域名无法做 Let's Encrypt（不给 IP 证书）→ 重新生成**带 SAN** 的自签证书：
+  subjectAltName=IP:8.148.80.173, IP:127.0.0.1, DNS:localhost，有效期 825 天（至 2029-03-07），私钥不入库。
+- 持久化：证书放 /var/tmp/douyin-tls（WSL 重启不丢），/tmp/douyin-tls 为副本；生成脚本入库 scripts/gen_public_cert.sh。
+- 验证：TLS 代理重启（pid 159815）后 local_tls=200、pub=200，openssl s_client 确认 SAN 生效。
