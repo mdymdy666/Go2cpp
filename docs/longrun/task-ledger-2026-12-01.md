@@ -79,7 +79,7 @@
 | D2 | 公网 HTTPS（同端口 TLS 探测）+ WebRTC | 协调者 | `docs/plans/douyin-live-camera-2026-12-02.md` | http=200 / https=200；8889 WHIP 405 | 完成（含证书信任） | - | 18:2x：30001 同端口双协议；`douyin-live.cer` 已装 Windows 用户「受信任根」（certutil rc=0），Edge 重启后不再 ERR_CERT_AUTHORITY_INVALID |
 | D3 | 服务恢复（12-03 12:3x，WSL 重启后） | 协调者 | `.dsh_tmp/restore_all.sh`（临时） | local/https/http=200、WHIP 405、m3u8 200 | 完成 | - | douyin/MediaMTX(WebRTC)/ffmpeg/TLS 代理/隧道 全部重建；Windows→WSL 8889/30080 可达 |
 | F22 | 屏幕共享 fallback + 摄像头错误分类提示 | 子 agent `30ece0f6` | `static/app.js`、`scripts/verify_f22.py` | verify_f22 ≥6/0 + verify_camera 10/0 + e2e | 完成（已验收） | `95ebf94d` | 我复跑 12/0；公网 app.js 已含 getDisplayMedia（22 处）；MediaMTX 补 hlsDirectory |
-| G1 | 直播回放（录制→结束生成回放→可看） | 子 agent `9f24ec1b` | `server/handlers.cpp`、`store/**`、`static/app.js`、`scripts/verify_g1.py`、`/tmp/mediamtx/mediamtx.yml` | verify_g1 ≥6/0 + e2e + U8 回归 | 中断（让位 G0；半成品已存） | `b55e2cae`/`336ee40f` | 13:23 中断；store 映射 + handler 半成品可编译，回放延后重派 |
+| G1 | 直播回放（录制→结束生成回放→可看） | 子 agent `1be14dca`（续做） | `server/handlers.cpp`、`store/**`、`static/app.js`、`scripts/verify_g1.py`、`/tmp/mediamtx/**` | verify_g1 ≥6/0 + G0 23/0 + camera 10/0 + U8 | 派单中（续做） | `b55e2cae`/`336ee40f` | 13:34 重派：在 store 映射 + handler 半成品上继续；勿破坏 G0 |
 | G0 | 直播真实体验修正（开播自动采集/退役占位流/badge 准确） | 子 agent `d748d3a1` | `static/app.js`、`static/styles.css`、`scripts/verify_g0.py` | verify_g0 ≥8/0 + F22/camera/U8 回归 | 完成（已验收） | `ff8dc26f` | 我复跑 23/0：开播 1.76s 自动 WHIP、默认不播占位 mp4（仅 ?demo=1）、?hls=1 无流显示「暂无画面」 |
 
 ## 决策：向「接近完整应用」补齐（2026-12-03 13:2x）
