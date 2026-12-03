@@ -1089,6 +1089,15 @@ std::int64_t GenerateLiveReplay(Dao& dao, const std::string& data_dir,
     return video->id;
 }
 
+/// H11：在线人数 = 60s 活跃观众 + 主播本人。
+/// live_viewers 只记录观众 join（60s 窗口）；主播不算观众、也不写 join。
+/// 展示层统一 +1，让列表页 / 房间详情 / join 响应 / viewers 响应四个出口一致，
+/// 且主播不受「60s 无 join 就掉线」影响（主播在线由 10s 心跳维持）。
+std::int64_t LiveOnlineCount(const LiveSession& session) {
+    return session.status == "live" ? session.viewer_count + 1
+                                      : session.viewer_count;
+}
+
 std::string LiveSessionJson(const LiveSession& session) {
     return "{\"id\":" + std::to_string(session.id) +
            ",\"host_id\":" + std::to_string(session.host_id) +
@@ -1098,7 +1107,7 @@ std::string LiveSessionJson(const LiveSession& session) {
            ",\"status\":\"" + JsonEscape(session.status) + "\"" +
            ",\"started_at\":" + std::to_string(session.started_at) +
            ",\"ended_at\":" + std::to_string(session.ended_at) +
-           ",\"viewer_count\":" + std::to_string(session.viewer_count) +
+           ",\"viewer_count\":" + std::to_string(LiveOnlineCount(session)) +
            ",\"message_count\":" + std::to_string(session.message_count) +
            ",\"replay_id\":" + std::to_string(session.replay_video_id) + "}";
 }
@@ -4052,7 +4061,7 @@ void Api::Register(Router& router) {
                    const auto session = dao().GetLiveSession(session_id);
                    return Json(http::Status::Ok,
                                "{\"ok\":true,\"viewer_count\":" +
-                                   std::to_string(session ? session->viewer_count : 0) +
+                                   std::to_string(session ? LiveOnlineCount(*session) : 0) +
                                    "}");
                });
 
@@ -4084,7 +4093,7 @@ void Api::Register(Router& router) {
                    std::string body = "{\"count\":" +
                                       std::to_string(viewers.size()) +
                                       ",\"viewer_count\":" +
-                                      std::to_string(session->viewer_count) +
+                                      std::to_string(LiveOnlineCount(*session)) +
                                       ",\"items\":[";
                    for (std::size_t i = 0; i < viewers.size(); ++i) {
                        if (i != 0) body += ',';

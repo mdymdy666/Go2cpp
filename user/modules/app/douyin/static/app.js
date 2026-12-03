@@ -167,6 +167,8 @@ const state = {
   // 开播/进房都不持有待用流：摄像头只在主播手动点「摄像头开播」时才采集。
   livePublishing: false,
   liveIsHost: false,
+  // H11：当前直播间的主播 id。推流必须绑定自己的房间（见 beginPublish 校验）。
+  liveHostId: 0,
   // H1（幽灵直播间）：主播心跳计时器（10s）；后端 100 分钟无心跳才判 ended。
   liveHeartbeatTimer: 0,
   editVideoId: 0,
@@ -2470,6 +2472,14 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
   // 进直播间只读房间状态，绝不自动 getUserMedia（主播/观众都一样）。
   // 开播也不采集：进房后由主播手动点「摄像头开播/屏幕共享开播」才 getUserMedia。
   state.liveIsHost = Boolean(isHost);
+  state.liveHostId = Number(room.host_id) || 0;
+  // H11：兜底——落到不是自己主持的直播间时，本机残留的推流必须停。
+  // 串房顶流就是因为「在上一个房间开的共享」跟着路由进了别人的直播间。
+  if (!isHost && state.liveCamera) {
+    stopCameraPublish();
+    stopLiveHeartbeat();
+    toast('已停止你房间的推流', 'ok');
+  }
   // U16：带 hls_url 时播真实推流（MediaMTX），不带则保持 U13 的本地切片。
   const customHls = showHls ? normalizeHlsUrl(hlsUrl) : '';
   state.liveHlsRequested = showHls;
@@ -2500,7 +2510,9 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
     }
     // L3/L4：进入直播间打一次 join 心跳。失败静默：join 只影响计数与在线列表，
     // 404/409（刚好结束）/网络抖动都不该阻塞看播或弹错。
-    if (AUTH.token) {
+    // H11：主播不写观众行——主播由心跳维持房间在线，在线人数在后端统一 +1；
+    // 若主播也 join，会把主播算成观众，+1 后就会多算一人。
+    if (AUTH.token && !isHost) {
       api(`/api/live/${id}/join`, { method: 'POST' })
         .then((data) => {
           if (!state.route || state.route.name !== 'live' || Number(state.route.id) !== Number(id)) return;
@@ -2785,6 +2797,7 @@ function clearWhipTimer() {
 function failCameraPublish(mode, message) {
   clearWhipTimer();
   state.livePublishState = 'failed';
+  window.__h11PublishMode = '';
   const current = state.liveCamera;
   state.liveCamera = null;
   if (current) {
@@ -2881,6 +2894,8 @@ async function startWhipPublish(stream, options) {
   // sessionId：主播切到其他路由时心跳仍要打在这个房间上（见 startLiveHeartbeat）。
   state.liveCamera = { pc, stream, mode,
     sessionId: Number(state.route && state.route.id) || 0 };
+  // H11 验收钩子：推流模式（'' = 未推流），供 verify_h11.py 断言「进别人房间后已停」。
+  window.__h11PublishMode = mode;
   state.livePublishState = 'connecting';
   if (mode === 'screen') watchScreenShareEnded(pc, stream);
   // MediaMTX 的 HLS muxer 不支持 VP8（日志会 skipping track VP8），必须把
@@ -2962,6 +2977,15 @@ async function startWhipPublish(stream, options) {
    推流失败由 startWhipPublish 收尾。 */
 async function beginPublish(mode) {
   const isScreen = mode === 'screen';
+  // H11：推流必须绑定自己的房间。按钮只给主播渲染，但路由切换后残留的
+  // 推流会话可能被复用，这里做最后一道校验：房间在直播中、我是主播、
+  // 且当前房间 host 就是我，三者缺一不启动。
+  const myId = Number(AUTH.user && AUTH.user.id) || 0;
+  if (!state.liveActive || !state.liveIsHost || !myId
+      || Number(state.liveHostId) !== myId) {
+    toast('只有主播可以推流', 'err');
+    return false;
+  }
   // G0：自动采集与手动重试共用同一入口，livePublishing 保证同一时刻只有一条
   // getUserMedia/WHIP 流程（自动流程启动前也会检查它）。
   if (state.livePublishing) return false;
@@ -3038,6 +3062,7 @@ function stopCameraPublish() {
   if (cancel) cancel();
   clearWhipTimer();
   state.livePublishState = 'idle';
+  window.__h11PublishMode = '';
   const current = state.liveCamera;
   state.liveCamera = null;
   const video = $('#livePlayer');
@@ -4468,6 +4493,14 @@ async function render() {
   stopDmPolling();
   stopMessagesPolling();
   stopLivePolling();
+  // H11：推流绑定自己的房间——进入**另一个**具体直播间前必须停掉本机推流，
+  // 否则会用自己的画面顶掉对方主播（串房顶流）。首页/消息/搜索/直播列表
+  // 仍按用户既定规则不停播（只有 id>0 且不是推流所在房间才停）。
+  if (route.name === 'live' && Number(route.id) > 0 && state.liveCamera
+      && Number(route.id) !== Number(state.liveCamera.sessionId)) {
+    stopCameraPublish();
+    stopLiveHeartbeat();
+  }
   // 推流中（主播已切到其他页面）保留心跳：否则 100 分钟后房间会被误判结束。
   if (!state.liveCamera) stopLiveHeartbeat();
   stopLiveHls();
@@ -4476,6 +4509,7 @@ async function render() {
   // live-screen / live-end 分支与 stopCameraPublish 的其它调用点）。
   state.liveActive = false;
   state.liveIsHost = false;
+  state.liveHostId = 0;
   state.liveSending = false;
   state.liveViewers = [];
   state.liveViewerCount = 0;
