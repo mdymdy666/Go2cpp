@@ -14,6 +14,8 @@
 #include <functional>
 #include <map>
 #include <mutex>
+
+#include "go2cpp/sync.hpp"
 #include <optional>
 #include <set>
 #include <string>
@@ -94,7 +96,7 @@ http::Response Json(http::Status status, std::string body) {
 class LiveRoomsCache final {
 public:
     std::string Get(int limit, std::int64_t now_ms) {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         const auto found = m_entries.find(limit);
         if (found == m_entries.end() || now_ms >= found->second.expires_ms) {
             return {};
@@ -104,12 +106,12 @@ public:
 
     void Put(int limit, const std::string& body, std::int64_t now_ms,
              std::int64_t ttl_ms) {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_entries[limit] = Entry{body, now_ms + ttl_ms};
     }
 
     void Reset() {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_entries.clear();
     }
 
@@ -118,7 +120,10 @@ private:
         std::string body;
         std::int64_t expires_ms = 0;
     };
-    std::mutex m_mutex;
+    // A 类修复：/api/live/rooms 是 G 路径，std::mutex 在竞争时会钉死 M
+    // （2026-12-03 23:5x 实测：用户开播 + 多观众轮询后 30080 整体卡死，
+    //  10 线程但 healthz/debug 全 000）。改用基座原语让等待者 park。
+    go2cpp::sync::Mutex m_mutex;
     std::map<int, Entry> m_entries;
 };
 
