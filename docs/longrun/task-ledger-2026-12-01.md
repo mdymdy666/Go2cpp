@@ -1035,3 +1035,15 @@ o-letsencrypt）、一直自签。
 - `verify_whep` → **18/0**。
 - 报告 `docs/reports/fuzz-user-2026-12-03.md` 压缩到 **69 行**（≤85），`21f338ec`。
 - 备注：H40 在 `syncAuthAcrossTabs` 里加的 dirty-form 分支（8 行）由 H41 直接删除（多标签隔离后不存在跨标签重渲染）。
+
+## H41 完成（`7c5d723b` + `b71ab5be`）+ 公网重启（2026-12-04 00:4x）
+
+- **隔离改造**：token 只存 `sessionStorage`（每标签独立），删除 `syncAuthAcrossTabs` 与 `storage` 监听；
+  `setAuth/clearAuth` 主动清理旧版遗留的 `localStorage` token；theme/播放速度保持全局；seen/progress 保持 localStorage + uid 分区（同账号跨标签合理共享，不同账号不串）。
+- **验收**（H41 自测）：`verify_tab_isolation.py` **checks=26 failures=0**（改前 **26/11**）；
+  变异（回退 app.js）→ 26/11 → 还原 26/0；`ui_matrix 109/0`；`e2e 0/0/0`；`fuzz_user 53/0`；`verify_whep 18/0`。
+- **测试期望同步**（`b71ab5be`）：`fuzz_user`/`ui_matrix` 里「第二标签复用登录态」「退出同步」的旧断言改为隔离语义。
+- **公网重启**：`bash scripts/restart_stack.sh` → **`STACK OK`**（18 项冒烟：本地/公网端点 + 6 端口 + 4 进程）。
+  公网 `app.js?v=20261203w` 已生效。
+- **用户侧变化**：因旧 `localStorage` token 被主动清理，**刷新后需重新登录一次**；之后每个标签独立账号，互不影响。
+- 代价（既定）：新标签不再自动继承其他标签的登录态。
