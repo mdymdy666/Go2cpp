@@ -136,3 +136,51 @@ Context / Reproduction / Root cause / Fix / Verification（命令+数字）
 - 全局 `~/.dsh/AGENTS.md` 的「多 agent 协作规则（强制）」仍然有效；
 - 本文件在其基础上补充：**提示词 10 节**、**报告 8 字段**、**修复模板**、**commit 规范**、**checklist**；
 - 两者冲突时，以**更严格**的一方为准。
+
+---
+
+## 六、并发原语：强制使用项目内置的 concurrency/sync 原语（硬规则，无例外）
+
+> 背景：Go2Cpp 的 G（Fiber）在 hook 边界会 **park**（让出 M）。`std::mutex` 的等待者
+> 是**不可被 park 的 OS 线程**——G 持 `std::mutex` 时发生 park，其他等待同一把锁的 G
+> 会阻塞在 OS 线程上，**调度器无法切走、锁永远不会释放 → 死锁**；
+> `std::condition_variable::wait` 则会直接**阻塞 M**（不是 park），该 M 上其他 G 全停。
+> 这不是风格问题，是正确性问题。
+
+### 6.1 必须用（业务代码）
+
+凡涉及并发的业务代码（`user/**`、`mcp/**` 及应用层），**统一使用项目内置原语**：
+
+| 禁止 | 必须使用 | 头文件 |
+|---|---|---|
+| `std::mutex` / `std::recursive_mutex` / `std::timed_mutex` | `go2cpp::sync::Mutex` / `go2cpp::concurrency::RecursiveMutex` / `TimedMutex` | `include/go2cpp/sync.hpp`、`include/go2cpp/concurrency/recursive_mutex.hpp` |
+| `std::condition_variable` / `_any` | `go2cpp::sync::ConditionVariable`（`Wait(Mutex&)`，G 等待时 park） | `include/go2cpp/sync.hpp` |
+| `std::lock_guard` / `std::unique_lock` | `Mutex::Lock/Unlock` + RAII 包装（CV 用 `Wait(Mutex&)`，无需 unique_lock） | 同上 |
+| `std::thread` / `std::jthread` / `std::async` | `Scheduler::spawn` / `Scheduler::go`（G） | `include/go2cpp/concurrency/scheduler/scheduler.hpp` |
+| `std::future` / `std::promise` | `go2cpp::concurrency::Future` / `Promise` | `include/go2cpp/concurrency/future.hpp` |
+| `std::atomic` 与锁/CV 组合 | 优先 `go2cpp::sync` 原子/等待原语；单独用 `std::atomic` 做无阻塞计数可接受 | — |
+
+### 6.2 唯一例外（必须写理由）
+
+只有**绝对不会触发 park** 的底层代码可以保留 std 原语，且**必须在代码注释写明为什么安全**：
+
+1. 基座自身实现：`src/scheduler/**`、`src/io/**`、`src/network/hook.cpp`、`src/debug/**` 等
+   （它们本身就是 park/wake 的实现方）；
+2. 临界区**纯内存**（无 IO、无基座阻塞调用、无 sleep、无日志 flush），且**绝不在 G 内等待**；
+3. 明确不参与 Go2Cpp 调度器的独立工具/测试进程。
+
+任何「我认为短」不等于「不会 park」——**判据是：临界区内是否可能调用 hook 接管点/基座阻塞 API**。
+
+### 6.3 代码评审必查项（PR / 验收 checklist 增加）
+
+- [ ] 新增并发代码没有 `std::mutex`/`std::condition_variable`/`std::thread`（或已按 6.2 注释豁免理由）
+- [ ] 持锁区间内没有 IO / 日志 flush / sleep / DB 长事务 / `Scheduler::park`
+- [ ] 等待用基座 `ConditionVariable::Wait`，不是 `cv.wait(unique_lock)`
+- [ ] 审计命令：`grep -rEn 'std::(mutex|recursive_mutex|timed_mutex|condition_variable|lock_guard|unique_lock|thread|async|future|promise)' user/`
+- [ ] 审计报告格式：`docs/reports/concurrency-primitives-audit-*.md`（A 危险 / B 待确认 / C 安全）
+
+### 6.4 已知历史问题（2026-12-03 审计）
+
+`docs/reports/concurrency-primitives-audit-2026-12-03.md` 记录 A 类 8 处（G 内持锁跑 handler、
+池空 `cv.wait`、转码持锁 sleep、GET 路径持锁 UPDATE、懒建表、锁内 flush）；修复进度见
+`docs/longrun/task-ledger-2026-12-01.md`。
