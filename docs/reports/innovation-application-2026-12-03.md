@@ -26,7 +26,7 @@ C++ 复刻 Go 并发运行时语义，同步写法即可跑并发。① GMP + wo
 - ② IO 拦截 → `src/network/hook.cpp:52`（park 主循环）、`:1160`（cooperative_io）、`docs/hook-blocking-policy.md`
 - ③ 运行时探针 → `mcp/src/tools/go2cpp_debug_tools.cpp:263-291`（6 个工具）、`src/debug/debug_server.cpp:1621`（HTTP 端口 39101）
 - 落地验证 → `docs/reports/gmp-soak-2026-12-03.md`（30min：P99 2.7–3.8ms、0 5xx）、`docs/longrun/task-ledger-2026-12-01.md`（18:23 切 GMP，pid 714037）
-- 数字出处 → 4.2 万行 = `find user/modules/app/douyin -type f | xargs wc -l` 合计 42043；100 并发 13 线程 = 台账 `gmp_100=13`；A 类隐患 52 处 = 台账第 566 行
+- 数字出处 → 4.2 万行 = 目录内按扩展名统计 42043（C++ 14700 / Python 20604 / 前端 6369 / 其他 370）；100 并发 13 线程 = 台账 `gmp_100=13`；A 类隐患 52 处 = 台账第 566 行
 
 ## 五、不建议写进表的话
 - 「支持 Go 全部语法」→ 只复刻并发运行时（GMP/Channel/同步/IO），不实现语言前端。
@@ -34,4 +34,4 @@ C++ 复刻 Go 并发运行时语义，同步写法即可跑并发。① GMP + wo
 - 「无需改造任何代码」→ 处理器代码不改，连接层要切换（台账记了 main.cpp 默认 GMP + 回退）。
 - 「完全兼容 Go」→ 无 GC、反射、接口的完整语义。
 - 「生产级验证」→ 目前是单实例 30min soak，写「30min soak、0 个 5xx」即可。
-- 「跨平台一致」→ hook 仅 Linux（`hook.cpp:63` 有 `#error`），Windows 走 bento/线程池回退。
+- 「跨平台一致」→ hook 仅 Linux（`hook.cpp:63-65` 有 `#error`），Windows 走 bento/线程池回退。
