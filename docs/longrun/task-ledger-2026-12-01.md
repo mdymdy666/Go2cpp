@@ -838,3 +838,11 @@
 - **WHEP 绝对延迟**：10 样本中位 **223ms**（206–252），帧号 9/9 连续，checks=9/0；**对照 HLS 2030ms**（约 9 倍）。
 - **画质**：master `RESOLUTION=1920x1080`、`AVERAGE-BANDWIDTH=3,458,730`；sender `maxBitrate=4500000`、`maintain-resolution`、`contentHint=detail`；checks=11/0。
 - **未完成（如实）**：ui_matrix 后台跑（结果待补）；`verify_whep`/`verify_live_concurrency`/`e2e_flow` 本轮未跑；画质带宽变异未跑。
+
+## H36 回归补充（`cf8fa97f`）
+
+- H36 补跑并记录了回归：**`ui_matrix` 109/0（exit 0）**、**`verify_whep` 18/0（pair_delta=2030ms）**；
+  弹幕滚动保持验证（上滚 |Δtop|=0px，gap=1476）；报告 `live-perf-final-2026-12-03.md` 已更新。
+- 仍未跑（如实）：`verify_live_concurrency` 28/0、`e2e_flow` 0/0/0（时间预算）；画质「去 setParameters」带宽变异（参数级证据已覆盖）。
+- 工作区无残留（30194–30197 无监听），临时脚本已清理。
+- **HEAD `cf8fa97f`**。
