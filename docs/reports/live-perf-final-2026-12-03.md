@@ -1,6 +1,6 @@
 # 抖音直播性能收尾（H36，2026-12-03）
 
-- 真树 `/UserData/CodexWorkSpace/Go2cpp`｜`feat/isolated`｜HEAD 见提交
+- 真树 `/UserData/CodexWorkSpace/Go2cpp`｜`feat/isolated`｜HEAD `dc08828c`（本报告首版提交）
 - 环境：WSL2 12 vCPU/11 GiB；隔离实例 **30194**（弹幕）/ **30195**（WHEP）/ **30196**（100 并发）/ **30197**（画质）；30080 生产未重启
 - 证据：`/var/tmp/douyin-h36/{bench-live-result.json,bench-c100.json}`、`/var/tmp/douyin-h36-whep/whep-latency.json`、`/var/tmp/douyin-h36-quality/`
 
@@ -16,11 +16,11 @@
 ## 本轮拆解
 | 任务 | 文件 | 状态 |
 |---|---|---|
-| 弹幕 120 上限 + 滚动保位 | `static/app.js:145,2343-2381` | 完成 |
+| 弹幕 120 上限 + 滚动保位 | `static/app.js:148,2349-2378` | 完成 |
 | 100 并发三档 + 线程采样 | `scripts/bench_live.py` C 组 | 完成 |
 | WHEP 绝对延迟 | `scripts/verify_whep_latency.py`（新） | 完成 |
-| 画质 1080p + 4.5 Mbps + detail | `static/app.js:2820,3007-3045` | 完成 |
-| 回归 | ui_matrix / verify_whep | ui_matrix 待填 |
+| 画质 1080p + 4.5 Mbps + detail | `static/app.js:2832,3016-3042` | 完成 |
+| 回归 | ui_matrix / verify_whep | 109/0、18/0 |
 
 ## 验收（我亲自跑）
 - 弹幕 200 条：`python3 .dsh_tmp/h36_verify_chat.py` → `checks=14 failures=0`；`#liveChat .chat-item` = **120**，`liveSeenIds` = 200；上滚读历史 |Δtop| = 0 px、gap 1476。
@@ -28,7 +28,7 @@
 - 100 并发：`bench_live.py --only-c --port 30196 --path live/bench100 --concurrency 10,50,100` → `checks=13 failures=0`；起播 10/10、50/50、**100/100**；起播 P50/P99 `976/1699`、`3077/3785`、`9636/10836` ms；rooms P99 `197.2/199.2/300.1` ms；healthz `0/4、0/9、0/24`；Threads `10→14→14→13`。
 - WHEP：`python3 scripts/verify_whep_latency.py --samples 10` → `checks=9 failures=0`；中位 **223 ms**（样本 206–252），帧号连续性 9/9（≈30 fps 无冻结）；`__whepState` connected 215 ms。
 - 画质：`python3 .dsh_tmp/h36_verify_quality.py` → `checks=11 failures=0`；master `RESOLUTION=1920x1080`、`AVERAGE-BANDWIDTH=3458730`；sender 实际 `maxBitrate=4500000`、`degradationPreference=maintain-resolution`、`contentHint=detail`。
-- 回归：`ui_matrix.py` **109/0（待填）**；`verify_whep.py` **18/0（待填）**；`verify_live_concurrency.py`、`e2e_flow.py` 本轮未跑（时间预算）。
+- 回归：`ui_matrix.py` **109/0**（exit 0）；`verify_whep.py` **18/0**（`pair_delta=2030 ms`，WHEP 250 ms 连接）；`verify_live_concurrency.py`、`e2e_flow.py` 本轮未跑（时间预算）。
 
 ## 打回 / 返工
 无。变异先暴露 scroll anchoring 双重补偿，已在 `appendLiveChat` 修复并复测绿。
@@ -49,7 +49,7 @@
 下一步：补跑 `verify_live_concurrency.py 28/0`、`e2e_flow.py 0/0/0` 与画质带宽变异，再做公网分布式 100 观众复测。
 
 ## 验收自检（大任务 1 口径）
-- [x] 弹幕：200 条后 `.chat-item` = 120（≤120），变异红/还原绿，ui_matrix 待补
+- [x] 弹幕：200 条后 `.chat-item` = 120（≤120），变异红/还原绿，`ui_matrix` 109/0
 - [x] 100 并发：100/100 起播、rooms P99 300.1 ms、30080 healthz 0/24、Threads 不线性
 - [x] WHEP 绝对延迟：10 次中位 223 ms（<1 s，对照 HLS 2030 ms）
-- [x] 画质：1080p + 4.5 Mbps + detail 全部实测生效；回归见上（部分未跑，如实标注）
+- [x] 画质：1080p + 4.5 Mbps + detail 全部实测生效；`verify_whep` 18/0，`live_concurrency`/`e2e` 未跑（如实标注）
