@@ -167,7 +167,14 @@ Context / Reproduction / Root cause / Fix / Verification（命令+数字）
 1. 基座自身实现：`src/scheduler/**`、`src/io/**`、`src/network/hook.cpp`、`src/debug/**` 等
    （它们本身就是 park/wake 的实现方）；
 2. 临界区**纯内存**（无 IO、无基座阻塞调用、无 sleep、无日志 flush），且**绝不在 G 内等待**；
-3. 明确不参与 Go2Cpp 调度器的独立工具/测试进程。
+3. 明确不参与 Go2Cpp 调度器的独立工具/测试进程；
+4. **依赖方向豁免（重要）**：`src/logging/**`、`src/log/**`、`src/config/**`、`src/hash/**`、
+   `src/platform/**`、`src/error/**`、`src/core/**`、`src/debug/**` 是**被 `concurrency` 反向依赖**的基础模块
+   （`grep` 实测：`concurrency` 依赖 config/logging/hash/platform/error/core/debug）。
+   **这些模块禁止改成 `go2cpp::sync::*`**——否则形成 `concurrency → X → concurrency` 循环依赖、无法编译。
+   它们属于**合法豁免**：保留 std 原语不是偷懒，是依赖方向约束。
+   同理，任何**被 concurrency 依赖**的模块都不得引入 sync/concurrency 依赖
+   （判断方法：`grep -rn '#include "go2cpp/concurrency' src/<module> include/go2cpp/<module>` 为空才可改）。
 
 任何「我认为短」不等于「不会 park」——**判据是：临界区内是否可能调用 hook 接管点/基座阻塞 API**。
 
