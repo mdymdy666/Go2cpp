@@ -346,3 +346,13 @@
 - 变异：每连接 `std::thread` → `checks=19 failures=4`（peak 52、22→112、112>14、tasks=1）→ 还原 19/0。
 - 未做（如实）：SSE/TLS/WS 未接（501）；转码队列仍 4 个 std::thread；未 30min soak。
 - 下一步：30min soak → 评估把 30080 默认切 `--gmp`；再进 Stage 2（store 对齐基座 storage）。
+
+## 决策：三线并行 + 定时推进（2026-12-03 16:4x，用户指令）
+
+> 用户原话：「开启定时任务自行推进三线：一就是所有的网络连接相关的模块默认使用GMP；二就是单独检查所有的并发原语，因为可能出现park，所以除了底层的绝对不会触发Park机制的东西，其他地方绝对禁止使用除了本项目外的其他的并发原语，比如std库的mutex；三就是继续先修复douyin的bug」。
+
+- **定时任务**：`schedule-e310abfe`（每 12 分钟投递本会话，检查三线进度；无 agent 在跑则立即派单；每轮必须有 commit 或文件改动）。
+- **线 1（H13 `4088b1e0`）**：网络连接模块默认 GMP——`main.cpp` 默认走 GmpHttpServer（bento 仅 `--bento`/`DOUYIN_BENTO=1` 回退）；30min soak（30199 + 副本 DB）；通过后给切换 30080 的命令（不擅自动常驻服务）。
+- **线 2（H14 `a78b951e`）**：并发原语审计（只读）——扫 `user/**` 的 `std::mutex/recursive_mutex/timed_mutex/condition_variable*/lock_guard/unique_lock/scoped_lock/thread/jthread/async/future/promise/atomic`，按 A 危险（G 内持锁可能 park）/B 待确认/C 安全 分类；产出 `docs/reports/concurrency-primitives-audit-2026-12-03.md` + 基座替代 API 映射表。原理：G 持 `std::mutex` 时 park → 等待者阻塞在 OS 线程、调度器无法切 → 死锁；业务代码必须用能感知 park 的基座原语。
+- **线 3（H15 `d094e160`）**：继续修 douyin bug——`fuzz_human` 10 轮、`verify_h10`（P3 已看列表）、`verify_live_viewers` 口径（H11 +1 导致的历史断言）、GMP 版 SSE 缺口（先确认前端是否用 EventSource）。
+- **冲突管理**：线 1 只动 `main.cpp`；线 2 只读；线 3 动 `app.js`/测试脚本——三者文件不重叠。
