@@ -125,6 +125,7 @@
 - 刷新会断流（浏览器限制），但直播不结束；回来手动重新开。
 | D5 | 真实视频数据 60 条（不生成） | 协调者 + H6 | `data/media/videos/**`、`data/douyin.db` | 60 条不同真实视频、时长 ≥10s、带音频 | 进行中（28/60） | - | 已识别 60 条 v0XX 为合成彩条并换掉；现 28 条真实拍摄（10-40s）；H6 下载补 32 条 |
 | H6 | 下载真实素材补足 60 条 | 子 agent `91fd3986` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-60-2026-12-03.md` | published=60、≥10s、画面去重 | 完成（已验收） | `59b221a7` | 我复验：60/60 ≥10s、60 首帧直方图两两 0 重复；有音轨 5（基线）、55 条 Mixkit 静音如实 |
+| H6b | 有声真实素材替换 55 条静音 | 子 agent `8b490cb7` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-audio-*` | with_audio ≥50、画面 dups=0、≥10s | 派单中 | - | 15:1x 派单：Pexels CDN/Coverr/archive.org/Pixabay 多源找带音轨素材 |
 | H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent（待回 id） | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 派单中 | - | 14:2x 派单：/whip/ 分流到 8889；公网页面 WHIP 用同源 URL |
 
 ## 决策：停止新增功能，转 bug 清理（2026-12-03 14:2x，用户指令）
