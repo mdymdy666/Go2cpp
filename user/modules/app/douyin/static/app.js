@@ -21,6 +21,13 @@ const AUTH = {
   user: null,
 };
 
+/* H10：本地状态按账号隔离。uid 取自 AUTH.user.id；未登录统一用 guest。
+   只用 uid 做 key 后缀，不清空其他账号的数据（各账号各存各的）。 */
+function currentUid() {
+  const id = AUTH.user ? Number(AUTH.user.id) : 0;
+  return Number.isFinite(id) && id > 0 ? id : 0;
+}
+
 /* ---------------- 功能扩展（2026-11-30）：主题 / 倍速 / 进度 ---------------- */
 
 const SPEED_OPTIONS = [0.5, 1, 1.25, 1.5, 2];
@@ -51,7 +58,9 @@ function saveSpeed(value) {
 }
 
 function progressKey(id) {
-  return `douyin_progress_${id}`;
+  // H10：播放进度按账号隔离，避免 user02 接着 user01 的进度播。
+  const uid = currentUid();
+  return uid ? `douyin_progress_u${uid}_${id}` : `douyin_progress_guest_${id}`;
 }
 
 function loadLocalProgress(id) {
@@ -186,6 +195,14 @@ function setAuth(token, user) {
   AUTH.user = user || null;
   // F6：切换账号后青少年模式缓存必须失效，避免把上一个账号的开关带到新会话。
   state.teenMode = null;
+  // H10：已看列表跟着账号走——只切到当前账号的 key，不清空其他账号的列表。
+  state.seen = loadSeen();
+  // H10：切换账号后推荐流缓存作废，避免把上一账号的 feed（及其已看标记）带过来。
+  state.feed = {
+    items: [], cursor: 0, done: false, loading: false, count: 0, total: 0,
+    tab: 'recommend', degraded: false,
+  };
+  state.feedRestore = false;
   // 多标签隔离：登录态写 sessionStorage（本标签）+ localStorage（默认账号）；退出清两者。
   if (token) {
     sessionStorage.setItem('douyin_token', token);
@@ -229,6 +246,8 @@ async function restoreAuth() {
     clearAuth();
   }
   updateAuthEntry();
+  // H10：/api/auth/me 拿到 uid 后才确定账号；已看列表切到该账号的 key。
+  state.seen = loadSeen();
 }
 
 /* ---------------- 基础工具 ---------------- */
@@ -471,12 +490,17 @@ function pageHead(title, subtitle, right = '') {
 
 /* ---------------- Feed ---------------- */
 
-const SEEN_KEY = 'douyin_seen_v1';
 const SEEN_TTL_MS = 24 * 3600 * 1000;
+
+/* H10：已看列表 key = douyin_seen_v1_u<uid>；未登录 = douyin_seen_v1_guest。 */
+function seenKey() {
+  const uid = currentUid();
+  return uid ? `douyin_seen_v1_u${uid}` : 'douyin_seen_v1_guest';
+}
 
 function loadSeen() {
   try {
-    const raw = JSON.parse(localStorage.getItem(SEEN_KEY) || '{}');
+    const raw = JSON.parse(localStorage.getItem(seenKey()) || '{}');
     const now = Date.now();
     const kept = {};
     Object.keys(raw).forEach((id) => {
@@ -496,7 +520,7 @@ function saveSeen() {
     ids.slice(0, ids.length - 400).forEach((id) => { delete state.seen[id]; });
   }
   try {
-    localStorage.setItem(SEEN_KEY, JSON.stringify(state.seen));
+    localStorage.setItem(seenKey(), JSON.stringify(state.seen));
   } catch {
     /* 隐私模式/配额不足时忽略，客户端仍在本页内去重 */
   }
@@ -517,7 +541,7 @@ function seenParam() {
 function clearSeen() {
   state.seen = {};
   try {
-    localStorage.removeItem(SEEN_KEY);
+    localStorage.removeItem(seenKey());
   } catch {
     /* ignore */
   }
