@@ -715,7 +715,9 @@ function commentHtml(comment, replies = [], orphan = false) {
   const target = reply
     ? `<span class="reply-target"${parentUser ? ` data-parent-user="${esc(parentUser)}"` : ''}>回复${showAt ? ` @${esc(parentUser)}：` : '：'}</span>`
     : '';
-  const nested = (replies || []).map((child) => commentHtml(child, [], false)).join('');
+  // 嵌套回复：递归渲染 children（groupComments 已按 depth<=4 挂好）。
+  const nested = (comment.children || replies || [])
+    .map((child) => commentHtml(child, [], false)).join('');
   return `<article class="comment${reply ? ' reply' : ''}${orphan ? ' orphan' : ''}"
     data-comment-id="${comment.id}" data-parent-id="${Number(comment.parent_id) || 0}" data-depth="${reply ? 1 : 0}">
     <div class="comment-row">
@@ -760,6 +762,25 @@ function groupComments(items) {
       roots.push(comment);
     }
   }
+  // 递归挂 children（最多 4 层）：只按 parent_id 建 childrenOf，再自顶向下 attach；
+  // 否则 depth>=2 的回复（回复的回复）在渲染时被丢弃（用户实测「嵌套回复自己没显示」）。
+  const childrenOf = new Map();
+  for (const comment of list) {
+    const pid = comment.parent_id;
+    if (pid > 0 && pid !== comment.id && byId.has(pid)) {
+      const bucket = childrenOf.get(pid) || [];
+      bucket.push(comment);
+      childrenOf.set(pid, bucket);
+    }
+  }
+  const attach = (comment, depth) => {
+    if (depth >= 4) return [];
+    return (childrenOf.get(comment.id) || [])
+      .map((child) => ({ ...child, children: attach(child, depth + 1) }));
+  };
+  for (const comment of list) {
+    comment.children = attach(comment, 0);
+  }
   return { roots, replies, orphans };
 }
 
@@ -768,7 +789,7 @@ function commentListHtml(items) {
   if (!roots.length && !orphans.length) {
     return '<p class="hint" style="padding:14px 0">还没有评论，来抢沙发。</p>';
   }
-  const body = roots.map((comment) => commentHtml(comment, replies.get(comment.id) || [])).join('');
+  const body = roots.map((comment) => commentHtml(comment, [], false)).join('');
   if (!orphans.length) return body;
   const note = `<p class="hint orphan-note">以下 ${orphans.length} 条回复的原评论不在当前页（已翻页或未加载），无法嵌套显示。</p>`;
   return body + `<div class="comment-orphans">${note}${orphans
