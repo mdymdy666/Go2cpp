@@ -23,6 +23,11 @@
   E 弹幕：user02 在前端 UI 连发 100 条；匿名观众页 MutationObserver 统计
     #liveChat 节点数与 100 条渲染跨度（2s 轮询批量）。
 
+H34 入站 A/B（--ingest {rtmp,whip,both}；--only-a 只跑 A）
+  RTMP 走 ffmpeg 720p@30 -> 1935（默认 live/ab-rtmp）；WHIP 走 Playwright 页内
+  canvas.captureStream(30) + RTCPeerConnection -> 8889 的 /live/ab-whip/whip；
+  两组都抓 8888 index.m3u8 原文数 #EXT-X-GAP。默认 --ingest rtmp 保持 H32 兼容。
+
 用法（仓库根目录）
   python3 scripts/bench_live.py
   python3 scripts/bench_live.py --concurrency 10,50 --api-rounds 50 --chat 100
@@ -59,6 +64,10 @@ DEFAULT_BINARY = REPO / ".build-gmp/user/modules/app/douyin/douyin"
 DEFAULT_RUNTIME = Path("/var/tmp/douyin-h32")
 DEFAULT_BASE = "http://127.0.0.1:30193"
 DEFAULT_PATH = "live/bench"
+DEFAULT_RTMP_PATH = "live/ab-rtmp"
+DEFAULT_WHIP_PATH = "live/ab-whip"
+WHIP_BASE = "http://127.0.0.1:8889"
+DEFAULT_VIDEO = "1280x720"
 PROD_HEALTHZ = "http://127.0.0.1:30080/healthz"
 PASSWORD = "Passw0rd!"
 USER_HOST = "user01"
@@ -74,6 +83,9 @@ HLS_HOOK_JS = r"""
     if (!v || !v.prototype || v.__h32wrapped) return v;
     const W = new Proxy(v, {
       construct(t, args, nt) {
+        if (window.__h34HlsExtra) {
+          args[0] = Object.assign({}, args[0] || {}, window.__h34HlsExtra);
+        }
         const inst = Reflect.construct(t, args, nt);
         window.__hlsInstances.push(inst);
         window.__hlsLast = inst;
@@ -121,6 +133,90 @@ PTS_JS = r"""
   // drawtext 的 x 就是媒体时间对应的位置（左边缘），不能取块中心，否则多算半块。
   if (s >= 0) info.mediaMod = (s + 0.5) / (W / 30.0);
   return info;
+}
+"""
+
+WHIP_PUSH_JS = r"""
+async (cfg) => {
+  const W = cfg.width, H = cfg.height, FPS = cfg.fps;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  const startPerf = performance.now();
+  const epoch0 = Date.now() / 1000;
+  const barH = Math.max(36, Math.round(H * 0.055));
+  let frames = 0;
+  const paint = () => {
+    const mt = (performance.now() - startPerf) / 1000;
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, '#1d2b3a'); g.addColorStop(1, '#4a2f22');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fillRect(((mt * 180) % (W + 240)) - 120, barH, 5, H - barH);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold ' + Math.round(H * 0.12) + 'px monospace';
+    ctx.fillText('H34 WHIP ' + mt.toFixed(2) + 's', 40, Math.round(H * 0.32));
+    ctx.fillStyle = '#9fe8ff';
+    ctx.font = 'bold ' + Math.round(H * 0.055) + 'px monospace';
+    ctx.fillText(new Date().toISOString().slice(11, 23) + '  ' + W + 'x' + H + '@' + FPS,
+                 40, Math.round(H * 0.32) + Math.round(H * 0.09));
+    ctx.fillStyle = '#000'; ctx.fillRect(0, H - barH, W, barH);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(((mt % 30) / 30) * W, H - barH, 24, barH);
+    frames += 1;
+  };
+  paint();
+  const timer = setInterval(paint, 1000 / FPS);
+  const stream = canvas.captureStream(FPS);
+  const track = stream.getVideoTracks()[0];
+  const pc = new RTCPeerConnection({iceServers: []});
+  const trans = pc.addTransceiver(track, {
+    direction: 'sendonly',
+    sendEncodings: [{maxBitrate: 1500000, maxFramerate: 30}],
+  });
+  // MediaMTX 的 HLS 只封装 H264/H265/AV1/VP9；浏览器默认协商 VP8 会让 HLS muxer
+  // 以「unsupported codec」直接销毁，故显式把 H264（+rtx）排到最前。
+  const caps = RTCRtpSender.getCapabilities('video');
+  const h264 = (caps.codecs || []).filter(
+    (c) => /H264$/.test(c.mimeType) || /rtx$/.test(c.mimeType));
+  if (h264.length) trans.setCodecPreferences(h264);
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  await new Promise((resolve) => {
+    if (pc.iceGatheringState === 'complete') return resolve();
+    const t = setTimeout(resolve, 4000);
+    pc.addEventListener('icegatheringstatechange', () => {
+      if (pc.iceGatheringState === 'complete') { clearTimeout(t); resolve(); }
+    });
+  });
+  let resp;
+  try {
+    resp = await fetch(cfg.whipUrl, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/sdp'},
+      body: pc.localDescription.sdp,
+    });
+  } catch (e) {
+    clearInterval(timer);
+    return {ok: false, err: 'fetch: ' + String(e)};
+  }
+  const answer = await resp.text();
+  if (!resp.ok) {
+    clearInterval(timer);
+    return {ok: false, status: resp.status, body: answer.slice(0, 300)};
+  }
+  await pc.setRemoteDescription({type: 'answer', sdp: answer});
+  const deadline = Date.now() + 10000;
+  while (pc.connectionState !== 'connected' && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  window.__h34Whip = {
+    pc, stream, timer, startPerf, epoch0, width: W, height: H,
+    getFrames: () => frames, getState: () => pc.connectionState,
+  };
+  return {ok: true, status: resp.status, epoch0, pcState: pc.connectionState,
+          iceState: pc.iceConnectionState, answerLen: answer.length,
+          frames, canvas: [W, H]};
 }
 """
 
@@ -172,6 +268,17 @@ def pct(values, p: float) -> float:
     ordered = sorted(values)
     idx = max(0, min(len(ordered) - 1, math.ceil(p / 100.0 * len(ordered)) - 1))
     return ordered[idx]
+
+
+def parse_size(text: str):
+    try:
+        w, h = str(text).lower().split("x", 1)
+        w, h = int(w), int(h)
+        if w >= 320 and h >= 240:
+            return w, h
+    except Exception:  # noqa: BLE001
+        pass
+    raise SystemExit(f"非法 --video-size {text!r}（期望 WxH，如 1280x720）")
 
 
 def fmt_ms(value) -> str:
@@ -259,14 +366,22 @@ class Bench:
     def __init__(self, args):
         self.args = args
         self.base = args.base
-        self.hls_url = args.hls_url
+        self.ingest = "rtmp"
+        self.room_ended = False
+        self.path = args.path or DEFAULT_PATH
+        self.hls_url = args.hls_url or f"/hls/{self.path}/index.m3u8"
+        self.video_w, self.video_h = parse_size(args.video_size)
         self.room_id = 0
         self.token = ""
-        self.t0 = None            # PTS=0 的 monotonic 时刻
-        self.t0_epoch = None      # PTS=0 的 epoch 秒（time.time 域）
+        self.t0 = None            # 媒体时间 0 的 monotonic 时刻
+        self.t0_epoch = None      # 媒体时间 0 的 epoch 秒（time.time 域）
         self.ffmpeg = None
         self.progress_task = None
-        self.results = {"meta": {}, "A_latency": {}, "B_first_frame": {},
+        self.whip_ctx = None
+        self.whip_page = None
+        self.whip_info = {}
+        self.stream_kind = ""
+        self.results = {"meta": {}, "A_latency": {}, "A_ab": {}, "B_first_frame": {},
                         "C_concurrency": [], "D_api": {}, "E_chat": {},
                         "checks": 0, "failures": 0, "failures_detail": []}
         self.prod_health_samples = []
@@ -288,7 +403,8 @@ class Bench:
     def cleanup_stale_rooms(self, token: str) -> None:
         rooms = http_json("GET", self.base + "/api/live/rooms?limit=50").get("items", [])
         for room in rooms:
-            if room.get("status") == "live" and room.get("title") == "H32 基线":
+            title = str(room.get("title") or "")
+            if room.get("status") == "live" and title.startswith("H34 AB"):
                 try:
                     http_json("POST", f"{self.base}/api/live/{room['id']}/end", {}, token)
                     print(f"[setup] 结束上次遗留房间 {room['id']}")
@@ -300,14 +416,15 @@ class Bench:
         self.token = token
         self.cleanup_stale_rooms(token)
         data = http_json("POST", self.base + "/api/live/rooms",
-                         {"title": "H32 基线"}, token)
+                         {"title": f"H34 AB {self.ingest}"}, token)
         room_id = int(data["session"]["id"])
-        print(f"[setup] 隔离直播间 id={room_id}（host={USER_HOST}，path={self.args.path}）")
+        print(f"[setup] 隔离直播间 id={room_id}（ingest={self.ingest}，path={self.path}）")
         return room_id
 
     def end_room(self) -> None:
-        if not self.room_id or not self.token:
+        if not self.room_id or not self.token or self.room_ended:
             return
+        self.room_ended = True
         try:
             http_json("POST", f"{self.base}/api/live/{self.room_id}/end", {}, self.token)
             print(f"[teardown] 已结束房间 {self.room_id}")
@@ -317,18 +434,22 @@ class Bench:
     # -- 推流
     async def start_ffmpeg(self) -> None:
         args = self.args
-        rtmp = f"rtmp://127.0.0.1:1935/{args.path}"
+        w, h = self.video_w, self.video_h
+        rtmp = f"rtmp://127.0.0.1:1935/{self.path}"
+        vf = (
+            f"drawbox=x=0:y={h - 40}:w={w}:h=40:color=black@1:thickness=fill,"
+            f"drawtext=text=█:fontsize=40:fontcolor=white:"
+            f"x=mod(t*{w / 30.0:.5f}\\,{w}):y={h - 42},"
+            f"drawtext=text='%{{localtime\\:%T}}':fontsize=48:fontcolor=white:"
+            f"x=16:y=40:box=1:boxcolor=black@0.6"
+        )
         cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-re",
-            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+            "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate=30",
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-            "-vf", "drawbox=x=0:y=340:w=640:h=20:color=black@1:thickness=fill,"
-                   "drawtext=text=█:fontsize=20:fontcolor=white:"
-                   "x=mod(t*21.33333\\,640):y=338,"
-                   "drawtext=text='%{localtime\\:%T}':fontsize=42:fontcolor=white:"
-                   "x=16:y=40:box=1:boxcolor=black@0.6",
+            "-vf", vf,
             "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
-            "-g", "30", "-b:v", "800k", "-c:a", "aac", "-b:a", "64k",
+            "-g", "30", "-b:v", "1500k", "-c:a", "aac", "-b:a", "64k",
             "-t", str(args.stream_seconds),
             "-progress", "pipe:1", "-stats_period", "0.1",
             "-f", "flv", rtmp,
@@ -362,7 +483,7 @@ class Bench:
 
         self.progress_task = asyncio.create_task(read_progress())
         # 等 MediaMTX 出 master playlist（直连 8888，测 MediaMTX 就绪；前端走 30080 /hls）
-        direct = f"http://127.0.0.1:8888/{args.path}/index.m3u8"
+        direct = f"http://127.0.0.1:8888/{self.path}/index.m3u8"
         deadline = loop.time() + 25
         ready_at = None
         while loop.time() < deadline:
@@ -387,11 +508,130 @@ class Bench:
         if self.progress_task:
             self.progress_task.cancel()
 
+    # -- 入站分派 / WHIP
+    async def start_stream(self, browser) -> None:
+        if self.ingest == "rtmp":
+            await self.start_ffmpeg()
+        elif self.ingest == "whip":
+            await self.start_whip(browser)
+        else:
+            raise RuntimeError(f"未知入站方式 {self.ingest}")
+
+    async def stop_stream(self) -> None:
+        if self.ingest == "rtmp":
+            self.stop_ffmpeg()
+        else:
+            await self.stop_whip()
+
+    async def start_whip(self, browser) -> None:
+        loop = asyncio.get_running_loop()
+        self.whip_ctx = await browser.new_context()
+        page = await self.whip_ctx.new_page()
+        self.whip_page = page
+        page.on("pageerror", lambda exc: print(f"[whip] pageerror: {exc}"))
+        await page.set_content(
+            "<!doctype html><meta charset='utf-8'><title>H34 WHIP push</title><body></body>")
+        whip_url = f"{WHIP_BASE}/{self.path}/whip"
+        res = await page.evaluate(WHIP_PUSH_JS, {
+            "whipUrl": whip_url, "width": self.video_w, "height": self.video_h, "fps": 30,
+        })
+        self.whip_info = res
+        if not res.get("ok"):
+            raise RuntimeError(f"WHIP 推流失败：{res}")
+        self.stream_kind = "whip"
+        # 页面 epoch0 = 媒体时间 0 的墙钟；换算成与 loop.time 同源的 monotonic 原点。
+        self.t0_epoch = float(res["epoch0"])
+        self.t0 = loop.time() - (time.time() - self.t0_epoch)
+        print(f"[stream] WHIP {whip_url} -> {res['status']}，pc={res['pcState']}，"
+              f"{self.video_w}x{self.video_h}@30，t0 已校准（epoch0={self.t0_epoch:.3f}）")
+        direct = f"http://127.0.0.1:8888/{self.path}/index.m3u8"
+        deadline = loop.time() + 25
+        ready_at = None
+        while loop.time() < deadline:
+            try:
+                if http_status(direct, timeout=2) == 200:
+                    ready_at = loop.time()
+                    break
+            except Exception:  # noqa: BLE001
+                pass
+            await asyncio.sleep(0.15)
+        if ready_at is None:
+            raise RuntimeError("WHIP 25s 内 MediaMTX 未产出 HLS master")
+        self.results["meta"]["hls_ready_ms"] = round((ready_at - self.t0) * 1000, 1)
+        print(f"[stream] HLS master 就绪（推流后 {self.results['meta']['hls_ready_ms']:.0f}ms）")
+
+    async def stop_whip(self) -> None:
+        try:
+            if self.whip_page:
+                await self.whip_page.evaluate(
+                    "() => { const w=window.__h34Whip; if (w) { clearInterval(w.timer);"
+                    " w.pc.close(); w.stream.getTracks().forEach(t => t.stop()); } }")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[warn] WHIP 页面停止失败：{exc}")
+        if self.whip_ctx:
+            await self.whip_ctx.close()
+        self.whip_ctx = None
+        self.whip_page = None
+
+    async def whip_stats(self) -> dict:
+        if not self.whip_page:
+            return {}
+        try:
+            return await self.whip_page.evaluate("""async () => {
+              const w = window.__h34Whip;
+              if (!w) return {};
+              const stats = await w.pc.getStats();
+              const out = {state: w.pc.connectionState, frames: w.getFrames(),
+                           width: w.width, height: w.height};
+              stats.forEach(s => {
+                if (s.type === 'outbound-rtp' && s.kind === 'video') {
+                  out.bytesSent = s.bytesSent; out.framesEncoded = s.framesEncoded;
+                  out.framesPerSecond = s.framesPerSecond;
+                }
+                if (s.type === 'codec' && s.mimeType) out.codec = s.mimeType;
+                if (s.type === 'candidate-pair' && s.state === 'succeeded'
+                    && s.nominated) out.rtt = s.currentRoundTripTime;
+              });
+              return out;
+            }""")
+        except Exception as exc:  # noqa: BLE001
+            return {"err": str(exc)[:120]}
+
+    def grab_playlist(self, tag: str) -> dict:
+        out = {}
+        for name, url in (
+            ("master", f"http://127.0.0.1:8888/{self.path}/index.m3u8"),
+            ("variant", f"http://127.0.0.1:8888/{self.path}/video1_stream.m3u8"),
+        ):
+            try:
+                with urllib.request.urlopen(url, timeout=3) as resp:
+                    text = resp.read().decode("utf-8", "replace")
+            except Exception as exc:  # noqa: BLE001
+                out[name] = {"url": url, "error": str(exc)[:160], "gap": None}
+                continue
+            seq = ""
+            for line in text.splitlines():
+                if line.startswith("#EXT-X-MEDIA-SEQUENCE:"):
+                    seq = line.split(":", 1)[1].strip()
+            out[name] = {"url": url, "text": text, "gap": text.count("#EXT-X-GAP"),
+                         "media_sequence": seq, "segments": text.count("#EXTINF")}
+        dest = Path(self.args.runtime_dir) / f"playlist-{self.ingest}-{tag}.m3u8"
+        try:
+            dest.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+        master = out.get("master", {})
+        variant = out.get("variant", {})
+        print(f"[playlist] {self.ingest}/{tag}: master gap={master.get('gap')} "
+              f"seq={master.get('media_sequence')}；variant gap={variant.get('gap')} "
+              f"seg={variant.get('segments')}")
+        return out
+
     def cleanup_media(self) -> None:
         # 只删本脚本自己的 bench path 产物（MediaMTX hlsDirectory 下），
         # 不碰用户 live/demo 与其他 path。
-        target = APP / "data/media/live" / self.args.path
-        if target.exists() and str(target).endswith("/" + self.args.path):
+        target = APP / "data/media/live" / self.path
+        if target.exists() and str(target).endswith("/" + self.path):
             shutil.rmtree(target, ignore_errors=True)
             print(f"[teardown] 清理切片 {target}")
 
@@ -402,6 +642,10 @@ class Bench:
             await ctx.add_init_script(
                 f"try {{ sessionStorage.setItem('douyin_token', {json.dumps(token)});"
                 f" localStorage.setItem('douyin_token', {json.dumps(token)}); }} catch (e) {{}}")
+        if self.args.hls_sync_count:
+            await ctx.add_init_script(
+                "window.__h34HlsExtra = {liveSyncDurationCount: "
+                + str(int(self.args.hls_sync_count)) + "};")
         await ctx.add_init_script(HLS_HOOK_JS)
         return ctx
 
@@ -416,6 +660,7 @@ class Bench:
         args = self.args
         if self.t0 is None:
             raise RuntimeError("A 前置失败：推流 t0 未就绪")
+        before = self.grab_playlist("before")
         ctx = await self.new_context(browser)
         page = await ctx.new_page()
         try:
@@ -447,7 +692,8 @@ class Bench:
                        if media_t is not None and self.t0 else None)
                 ok = (e2e is not None and info["ct"] > 0 and not info["paused"]
                       and 0 < e2e < 15000)
-                self.check(ok, f"A#{i} ct={info['ct']:.2f} media={media_t} e2e={e2e}")
+                self.check(ok, f"A[{self.ingest}]#{i} ct={info['ct']:.2f} "
+                               f"media={media_t} e2e={e2e}")
                 raw_samples.append({"ct": round(info["ct"], 3),
                                      "mediaMod": (round(info["mediaMod"], 3)
                                                   if info.get("mediaMod") is not None else None),
@@ -460,13 +706,18 @@ class Bench:
                 if info["lat"] is not None:
                     hls_samples.append(round(info["lat"] * 1000, 1))
                 lat_ms = info["lat"] * 1000 if info["lat"] is not None else None
-                print(f"[A] #{i} media={media_t if media_t is None else f'{media_t:6.2f}'}s "
+                print(f"[A:{self.ingest}] #{i} media={media_t if media_t is None else f'{media_t:6.2f}'}s "
                       f"e2e={(f'{e2e:7.1f}' if e2e is not None else '    n/a')}ms "
                       f"hls.latency={(f'{lat_ms:7.1f}' if lat_ms is not None else '    n/a')}ms")
                 await asyncio.sleep(1.0)
             shot_epoch = time.time()
-            await page.screenshot(path=str(Path(args.runtime_dir) / "a_latency_sample.png"))
-            self.results["A_latency"] = {
+            shot_name = f"a_latency_{self.ingest}.png"
+            await page.screenshot(path=str(Path(args.runtime_dir) / shot_name))
+            after = self.grab_playlist("after")
+            whip = await self.whip_stats() if self.ingest == "whip" else {}
+            entry = {
+                "ingest": self.ingest, "path": self.path,
+                "video": f"{self.video_w}x{self.video_h}@30",
                 "n": len(samples), "samples_ms": samples,
                 "median_ms": round(statistics.median(samples), 1) if samples else None,
                 "p50_ms": round(pct(samples, 50), 1) if samples else None,
@@ -475,13 +726,18 @@ class Bench:
                 "max_ms": max(samples) if samples else None,
                 "hls_latency_median_ms": (round(statistics.median(hls_samples), 1)
                                           if hls_samples else None),
-                "method": "t_shot - t0 - media_t（画面顶部进度条像素解码，"
+                "method": "t_shot - t0 - media_t（画面底部进度条像素解码，"
                           "media mod 30s；currentTime 仅用于选整周）",
-                "screenshot": str(Path(args.runtime_dir) / "a_latency_sample.png"),
+                "screenshot": str(Path(args.runtime_dir) / shot_name),
                 "screenshot_epoch": round(shot_epoch, 3),
                 "t0_epoch": self.t0_epoch,
+                "hls_ready_ms": self.results["meta"].get("hls_ready_ms"),
+                "whip": whip,
+                "playlist_before": before, "playlist_after": after,
                 "raw_samples": raw_samples,
             }
+            self.results["A_ab"][self.ingest] = entry
+            self.results["A_latency"] = entry
         finally:
             await ctx.close()
 
@@ -715,11 +971,23 @@ class Bench:
         r = self.results
         a, b, e = r["A_latency"], r["B_first_frame"], r["E_chat"]
         print("\n" + "=" * 78)
-        print("H32 直播性能基线")
+        print("H32 直播性能基线 + H34 入站 A/B")
         print("=" * 78)
-        print(f"A 采集→显示      中位 {fmt_ms(a.get('median_ms'))} ms  "
-              f"(P95 {fmt_ms(a.get('p95_ms'))} ms, hls.latency 中位 "
-              f"{fmt_ms(a.get('hls_latency_median_ms'))} ms, n={a.get('n')})")
+        ab = r.get("A_ab") or {}
+        if ab:
+            for ing, item in ab.items():
+                variant = ((item.get("playlist_after") or {}).get("variant") or {})
+                print(f"A[{ing:4s}] 采集→显示 中位 {fmt_ms(item.get('median_ms'))} ms  "
+                      f"(P95 {fmt_ms(item.get('p95_ms'))} ms, hls.latency 中位 "
+                      f"{fmt_ms(item.get('hls_latency_median_ms'))} ms, n={item.get('n')}, "
+                      f"variant GAP={variant.get('gap')})")
+            if "rtmp" in ab and "whip" in ab:
+                delta = (ab["rtmp"].get("median_ms") or 0) - (ab["whip"].get("median_ms") or 0)
+                print(f"A Δ(RTMP-WHIP)  {delta:+.1f} ms")
+        else:
+            print(f"A 采集→显示      中位 {fmt_ms(a.get('median_ms'))} ms  "
+                  f"(P95 {fmt_ms(a.get('p95_ms'))} ms, hls.latency 中位 "
+                  f"{fmt_ms(a.get('hls_latency_median_ms'))} ms, n={a.get('n')})")
         print(f"B 首帧时间       中位 {fmt_ms(b.get('median_ms'))} ms  "
               f"(min {fmt_ms(b.get('min_ms'))} / max {fmt_ms(b.get('max_ms'))} ms)")
         for c in r["C_concurrency"]:
@@ -753,34 +1021,59 @@ async def run(args) -> int:
     bench = Bench(args)
     started = time.monotonic()
     server_proc = None
+    ingests = {"rtmp": ["rtmp"], "whip": ["whip"], "both": ["rtmp", "whip"]}[args.ingest]
     try:
         server_proc, reused = ensure_server(args)
-        bench.room_id = bench.create_room()
         head = subprocess.run(["git", "-C", str(REPO), "log", "-1", "--oneline"],
                               capture_output=True, text=True).stdout.strip()
         bench.results["meta"] = {
             "generated_at": now_iso(), "head": head, "base": args.base,
-            "hls_url": args.hls_url, "path": args.path, "room_id": bench.room_id,
+            "ingest": args.ingest, "paths": {}, "video": args.video_size,
             "host": USER_HOST, "reused_server": reused,
             "python": sys.version.split()[0], "playwright": "1.64.1",
             "prod_healthz": PROD_HEALTHZ,
         }
-        await bench.start_ffmpeg()
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True, args=[
                 "--no-sandbox", "--disable-dev-shm-usage",
                 "--autoplay-policy=no-user-gesture-required",
                 "--disable-background-timer-throttling",
                 "--disable-renderer-backgrounding",
+                "--disable-backgrounding-occluded-windows",
                 "--mute-audio",
             ])
             try:
-                await bench.run_a(browser)
-                await bench.run_b(browser)
-                for n in args.concurrency:
-                    bench.results["C_concurrency"].append(await bench.run_c(browser, n))
-                bench.run_d()
-                await bench.run_e(browser)
+                for ing in ingests:
+                    bench.ingest = ing
+                    if args.path:
+                        bench.path = args.path
+                    elif args.ingest == "rtmp" and ing == "rtmp":
+                        bench.path = DEFAULT_PATH
+                    else:
+                        bench.path = args.rtmp_path if ing == "rtmp" else args.whip_path
+                    bench.hls_url = args.hls_url or f"/hls/{bench.path}/index.m3u8"
+                    bench.room_id = 0
+                    bench.room_ended = False
+                    bench.t0 = None
+                    bench.t0_epoch = None
+                    bench.whip_info = {}
+                    bench.results["meta"]["paths"][ing] = bench.path
+                    print(f"\n===== A 组：{ing} 入站（path={bench.path}）=====")
+                    bench.room_id = bench.create_room()
+                    try:
+                        await bench.start_stream(browser)
+                        await bench.run_a(browser)
+                        if not args.only_a and ing == ingests[-1]:
+                            await bench.run_b(browser)
+                            for n in args.concurrency:
+                                bench.results["C_concurrency"].append(
+                                    await bench.run_c(browser, n))
+                            bench.run_d()
+                            await bench.run_e(browser)
+                    finally:
+                        await bench.stop_stream()
+                        bench.end_room()
+                        bench.cleanup_media()
             finally:
                 await browser.close()
         bench.results["meta"]["duration_s"] = round(time.monotonic() - started, 1)
@@ -804,11 +1097,19 @@ async def run(args) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="抖音直播性能基线（H32）")
+    parser = argparse.ArgumentParser(description="抖音直播性能基线（H32）+ 入站 A/B（H34）")
     parser.add_argument("--base", default=DEFAULT_BASE)
     parser.add_argument("--port", type=int, default=30193)
-    parser.add_argument("--path", default=DEFAULT_PATH)
-    parser.add_argument("--hls-url", default=f"/hls/{DEFAULT_PATH}/index.m3u8")
+    parser.add_argument("--ingest", choices=["rtmp", "whip", "both"], default="rtmp",
+                        help="入站方式；both 两组都跑 A（默认 rtmp 保持 H32 兼容）")
+    parser.add_argument("--only-a", action="store_true", help="只跑 A（跳过 B/C/D/E）")
+    parser.add_argument("--path", default=None, help="覆盖所有组的推流 path")
+    parser.add_argument("--rtmp-path", default=DEFAULT_RTMP_PATH)
+    parser.add_argument("--whip-path", default=DEFAULT_WHIP_PATH)
+    parser.add_argument("--hls-url", default=None)
+    parser.add_argument("--video-size", default=DEFAULT_VIDEO, help="WxH，两组同用（默认 1280x720）")
+    parser.add_argument("--hls-sync-count", type=int, default=0,
+                        help="覆盖播放器 hls.js liveSyncDurationCount（0=不覆盖，对照 H8 用 1）")
     parser.add_argument("--binary", default=str(DEFAULT_BINARY))
     parser.add_argument("--runtime-dir", default=str(DEFAULT_RUNTIME))
     parser.add_argument("--data-dir", default=str(DEFAULT_RUNTIME / "data"))
