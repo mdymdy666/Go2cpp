@@ -890,3 +890,11 @@
   覆盖多账号/刷新/误操作/一致性，跑 fuzz_human + ui_matrix + e2e 基线，P0/P1 当场修。
 - 定时任务 `schedule-cc389cef`：12 分钟一轮；本轮无新 commit（等 H38 产出）。
 - 服务状态：30080 GMP、MediaMTX、TLS 代理 30081、隧道 30001/30003 均正常（22:2x 恢复后未变）。
+
+## H38 首轮发现（进行中，2026-12-03 23:2x）
+
+- H38 已写 `scripts/fuzz_user.py`（1479 行，未提交），并**已定位并修复 1 个用户态 bug**：
+  `VideoJson` 缺少 **`author_following`** 字段——视频详情/列表拿不到「是否已关注作者」，
+  前端关注按钮状态在跨页/刷新后可能不一致（一致性类 bug）。
+  改动：`handlers.cpp` +51/−?（`VideoJson` 增参 + `FollowingLookup` 查询）、`app.js`、`index.html`（bump）。
+- 待 H38 提交并出报告（含 P0/P1/P2 清单与回归数字）。
