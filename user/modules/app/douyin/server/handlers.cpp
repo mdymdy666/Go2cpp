@@ -1,7 +1,9 @@
 #include "server/handlers.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -846,6 +848,233 @@ std::string DirectMessageJson(const DirectMessage& message) {
            ",\"created_at\":" + std::to_string(message.created_at) + "}";
 }
 
+/// @brief G1：shell 单引号转义（与 media/media_pipeline.cpp 同款，供 popen 调 ffmpeg）。
+std::string ReplayShellQuote(const std::string& value) {
+    std::string out = "'";
+    for (const char ch : value) {
+        if (ch == '\'') {
+            out += "'\\''";
+        } else {
+            out += ch;
+        }
+    }
+    out += '\'';
+    return out;
+}
+
+/// @brief 同步执行 argv（ffmpeg concat/remux）；失败时把输出尾部写 error。
+bool RunReplayCommand(const std::vector<std::string>& argv, std::string* error) {
+    std::string command;
+    for (const auto& part : argv) {
+        if (!command.empty()) {
+            command += ' ';
+        }
+        command += ReplayShellQuote(part);
+    }
+    command += " 2>&1";
+    FILE* pipe = popen(command.c_str(), "r");
+    if (pipe == nullptr) {
+        if (error != nullptr) {
+            *error = "popen 失败";
+        }
+        return false;
+    }
+    std::string output;
+    std::array<char, 512> buffer{};
+    while (std::fgets(buffer.data(), static_cast<int>(buffer.size()), pipe) != nullptr) {
+        output += buffer.data();
+    }
+    const int status = pclose(pipe);
+    if (status != 0) {
+        if (error != nullptr) {
+            *error = "命令失败(status=" + std::to_string(status) + "): " +
+                     output.substr(0, 300);
+        }
+        return false;
+    }
+    return true;
+}
+
+/// @brief G1：MediaMTX recordPath 的 %path 展开目录。
+/// 优先房间级 live/<session_id>（按房间推流的未来形态），回退前端当前默认的 live/demo。
+std::vector<std::string> ReplayRecordDirs(const std::string& data_dir,
+                                          std::int64_t session_id) {
+    std::vector<std::string> dirs;
+    dirs.push_back(data_dir + "/media/replays/live/" + std::to_string(session_id));
+    dirs.push_back(data_dir + "/media/replays/live/demo");
+    return dirs;
+}
+
+/// @brief 收集一场直播的录制分段：开播前 10 秒内更新的 .mp4，按文件名升序（时间序）。
+std::vector<std::string> CollectReplaySegments(const std::string& dir,
+                                               std::int64_t started_at) {
+    std::vector<std::string> segments;
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) {
+        return segments;
+    }
+    const std::time_t now = std::time(nullptr);
+    const long long max_age =
+        static_cast<long long>(now >= started_at ? now - started_at : 0) + 10;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (ec) {
+            break;
+        }
+        std::error_code file_ec;
+        if (!entry.is_regular_file(file_ec) || file_ec) {
+            continue;
+        }
+        if (entry.path().extension() != ".mp4") {
+            continue;
+        }
+        const auto age = std::chrono::duration_cast<std::chrono::seconds>(
+                             fs::file_time_type::clock::now() -
+                             entry.last_write_time(file_ec))
+                             .count();
+        if (file_ec || age > max_age) {
+            continue;
+        }
+        segments.push_back(entry.path().string());
+    }
+    std::sort(segments.begin(), segments.end());
+    return segments;
+}
+
+/// @brief G1：把 MediaMTX 的 fmp4 分段合并成可播回放（-c copy + faststart）并插入 videos。
+/// @return 回放 videos.id；0 = 没有录制/太短/生成失败（error 带原因）。
+std::int64_t GenerateLiveReplay(Dao& dao, const std::string& data_dir,
+                                const LiveSession& session, std::string* error) {
+    auto fail = [error](const std::string& message) {
+        if (error != nullptr) {
+            *error = message;
+        }
+        return static_cast<std::int64_t>(0);
+    };
+    const std::int64_t existing = dao.GetLiveReplayVideoId(session.id);
+    if (existing > 0) {
+        return existing;
+    }
+
+    std::vector<std::string> candidates;
+    for (const std::string& dir : ReplayRecordDirs(data_dir, session.id)) {
+        candidates = CollectReplaySegments(dir, session.started_at);
+        if (!candidates.empty()) {
+            break;
+        }
+    }
+    if (candidates.empty()) {
+        return fail("no_recording");
+    }
+
+    // 逐段 ffprobe：MediaMTX 停止推流时最后一段可能只有半秒，太短/损坏的段直接跳过。
+    MediaPipeline media;
+    std::vector<std::string> segments;
+    for (const std::string& path : candidates) {
+        MediaProbe probe;
+        std::string probe_error;
+        if (!media.Probe(path, &probe, &probe_error)) {
+            continue;
+        }
+        if (probe.duration_seconds < 0.05) {
+            continue;
+        }
+        segments.push_back(path);
+    }
+    if (segments.empty()) {
+        return fail("no_playable_segment");
+    }
+
+    const std::int64_t epoch = static_cast<std::int64_t>(std::time(nullptr));
+    const std::string stem =
+        "replay_" + std::to_string(session.id) + "_" + std::to_string(epoch);
+    const std::string videos_dir = data_dir + "/media/videos";
+    const std::string covers_dir = data_dir + "/media/covers";
+    std::error_code ec;
+    fs::create_directories(videos_dir, ec);
+    fs::create_directories(covers_dir, ec);
+    const std::string output = videos_dir + "/" + stem + ".mp4";
+    const std::string cover = covers_dir + "/" + stem + ".jpg";
+
+    if (segments.size() == 1) {
+        const std::vector<std::string> argv = {
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-i", segments.front(), "-c", "copy", "-movflags", "+faststart", output};
+        if (!RunReplayCommand(argv, error)) {
+            return 0;
+        }
+    } else {
+        const std::string list_path =
+            data_dir + "/media/replays/.concat_" + stem + ".txt";
+        {
+            std::ofstream list(list_path);
+            if (!list) {
+                return fail("concat_list_failed");
+            }
+            for (const std::string& path : segments) {
+                list << "file '" << path << "'\n";
+            }
+        }
+        const std::vector<std::string> argv = {
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "concat", "-safe", "0", "-i", list_path,
+            "-c", "copy", "-movflags", "+faststart", output};
+        const bool ok = RunReplayCommand(argv, error);
+        fs::remove(list_path, ec);
+        if (!ok) {
+            return 0;
+        }
+    }
+
+    MediaProbe out_probe;
+    std::string probe_error;
+    if (!media.Probe(output, &out_probe, &probe_error)) {
+        fs::remove(output, ec);
+        return fail("probe_output_failed: " + probe_error);
+    }
+    const std::int64_t duration_ms =
+        static_cast<std::int64_t>(out_probe.duration_seconds * 1000.0);
+    // 需求：时长 < 2s 视为太短，不生成回放（避免误点结束产生 0 秒垃圾条目）。
+    if (duration_ms < 2000) {
+        fs::remove(output, ec);
+        return fail("too_short");
+    }
+    if (!media.ExtractCover(output, cover, 0.1, error)) {
+        fs::remove(output, ec);
+        return 0;
+    }
+
+    NewVideo input;
+    input.author_id = session.host_id;
+    input.title = "直播回放：" + session.title;
+    input.description = "直播回放";
+    input.video_path = "media/videos/" + stem + ".mp4";
+    input.cover_path = "media/covers/" + stem + ".jpg";
+    input.duration_ms = duration_ms;
+    input.kind = "replay";
+    input.width = out_probe.width > 0 ? out_probe.width : 640;
+    input.height = out_probe.height > 0 ? out_probe.height : 360;
+    input.has_audio = out_probe.has_audio;
+    input.audio_codec = (out_probe.has_audio && !out_probe.audio_codec.empty())
+                            ? out_probe.audio_codec
+                            : "aac";
+    input.status = "published";
+    input.transcode_status = "done";
+    input.original_path = input.video_path;
+
+    std::string create_error;
+    const auto video = dao.CreateVideo(input, &create_error);
+    if (!video) {
+        fs::remove(output, ec);
+        fs::remove(cover, ec);
+        return fail("create_video_failed: " + create_error);
+    }
+    std::string link_error;
+    if (!dao.LinkLiveReplay(session.id, video->id, &link_error)) {
+        // 视频已落库（主页可见），保留文件与记录，只是结束页拿不到 replay_id。
+        return fail("link_replay_failed: " + link_error);
+    }
+    return video->id;
+}
 
 std::string LiveSessionJson(const LiveSession& session) {
     return "{\"id\":" + std::to_string(session.id) +
@@ -857,7 +1086,8 @@ std::string LiveSessionJson(const LiveSession& session) {
            ",\"started_at\":" + std::to_string(session.started_at) +
            ",\"ended_at\":" + std::to_string(session.ended_at) +
            ",\"viewer_count\":" + std::to_string(session.viewer_count) +
-           ",\"message_count\":" + std::to_string(session.message_count) + "}";
+           ",\"message_count\":" + std::to_string(session.message_count) +
+           ",\"replay_id\":" + std::to_string(session.replay_video_id) + "}";
 }
 
 std::string LiveViewerJson(const LiveViewer& viewer) {
@@ -3629,10 +3859,28 @@ void Api::Register(Router& router) {
                                         "结束直播失败（仅主播可结束且需直播中）");
                    }
                    const auto session = dao().GetLiveSession(session_id);
+                   // G1：结束直播即把 MediaMTX 录制转成回放并写 videos（失败不阻塞结束）。
+                   std::int64_t replay_id = 0;
+                   std::string replay_error;
+                   if (session) {
+                       replay_id = GenerateLiveReplay(dao(), m_data_dir, *session,
+                                                      &replay_error);
+                       if (replay_id == 0 && !replay_error.empty()) {
+                           std::fprintf(
+                               stderr,
+                               "[douyin] 直播回放未生成 session=%lld: %s\n",
+                               static_cast<long long>(session_id),
+                               replay_error.c_str());
+                       }
+                   }
+                   const auto refreshed = dao().GetLiveSession(session_id);
                    return Json(http::Status::Ok,
-                               "{\"ok\":true,\"session\":" +
-                                   (session ? LiveSessionJson(*session)
-                                            : std::string("null")) + "}");
+                               "{\"ok\":true,\"has_replay\":" +
+                                   std::string(replay_id > 0 ? "true" : "false") +
+                                   ",\"replay_id\":" + std::to_string(replay_id) +
+                                   ",\"session\":" +
+                                   (refreshed ? LiveSessionJson(*refreshed)
+                                              : std::string("null")) + "}");
                });
 
     // 观众心跳（L2）：同用户重复 join 只刷新 last_seen，不增计数。
