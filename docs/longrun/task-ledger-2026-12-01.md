@@ -706,3 +706,16 @@
 - 结论：**30080 切换到 GMP + H22 内存泄漏修复后，全量功能回归零失败**。
 - 唯一需要补的是数据（60 条视频标签，已补）与测试环境假设（无直播流时观众 HLS 404，已按环境处理）。
 - 待办：H31 基座使用度审计报告（douyin 各层用了哪些基座模块、还剩什么没接、哪些不该接）。
+
+## 公网恢复 + 数据清理 + 基座采用度（2026-12-03 19:3x）
+
+- **公网 30001 一度不可用**（TLS handshake timeout）：根因是**服务器上残留的 sshd 会话（pid 41805）仍占用 30001**，
+  客户端隧道进程已死但服务端未回收；新隧道报 `remote port forwarding failed for listen port 30001`。
+- 修复：`kill -9 41805`（服务器侧）→ 重建 `ssh -R 0.0.0.0:30001:127.0.0.1:30081` → **公网全部 200**
+  （`/`、`/healthz`、`/api/feed`、`/api/live/rooms`、`/static/app.js`）。
+- **数据污染清理**：`e2e_flow.py` 往主库写了一条 E2E 视频（id 250），已在公网 feed 首屏出现 → 软删 1 条，published 回到 **60 条真实素材**。
+- **H31（`8af9f257`）douyin 基座采用度审计**：报告 `docs/reports/douyin-base-adoption-2026-12-03.md`（64 行）：
+  - 主链路 100% 基座化，总体 **16/22 = 72.7%**（层均 81.0%，媒体层不计）；
+  - **不该接**：转码 4×std::thread（H22 实测 M churn 会涨 RSS）、SSE（前端 EventSource=0）、TLS（基座只有客户端）、WS（0 使用）；
+  - **值得接**：`security.cpp` 自写 SHA-256/base64url → 基座 `hash/sha256` + `encoding/base64`（成本低、安全收益）；
+  - **可选低优先**：config/logging；**高成本暂缓**：71 处手写 JSON。
