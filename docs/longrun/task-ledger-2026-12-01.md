@@ -797,3 +797,13 @@
   3. H8 的墙钟口径差异。
 - **WHIP 推流必须 `setCodecPreferences(H264)`**：默认协商 VP8 会让 MediaMTX HLS muxer 直接销毁（`unsupported codec`）。
 - **下一步**：H33 的 WHEP 播放器落地后，HLS 延迟不再是观众主路径（WebRTC 300–500ms）；若仍需压 HLS，再做「播放器配置二分」。
+
+## 公网 WHEP 端到端收流验证通过（2026-12-03 20:2x）
+
+- 方法：ffmpeg 推流 `live/whep-e2e`（720p/900kbps）→ headless Chromium 在 `https://8.148.80.173:30001` 页面上
+  建 `RTCPeerConnection`（recvonly）→ `POST /whep/live/whep-e2e/whep` → setRemoteDescription → 等首帧。
+- 结果（`whep_e2e`）：
+  `ok=true, status=201, pcState=connected, iceState=connected, videoWidth=1280, videoHeight=720, firstFrameMs=1495`
+- 结论：**公网观众经 TCP ICE 30003（SSH 隧道）可真实收流**，720p，首帧 1495ms（含 ICE 握手/SDP 交换）。
+- 意义：H33 前端播放器落地后，观众端可从 HLS（2.0s 缓冲）切到 WebRTC；首帧目标 <1.5s 刚好达标（1495ms），
+  热连接应更快。
