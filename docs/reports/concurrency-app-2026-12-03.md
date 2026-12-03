@@ -24,7 +24,8 @@
 ## 5. 验证（WSL2 Ubuntu 24.04 / Release）
 - 编译：`.build-h21-app` 的 `go2cpp_app` + `app_test_connection` + `app_test_a2`：0 error 0 warning（-Werror）；`.build-gmp --target douyin`：Built target。
 - 单测：`app_test_connection = checks=208 failures=0`；`app_test_a2 = checks=214597 failures=0`（连跑 3 次均 0）。
-- 抽压（新增 `h21_stress`，50 发送线程 + 单 IO owner）：3/3 PASS，`kv_ok=2000/2000`、`end_streams=50/50`、`seq_bad=0`（同流 100 块帧序）、`protocol_errors=0`。
+- 抽压（`tests/app/h21_stress.cpp`，50 发送线程 + 单 IO owner）：3/3 PASS，`kv_ok=2000/2000`、`end_streams=50/50`、`seq_bad=0`（同流 100 块帧序）、`protocol_errors=0`。
+- 复跑：`g++ -std=c++17 -O2 -pthread -I include tests/app/h21_stress.cpp .build-h21-app/libgo2cpp_app.a -L.build-h21-app -Wl,-rpath,$PWD/.build-h21-app -lgo2cpp_network -lgo2cpp_sync -lgo2cpp_net_addr -lgo2cpp_io -lgo2cpp_context -lgo2cpp_error -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_log -lgo2cpp_platform -lgo2cpp_hash -o /tmp/h21_stress`（变异靶把源文件换成 `h21_guard.cpp`）。
 - 回归：`verify_concurrency_safety.py --skip-soak` = `checks=9 failures=0`；`verify_live_concurrency.py` = `checks=28 failures=0`。
 ## 6. 变异（改回锁内直接 WriteAll）
 - 变异：`[guard] VIOLATION: WriteAll from non-IO thread` ×5100 + `[guard] TIMEOUT data=0/5000 end=0/50 violations=5100`（20s 卡死）。
