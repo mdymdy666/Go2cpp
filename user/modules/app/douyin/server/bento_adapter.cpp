@@ -26,6 +26,7 @@
 
 #include "go2cpp/bento/net/http_server.hpp"
 #include "go2cpp/network/http.hpp"
+#include "go2cpp/sync.hpp"
 #include "model/models.h"
 #include "server/http_types.h"
 #include "store/database.h"
@@ -143,25 +144,32 @@ private:
 /// DEFERRED 事务升级写锁时拿到 SQLITE_BUSY（压测实测评论 400 / 上传 500）。
 /// 读请求不加锁，保持并发；写请求单条事务通常 <1 ms，串行化代价远小于
 /// 让业务层处理 BUSY 重试。
+///
+/// 锁改用 `go2cpp::sync::Mutex`：bento worker 是普通线程，等待走原生阻塞，
+/// 与 std::mutex 语义一致；与 GMP 连接层共用同一实现约定，且等待者可 park。
 ghttp::Response HandleRequest(const ghttp::Request& request, Router& router,
-                              const StaticSite& site, DatabasePool* pool) {
+                              const StaticSite& site, DatabasePool* pool,
+                              go2cpp::sync::Mutex& write_mutex) {
     http::Request dto_request = ToDtoRequest(request);
     http::Response dto_response;
     bool handled = false;
-    // 读请求（GET/HEAD）从连接池借一条独立 sqlite3 连接：WAL 多读并发，
-    // 不再被写锁串行化；写请求仍持全局写锁（WAL 单写者，且与转码回写互斥）。
-    const bool read_only = request.method == ghttp::Method::Get ||
-                           request.method == ghttp::Method::Head;
-    DatabasePool::Lease lease;
-    std::unique_ptr<DatabasePool::Scope> scope;
-    std::unique_lock<std::mutex> write_lock(GlobalDbMutex(), std::defer_lock);
-    if (read_only && pool != nullptr) {
-        lease = pool->Acquire();
-        scope = std::make_unique<DatabasePool::Scope>(lease);
-    } else {
-        write_lock.lock();
+    {
+        // 读请求（GET/HEAD）从连接池借一条独立 sqlite3 连接：WAL 多读并发；
+        // 写请求串行化主连接。锁只包 handler，静态文件/404 在锁外。
+        const bool read_only = request.method == ghttp::Method::Get ||
+                               request.method == ghttp::Method::Head;
+        DatabasePool::Lease lease;
+        std::unique_ptr<DatabasePool::Scope> scope;
+        std::unique_lock<go2cpp::sync::Mutex> write_lock(write_mutex,
+                                                        std::defer_lock);
+        if (read_only && pool != nullptr) {
+            lease = pool->Acquire();
+            scope = std::make_unique<DatabasePool::Scope>(lease);
+        } else {
+            write_lock.lock();
+        }
+        handled = router.Dispatch(dto_request, &dto_response);
     }
-    handled = router.Dispatch(dto_request, &dto_response);
     if (handled) {
         return ToBentoResponse(std::move(dto_response));
     }
@@ -210,8 +218,11 @@ int Serve(const ServerConfig& config, Router& router, std::string* error) {
     }
 
     DatabasePool* pool = config.pool;
-    server.OnRequest([&router, &site, pool](const ghttp::Request& request) {
-        return HandleRequest(request, router, site, pool);
+    // 写请求串行化用基座 sync::Mutex（等待可 park）；生命周期覆盖 Stop 前全部请求。
+    go2cpp::sync::Mutex write_mutex;
+    server.OnRequest([&router, &site, pool, &write_mutex](
+                         const ghttp::Request& request) {
+        return HandleRequest(request, router, site, pool, write_mutex);
     });
 
 #if !defined(_WIN32)

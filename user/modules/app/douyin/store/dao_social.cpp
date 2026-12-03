@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "go2cpp/sync.hpp"
 #include "store/dao.h"
 
 namespace douyin {
@@ -714,7 +715,8 @@ bool Dao::AddNotification(std::int64_t user_id, std::string_view type,
 
 namespace {
 
-std::mutex g_social_schema_mutex;
+// G 内调用：用基座 sync::Mutex，等待时 park 而非阻塞 M。
+go2cpp::sync::Mutex g_social_schema_mutex;
 bool g_social_schema_ready = false;
 
 const char* kSocialSchema[] = {
@@ -914,7 +916,7 @@ bool EnsureReportsTargetTypes(storage::DB* db, std::string* error) {
 }  // namespace
 
 bool Dao::EnsureSocialSchema() {
-    std::lock_guard<std::mutex> lock(g_social_schema_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(g_social_schema_mutex);
     if (g_social_schema_ready) {
         return true;
     }
@@ -2047,13 +2049,14 @@ bool Dao::SaveTeenMode(std::int64_t user_id, bool enabled, int daily_limit_minut
 
 namespace {
 
-std::mutex g_engage_schema_mutex;
+// G 内调用：用基座 sync::Mutex，等待时 park 而非阻塞 M。
+go2cpp::sync::Mutex g_engage_schema_mutex;
 bool g_engage_schema_ready = false;
 
 }  // namespace
 
 bool Dao::EnsureEngageSchema() {
-    std::lock_guard<std::mutex> lock(g_engage_schema_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(g_engage_schema_mutex);
     if (g_engage_schema_ready) {
         return true;
     }
@@ -2403,7 +2406,8 @@ namespace {
 // 读请求走连接池并发执行，而惰性清理是一条 UPDATE（WAL 单写者）；1s 内只让
 // 一个连接尝试清理，避免每个 2s 轮询都去抢写锁。写入失败（BUSY）静默忽略，
 // 下次查询会重试，不影响读结果。
-std::mutex g_live_sweep_mutex;
+// G 内调用：用基座 sync::Mutex，等待时 park 而非阻塞 M。
+go2cpp::sync::Mutex g_live_sweep_mutex;
 std::int64_t g_live_sweep_last_ms = 0;
 
 }  // namespace
@@ -2412,7 +2416,7 @@ std::int64_t Dao::SweepStaleLiveSessions(int stale_seconds) {
     // H1：默认 100 分钟（6000s）。刷新/关页/断网都不结束直播，只有主播
     // 主动结束或心跳中断超过该阈值才由查询路径惰性标记 ended。
     if (stale_seconds <= 0) stale_seconds = 6000;
-    std::lock_guard<std::mutex> lock(g_live_sweep_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(g_live_sweep_mutex);
     const std::int64_t now_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch())
@@ -2511,7 +2515,7 @@ std::optional<LiveSession> Dao::CreateLiveSession(std::int64_t host_id,
         return std::nullopt;
     }
     // H1：先收口心跳超时的幽灵房，再判断该主播是否已有 live。
-    // 写请求在 HTTP 适配层已按 GlobalDbMutex 串行，这里无需额外事务；
+    // 写请求在 HTTP 适配层按主连接写锁（sync::Mutex）串行，这里无需额外事务；
     // 若未来放开并发写，SELECT + INSERT 需要 BEGIN IMMEDIATE 保护。
     SweepStaleLiveSessions();
     std::int64_t session_id = 0;
@@ -2790,7 +2794,8 @@ namespace {
 
 // L6：hidden_live_messages 懒建标记。schema.sql 与启动流程都会建表；这里再兜一层
 // 「旧 schema 文件 + 旧库」的查询路径，避免 ListLiveMessages 因表不存在返回空。
-std::mutex g_live_hide_schema_mutex;
+// G 内调用：用基座 sync::Mutex，等待时 park 而非阻塞 M。
+go2cpp::sync::Mutex g_live_hide_schema_mutex;
 bool g_live_hide_schema_ready = false;
 
 const char* kLiveHideSchema[] = {
@@ -2808,7 +2813,7 @@ const char* kLiveHideSchema[] = {
 }  // namespace
 
 bool Dao::EnsureLiveHideSchema(std::string* error) {
-    std::lock_guard<std::mutex> lock(g_live_hide_schema_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(g_live_hide_schema_mutex);
     if (g_live_hide_schema_ready) {
         return true;
     }

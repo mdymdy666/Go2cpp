@@ -45,6 +45,7 @@
 #include "go2cpp/network/io.hpp"
 #include "go2cpp/network/socket.hpp"
 #include "go2cpp/scheduler.hpp"
+#include "go2cpp/sync.hpp"
 #include "model/models.h"
 #include "server/http_types.h"
 #include "server/router.h"
@@ -252,6 +253,15 @@ struct GmpHttpServer::Impl {
         : config(server_config), router(server_router) {}
 
     /// @brief 统一请求入口：API 优先 → 静态文件 → 404（与 bento 适配层一致）。
+    ///
+    /// 写请求串行化改用 `go2cpp::sync::Mutex`：GMP 下 handler 在受管 G 内跑，
+    /// 持 `std::mutex` 等锁会把等待者钉在 OS 线程上（该 M 无法切去跑别的 G）；
+    /// 一旦持锁 G 因 hook park，就是「持锁 park + 等待者占满 M」的死锁。
+    /// sync::Mutex 的等待者 park，解锁时由锁直接唤醒 G，不再占用 M。
+    ///
+    /// 与转码队列的互斥：转码 completion 用独立 sqlite3 连接（main.cpp 的
+    /// queue_dao），跨连接写由 SQLite 自身（WAL + busy_timeout=5000）串行，
+    /// 不再依赖 GlobalDbMutex；主连接只被本处 handler 使用，由 write_mutex 串行。
     ghttp::Response HandleRequest(const ghttp::Request& request) {
         if (IsSsePath(request.path_view())) {
             ghttp::Response response;
@@ -264,19 +274,24 @@ struct GmpHttpServer::Impl {
         }
         http::Request dto_request = ToDtoRequest(request);
         http::Response dto_response;
-        const bool read_only = request.method == ghttp::Method::Get ||
-                               request.method == ghttp::Method::Head;
-        DatabasePool::Lease lease;
-        std::unique_ptr<DatabasePool::Scope> scope;
-        std::unique_lock<std::mutex> write_lock(GlobalDbMutex(),
-                                                std::defer_lock);
-        if (read_only && config.pool != nullptr) {
-            lease = config.pool->Acquire();
-            scope = std::make_unique<DatabasePool::Scope>(lease);
-        } else {
-            write_lock.lock();
-        }
-        if (router.Dispatch(dto_request, &dto_response)) {
+        bool handled = false;
+        {
+            const bool read_only = request.method == ghttp::Method::Get ||
+                                   request.method == ghttp::Method::Head;
+            DatabasePool::Lease lease;
+            std::unique_ptr<DatabasePool::Scope> scope;
+            std::unique_lock<go2cpp::sync::Mutex> write_lock(write_mutex,
+                                                            std::defer_lock);
+            if (read_only && config.pool != nullptr) {
+                lease = config.pool->Acquire();
+                scope = std::make_unique<DatabasePool::Scope>(lease);
+            } else {
+                // 写请求（或读连接池不可用）串行化主连接；等待者 park，不占 M。
+                write_lock.lock();
+            }
+            handled = router.Dispatch(dto_request, &dto_response);
+        }  // 锁只包 handler；静态文件/404 在锁外，不再跨 park 持有
+        if (handled) {
             return ToGmpResponse(std::move(dto_response));
         }
         ghttp::Response response;
@@ -304,7 +319,7 @@ struct GmpHttpServer::Impl {
             connection->set_send_timeout(kWriteTimeout);
             std::uint64_t id = 0;
             {
-                std::lock_guard<std::mutex> lock(connections_mutex);
+                std::lock_guard<go2cpp::sync::Mutex> lock(connections_mutex);
                 id = ++next_connection_id;
                 connections.emplace(id, connection);
                 ++active_connections;
@@ -316,7 +331,7 @@ struct GmpHttpServer::Impl {
                 });
             } catch (...) {
                 {
-                    std::lock_guard<std::mutex> lock(connections_mutex);
+                    std::lock_guard<go2cpp::sync::Mutex> lock(connections_mutex);
                     connections.erase(id);
                     if (active_connections > 0) {
                         --active_connections;
@@ -332,7 +347,7 @@ struct GmpHttpServer::Impl {
     void RunConnection(std::uint64_t id, const SocketPtr& connection) {
         ServeConnection(connection);
         {
-            std::lock_guard<std::mutex> lock(connections_mutex);
+            std::lock_guard<go2cpp::sync::Mutex> lock(connections_mutex);
             connections.erase(id);
             if (active_connections > 0) {
                 --active_connections;
@@ -444,8 +459,11 @@ struct GmpHttpServer::Impl {
     std::size_t processor_count{0};
     bool debug_registered{false};
 
-    std::mutex connections_mutex;
-    std::condition_variable connections_cv;
+    // 连接表锁 + CV 也用基座原语：G 内等待时 park，不阻塞 M。
+    go2cpp::sync::Mutex connections_mutex;
+    go2cpp::sync::ConditionVariable connections_cv;
+    // 写请求串行化（替代原 GlobalDbMutex 的 std::mutex）。
+    go2cpp::sync::Mutex write_mutex;
     std::unordered_map<std::uint64_t, SocketPtr> connections;
     std::uint64_t next_connection_id{0};
     std::size_t active_connections{0};
@@ -535,7 +553,7 @@ void GmpHttpServer::Stop() {
     for (int round = 0; round < 100; ++round) {
         std::vector<SocketPtr> snapshot;
         {
-            std::lock_guard<std::mutex> lock(m_impl->connections_mutex);
+            std::lock_guard<go2cpp::sync::Mutex> lock(m_impl->connections_mutex);
             snapshot.reserve(m_impl->connections.size());
             for (const auto& entry : m_impl->connections) {
                 snapshot.push_back(entry.second);
@@ -553,10 +571,23 @@ void GmpHttpServer::Stop() {
         (void)m_impl->accept_task->wait_for(std::chrono::seconds(5));
     }
     {
-        std::unique_lock<std::mutex> lock(m_impl->connections_mutex);
-        (void)m_impl->connections_cv.wait_for(
-            lock, std::chrono::seconds(5),
-            [this] { return m_impl->active_connections == 0; });
+        // 主线程（非 G）等待在途连接退出：这里用「短轮询读计数」而不是
+        // ConditionVariable::WaitFor —— 关闭阶段 Scheduler 可能已停，CV 的
+        // 重锁失败会抛异常；轮询只读受同一把 sync::Mutex 保护的计数，5s 封顶。
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        for (;;) {
+            std::size_t active = 0;
+            {
+                std::lock_guard<go2cpp::sync::Mutex> lock(
+                    m_impl->connections_mutex);
+                active = m_impl->active_connections;
+            }
+            if (active == 0 || std::chrono::steady_clock::now() >= deadline) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
     }
     m_impl->io->shutdown();
     m_impl->io.reset();

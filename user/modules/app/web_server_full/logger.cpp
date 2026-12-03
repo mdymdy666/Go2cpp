@@ -16,10 +16,13 @@
 #include <mutex>
 #include <string>
 
+#include "go2cpp/sync.hpp"
+
 namespace app {
 namespace {
 
-std::mutex g_log_mutex;
+// 日志可能从受管 G 调用（SSE TickLoop→Publish→LogWarn）：等待时 park。
+go2cpp::sync::Mutex g_log_mutex;
 std::ofstream g_log_file;
 std::atomic<LogLevel> g_min_level{LogLevel::kInfo};
 bool g_file_ready = false;
@@ -84,7 +87,7 @@ bool InitLogger(const std::string& file_path, const std::string& level_text, std
         }
         return false;
     }
-    std::lock_guard<std::mutex> lock(g_log_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(g_log_mutex);
     g_min_level.store(level, std::memory_order_release);
     g_log_file.close();
     g_log_file.open(file_path, std::ios::out | std::ios::app);
@@ -100,7 +103,7 @@ bool InitLogger(const std::string& file_path, const std::string& level_text, std
 }
 
 void ShutdownLogger() {
-    std::lock_guard<std::mutex> lock(g_log_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(g_log_mutex);
     if (g_file_ready) {
         g_log_file.flush();
         g_log_file.close();
@@ -115,7 +118,7 @@ void LogMessage(LogLevel level, const std::string& message) {
         return;
     }
     const std::string line = "[" + NowStamp() + "] [" + LogLevelName(level) + "] " + message + "\n";
-    std::lock_guard<std::mutex> lock(g_log_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(g_log_mutex);
     std::cout << line << std::flush;
     if (g_file_ready && g_log_file.is_open()) {
         g_log_file << line << std::flush;
