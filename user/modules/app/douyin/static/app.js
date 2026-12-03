@@ -149,6 +149,7 @@ const state = {
   // U13：HLS 演示（本地 ffmpeg 切片）——请求标记 / hls.js 实例 / 按需加载缓存。
   // U16：liveHlsUrl 非空时改播真实推流（MediaMTX 的 master playlist），空则回退本地切片。
   liveHlsRequested: false,
+  liveHlsVisibilityHandler: null,
   // H2：true 表示用户显式带 ?hls=1（技术提示保留「暂无画面」）；观众端
   // autoHls 自动探测时用「主播还未开启画面」，不把技术失败直接甩给观众。
   liveHlsExplicit: false,
@@ -3274,6 +3275,26 @@ async function startLiveHls() {
       });
       hls.loadSource(source);
       hls.attachMedia(video);
+      // 页面不可见（切 tab/最小化）时浏览器暂停 <video>，但 hls.js 仍按缓冲拉分片
+      // → 回来时 currentTime 落后几分钟（用户实测「延迟非常高」）。不可见时 stopLoad
+      // 省流；恢复时 startLoad 并跳到 live edge。
+      if (state.liveHlsVisibilityHandler) {
+        document.removeEventListener('visibilitychange', state.liveHlsVisibilityHandler);
+      }
+      state.liveHlsVisibilityHandler = () => {
+        if (state.liveHlsPlayer !== hls) return;
+        if (document.visibilityState === 'visible') {
+          try { hls.startLoad(); } catch (error) { /* 已销毁 */ }
+          const edge = Number(hls.liveSyncPosition) || 0;
+          if (edge > 0 && Math.abs(video.currentTime - edge) > 3) {
+            try { video.currentTime = edge; } catch (error) { /* seek 失败忽略 */ }
+          }
+          video.play().catch(() => {});
+        } else {
+          try { hls.stopLoad(); } catch (error) { /* 已销毁 */ }
+        }
+      };
+      document.addEventListener('visibilitychange', state.liveHlsVisibilityHandler);
     };
     begin(src, !state.liveHlsUrl);
   } catch (error) {
@@ -3282,6 +3303,10 @@ async function startLiveHls() {
 }
 
 function stopLiveHls() {
+  if (state.liveHlsVisibilityHandler) {
+    document.removeEventListener('visibilitychange', state.liveHlsVisibilityHandler);
+    state.liveHlsVisibilityHandler = null;
+  }
   if (state.liveHlsRetryTimer) {
     window.clearTimeout(state.liveHlsRetryTimer);
     state.liveHlsRetryTimer = 0;
