@@ -419,3 +419,15 @@
 - 我复跑：`verify_concurrency_safety.py --skip-soak` → **9/0**（首跑 9/1 为端口/启动偶发，重跑即绿）；`verify_live_concurrency` 28/0（H16 自测）；`verify_h10` 31/0。
 - 变异（H16 自测）：`gmp:271` 写锁回退 `std::mutex` → **9/4 红**（healthz 5003ms、写请求全 5s 超时）→ 还原。
 - 剩余：H17 全量审计（`930b1877`，覆盖 src/include/mcp/user/tools/examples）出 100% 清单；其后修 A/B + 给 C 类加豁免注释。
+
+## 并发 100% 覆盖：H17 全量审计完成（`ec298ccc`，2026-12-03 17:1x）
+
+- 报告 `docs/reports/concurrency-full-audit-2026-12-03.md`（130 行）：分母 **2929 行**（C++ 2897 + 非 C++ 32），
+  **A=69 / B=462 / C=2366**（69+462+2366=2897 ✓）；`tests/` 2097 行单列附录（全 C）。
+- 关键发现：**H14 只审 `user/**`，A 类 69 处里 64 处在 `src/`、4 处在 `mcp/`、1 处在 `user/chat_server_full`**——
+  基座模块不能整体豁免：`src/storage/db.cpp`（sqlite 锁内）、`src/logging`（ofstream flush 锁内）、
+  `src/app/connection.cpp`（transport Read/WriteAll 锁内）、`mcp`（G 内双层锁写 pipe）均为真 A。
+- C 类依据：①基座 runtime 自身实现（scheduler/io/hook/sync/debug/bento）；②纯内存且 G 不可达；③已换 `sync::Mutex`（H16）。
+- **H18（909f9bc）P0 批**：`mcp/src/server/server.cpp:105/202`、`stdio_transport.cpp:37`、`socket_registry.cpp:473`、
+  `user/modules/app/chat_server_full/logger.cpp:91`——锁只入队/IO 移出锁，验收 `--workers 4` 压测 + 变异红绿。
+- 后续批次：H19 `src/logging` 17 + `src/storage` 21；H20 `src/app/connection.cpp` 23 + `src/os/pool` + `src/log`；B 类 462 按模块批量换基座原语。
