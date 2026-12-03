@@ -660,3 +660,12 @@
   2. `scripts/verify_gmp.py` C3：30080 自 18:23 已是 GMP，`threads_100 < base_threads` 对照失效（gmp=14/base=12）→ 改为绝对上限 `threads_100 <= 16` 并注释原因。
 - **我复跑 `verify_gmp.py` → 19/0**（`gmp_100=13`、`gmp_peak=13`、tasks=101、P99 54.5ms）。
 - **B 类进度：318 / 462**（storage 97 + base 82 + mcp 139）。
+
+## B 类 user 批完成（H26 `3cfa9ec5`）+ H28 app 剩余批（2026-12-03 19:0x）
+
+- 提交 `3cfa9ec5`（10 文件 +86/−39）：`user/` 38 行换 `go2cpp::sync::Mutex`（chat session、douyin auth/router、web router/sse_hub）；
+  9 行 cv 绑定保留（`transcode_queue.cpp:147` 的 `std::condition_variable::wait`）；报告 `concurrency-b-user-2026-12-03.md`（39 行）。
+- 验收（H26 自测）：三目标编译 0 error（sha256 重建一致）；`verify_concurrency_safety` 9/0；`verify_live_concurrency` 28/0；变异 grep 0→1→0。
+- **复核结论**：user 里**没有** B 实为 A（0 处）；`web_server_full/router` 实际调用面是 bento worker（native），偏 C 但按 H17 B 口径换了。
+- **B 类进度：356 / 462**（storage 97 + base 82 + mcp 139 + user 38）。
+- **H28（7a02c637）app 剩余批**：`src/app/connection.cpp:279/601/609/622/636`（`m_event_mutex` 纯内存事件队列）+ `src/app/gateway.cpp` 12 行（routes/queue 纯内存）；换 sync::Mutex。
