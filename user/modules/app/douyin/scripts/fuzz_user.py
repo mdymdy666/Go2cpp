@@ -208,16 +208,29 @@ def prepare(binary_src: Path) -> Path:
         dst.close()
         src.close()
 
-    # media：videos 软链（只读素材），replays 独立空目录，避免写入生产。
+    # media：逐文件硬链接（只读素材），replays 独立空目录。
+    # H39 实测：软链目录会让隔离实例的上传/转码写穿到生产 data/media（12 个孤儿文件）。
+    # 硬链接只共享已有 inode，新上传/转码落在隔离目录的新 inode，不污染生产。
     media = WORK / "media"
     media.mkdir()
+
+    def link_media_tree(src: Path, dst: Path) -> None:
+        dst.mkdir(parents=True, exist_ok=True)
+        for entry in src.iterdir():
+            target = dst / entry.name
+            if entry.is_dir():
+                link_media_tree(entry, target)
+            elif entry.is_file():
+                with contextlib.suppress(OSError):
+                    os.link(entry, target)
+
     if MEDIA_SRC.is_dir():
         for entry in MEDIA_SRC.iterdir():
-            target = media / entry.name
             if entry.name == "replays":
                 continue
+            target = media / entry.name
             if entry.is_dir():
-                target.symlink_to(entry, target_is_directory=True)
+                link_media_tree(entry, target)
     (media / "replays").mkdir(exist_ok=True)
 
     static_dir = snapshot_static()
