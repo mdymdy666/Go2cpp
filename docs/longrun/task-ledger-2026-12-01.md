@@ -143,7 +143,7 @@
 | H6b | 有声真实素材替换 55 条静音 | 子 agent `8b490cb7` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-audio-*` | with_audio ≥50、画面 dups=0、≥10s | 派单中 | - | 15:1x 派单：Pexels CDN/Coverr/archive.org/Pixabay 多源找带音轨素材 |
 | H7 | 直播端到端可见性验收（主播 WHIP → 观众） | 子 agent `dade3182` | `scripts/verify_live_e2e.py`、`docs/reports/live-e2e-2026-12-03.md` | 主播 WHIP connected + 3 观众 currentTime>2 + 切页不断流 | 完成（已验收） | `29804045` | 我复跑默认 path：35 checks/1 failure（唯一 failure 是脚本自身公网 HLS 的 TLS 校验，产品链路 34 项全 PASS） |
 | H8 | 直播延迟只读分析（四段分解 + 改进建议） | 子 agent `e32dce1c` | `docs/reports/latency-analysis-2026-12-03.md` | 四段实测数字 + ≥6 条建议（成本/收益/风险） | 完成（已验收） | `d7208b7d` | 56 行：本地 0.78s、公网 1.1-1.4s、现网 5s+（11.5Mbps vs 2.6Mbps + part 漂移）；7 条建议 |
-| H9 | 本地实时 HLS + 并发 console error | 子 agent（待回 id） | `server/handlers.cpp`（/hls 反代）、`static/app.js`、`scripts/verify_live_concurrency.py` | 本地实时播放 + 并发 28/0 + e2e 回归 | 派单中 | - | 15:4x 派单：H8 建议 2/3 + 查 C27 |
+| H9 | 本地实时 HLS + 并发 console error | 子 agent `18159e36` | `server/handlers.cpp`（/hls 反代）、`static/app.js`、`scripts/verify_live_concurrency.py` | 本地实时播放 + 并发 28/0 + e2e 回归 | 派单中 | - | 15:4x 派单：H8 建议 2/3 + 查 C27 |
 | H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent（待回 id） | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 派单中 | - | 14:2x 派单：/whip/ 分流到 8889；公网页面 WHIP 用同源 URL |
 
 ## 决策：停止新增功能，转 bug 清理（2026-12-03 14:2x，用户指令）
