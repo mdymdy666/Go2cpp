@@ -973,3 +973,11 @@ o-letsencrypt）、一直自签。
 - 隔离修复（`2d667383`）：fuzz 的 media 快照从「目录软链」改「逐文件硬链接」，不再写穿生产 `data/media`。
 - **未修（如实）**：`#/user/:id` 静默回落；多标签换号时其他标签表单被重渲染丢失（权衡后保留）；**草稿箱缺口**。
 - **H40（460ae8ef）第 3 轮**：草稿箱（`/api/users/me/drafts` + 页面入口 + 刷新可找回）、`#/user/:id` 兜底提示、慢网深挖、表单重渲染权衡。
+
+## H40 第三轮进展（2026-12-04 00:1x，草稿箱进行中）
+
+- H40 工作区：`store/dao.h` + `dao_social.cpp`（新增草稿 DAO）、`server/handlers.cpp`（`/api/users/me/drafts`）、
+  `static/app.js` + `index.html`（草稿箱入口/版本 bump）、`scripts/fuzz_user.py`（本轮 checks）。
+- 目标：草稿箱最小可用（列表 + 继续发布 + 删除，权限仅本人），并补 `#/user/:id` 兜底、慢网深挖。
+- 设备侧（用户实际使用）仍在排查：证书已装（锁图标）、摄像头权限显示「开启」，但真实推流仍报「摄像头连接失败」；
+  等用户 Console 的 `getUserMedia` 结果（`OK`/`NotAllowedError`/`NotFoundError`/`NotReadableError`）定位。
