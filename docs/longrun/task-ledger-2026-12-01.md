@@ -280,3 +280,10 @@
 | C3 worktree 与主树 HEAD 漂移导致 cherry-pick 冲突 | 中 | 合并返工 | 固定从 e866b95b 建 worktree；合并前先 `git log` 对齐 |
 | 三个 agent 同时跑 go build 抢 2 核 | 高 | 耗时翻倍 | A2 不跑构建、C3 不跑 run_golden；B1 独占 run_golden |
 | B1 的 PoC 是「全量 shared_ptr」方向，与用户分类要求相反 | 高 | 若误接主流程等于引入全量 RC | 台账与汇报明确标注「仅对照」；主流程接入由 A2 分类表驱动 |
+
+## 验证记录：多标签登录隔离（2026-12-03 15:5x）
+
+- commit `773d338f`（token 优先 sessionStorage、登录双写、退出清两者；index bump `v=20261203g`）。
+- 我亲自跑（公网 HTTPS，Playwright 两标签）：A 标签注入 user01 → header `@山野小食光`；B 标签注入 user02 → `@背包客阿远`；A 刷新后仍 `@山野小食光`。
+- 结论：**PASS**（两标签独立账号、刷新互不覆盖）。
+- 附带：H9 新二进制把常驻 30080 搞挂，已重启（`local=200 pub=200 hls_route=200`）。
