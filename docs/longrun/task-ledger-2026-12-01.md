@@ -500,3 +500,13 @@
 - **关键**：压测中 RSS 已到 310–451MB，但 **fd 稳定 30、Threads 12–13**——排除「fd 泄漏 / 线程泄漏」；
   增长集中在 heap（SQLite page cache / G 栈 / hook buffer / arena 碎片之一），H20 正在按曲线归因。
 - 该采样与 H16 的 2.7GB 现象同源（同为 GMP + 100 并发压测），H20 报告将给出主因与最小修复建议。
+
+## storage 批完成（H19 `249eae53`，2026-12-03 17:5x）
+
+- 提交 `249eae53`（7 文件 +239/−123）：`src/storage/db.cpp`（+262，QueryImpl/ExecImpl 拆「取 handle / 执行 SQL」，`m_mutex` 只保护指针/错误，纯 IO 用 `sync::Mutex m_io` 让等待 G park）、
+  `db.hpp`（+27）、`queue.cpp`（+17）、3 处 cmake 链接声明（Go2CppStorage/Go2CppKv/douyin，已报备）、报告 `concurrency-storage-2026-12-03.md`（40 行）。
+- `leveldb_kv.cpp` 4 处**复核后不改**（H17 误判：`Open`/`closing.reset()` 已在锁外，锁内只剩 shared_ptr 拷贝）。
+- 验收（H19 自测）：编译 0 error/0 warning；`go2cpp_storage_db_test` PASS；`queue_test` 59209 checks/0 failures；
+  100 线程抽压 3 轮 2233/2265/2312ms errors=0；变异（ABBA 锁序）→ **TIMEOUT 60s** → 还原绿；`verify_concurrency_safety` 9/0；`verify_live_concurrency` 28/0。
+- 我复验：`.build-gmp --target douyin` 构建通过。
+- **H21（ebedc590）app/connection 批**：`src/app/connection.cpp` 23 行 A（锁内 `transport->Read/WriteAll`）；修法「发送入队 + IO owner 出队发送」或 `sync::Mutex`。
