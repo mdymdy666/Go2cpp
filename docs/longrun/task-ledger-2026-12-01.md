@@ -846,3 +846,15 @@
 - 仍未跑（如实）：`verify_live_concurrency` 28/0、`e2e_flow` 0/0/0（时间预算）；画质「去 setParameters」带宽变异（参数级证据已覆盖）。
 - 工作区无残留（30194–30197 无监听），临时脚本已清理。
 - **HEAD `cf8fa97f`**。
+
+## 恢复工作流（2026-12-03 22:2x，WSL 重启后重建服务栈）
+
+- **WSL 重启**（uptime 47min）导致 `/tmp` 清空：`douyin-pub.ini`、`/tmp/mediamtx/`、`/tmp/douyin-tls/` 全丢，所有进程停止，公网 000。
+- **重建（脚本化）**：
+  1. MediaMTX：从 `/var/tmp/u17/mediamtx.bin` 复制到 `/tmp/mediamtx/`，写 yml（`webrtcLocalTCPAddress: 127.0.0.1:30003`、`webrtcAdditionalHosts: [127.0.0.1, 8.148.80.173]`、LL-HLS 1s/200ms、`all_others.overridePublisher: no`）；
+  2. douyin：`/tmp/douyin-pub.ini`（30080、data_dir 真库、workers=64），`.build-gmp` 二进制，GMP 启动；
+  3. TLS 代理：重写 `/tmp/douyin-tls/tls_proxy.py`（`/whip/`+`/whep/`→8889、`/hls/`→8888、其余→30080）+ 自签证书；
+  4. 隧道：30001→30081、30003→30003；**服务器残留 sshd（44346/44511）占用端口 → kill 后重建成功**。
+- **验证**：`healthz 200`、`/` 200、`/api/feed` 200、`/api/live/rooms` 200、`static/app.js?v=q` 200；`/hls/live/demo` 404（无直播，正常）；公网 30001 healthz 200、whep 405（路由通）。
+- **数据清理**：H36 的 100 并发测试往主库写了 `#251 E2E 上传 301160` → 已软删，published 回到 60 条真实素材。
+- **H37（43c77fa1）**：100 并发 rooms P99 300→200ms（TLS 代理 keepalive / rooms SQL N+1 / 轮询合并），复测三档并回归。
