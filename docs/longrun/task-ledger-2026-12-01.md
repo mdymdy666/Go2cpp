@@ -78,7 +78,13 @@
 | D1 | 用户复查清单 | 协调者 | `docs/reports/user-review-checklist-2026-12-02.md` | 4 类场景 + 已知限制 + 通过标准 | 完成 | - | 49 行；公网观看/本机摄像头/并发/数据干净度 |
 | D2 | 公网 HTTPS（同端口 TLS 探测）+ WebRTC | 协调者 | `docs/plans/douyin-live-camera-2026-12-02.md` | http=200 / https=200；8889 WHIP 405 | 完成（含证书信任） | - | 18:2x：30001 同端口双协议；`douyin-live.cer` 已装 Windows 用户「受信任根」（certutil rc=0），Edge 重启后不再 ERR_CERT_AUTHORITY_INVALID |
 | D3 | 服务恢复（12-03 12:3x，WSL 重启后） | 协调者 | `.dsh_tmp/restore_all.sh`（临时） | local/https/http=200、WHIP 405、m3u8 200 | 完成 | - | douyin/MediaMTX(WebRTC)/ffmpeg/TLS 代理/隧道 全部重建；Windows→WSL 8889/30080 可达 |
-| F22 | 屏幕共享 fallback + 摄像头错误分类提示 | 子 agent `30ece0f6` | `static/app.js`、`scripts/verify_f22.py` | verify_f22 ≥6/0 + verify_camera 10/0 + e2e | 派单中 | - | 12-03 12:4x 派单；用户公网 HTTPS 已通但点摄像头报「未检测到设备」 |
+| F22 | 屏幕共享 fallback + 摄像头错误分类提示 | 子 agent `30ece0f6` | `static/app.js`、`scripts/verify_f22.py` | verify_f22 ≥6/0 + verify_camera 10/0 + e2e | 完成（已验收） | `95ebf94d` | 我复跑 12/0；公网 app.js 已含 getDisplayMedia（22 处）；MediaMTX 补 hlsDirectory |
+
+## 记录：MediaMTX hlsDirectory 补齐（12-03 12:5x）
+
+- F22 发现常驻 MediaMTX 缺 `hlsDirectory`，U25 的静态 HLS 分片 404（`verify_camera 10/4`）。
+- 已补 `hlsDirectory: <repo>/user/modules/app/douyin/data/media/live`（MediaMTX 输出 `live/demo/*` → 观众 `/media/live/live/demo/index.m3u8`），MediaMTX 精确重启后 `verify_camera 10/0`。
+- 该目录同时有 ffmpeg 的 `demo.m3u8`（占位切片）与 MediaMTX 的 `live/demo/` 子目录，互不覆盖。
 | P4 | 抖音全量回归基线（F20 后） | 协调者 | `docs/reports/regression-f20-2026-12-02.md` | 415 checks / 1 failure（F21 修中） | 进行中 | - | 17:35：U30 两轮一致；唯一 failure 为 verify_live 固定等待时序 |
 
 ## 记录：r6 复跑的环境要求（2026-12-02 16:45）
