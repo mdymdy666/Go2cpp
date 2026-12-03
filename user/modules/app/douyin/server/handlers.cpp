@@ -12,6 +12,8 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -73,6 +75,71 @@ http::Response Json(http::Status status, std::string body) {
     response.content_type = "application/json; charset=utf-8";
     response.body = std::move(body);
     return response;
+}
+
+
+/// H37：`/api/live/rooms` 短 TTL 缓存。
+///
+/// ## 为什么需要
+/// 100 观众场景下前端每 2s 拉一次房间列表，而 `Dao::ListLiveRooms` 每次都会
+/// 先执行 1s 节流的 `SweepStaleLiveSessions`（一条 WAL UPDATE）。GET 请求在
+/// SQLite 写锁上忙等时会占住 GMP 的 P 线程（P=4），并发 join 写与 sweep 写
+/// 撞车时 rooms 尾部延迟抬到 200-300ms。缓存命中路径零 SQL、零写锁。
+///
+/// ## 失效
+/// - 开播 / 结束直播成功时显式 Reset（房间增删立即可见）；
+/// - 兜底 TTL 默认 500ms（观众数、弹幕数最多滞后 500ms）；
+/// - `DOUYIN_LIVE_ROOMS_CACHE_MS=0` 可关闭缓存（变异实验 / 排障）。
+class LiveRoomsCache final {
+public:
+    std::string Get(int limit, std::int64_t now_ms) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto found = m_entries.find(limit);
+        if (found == m_entries.end() || now_ms >= found->second.expires_ms) {
+            return {};
+        }
+        return found->second.body;
+    }
+
+    void Put(int limit, const std::string& body, std::int64_t now_ms,
+             std::int64_t ttl_ms) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_entries[limit] = Entry{body, now_ms + ttl_ms};
+    }
+
+    void Reset() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_entries.clear();
+    }
+
+private:
+    struct Entry {
+        std::string body;
+        std::int64_t expires_ms = 0;
+    };
+    std::mutex m_mutex;
+    std::map<int, Entry> m_entries;
+};
+
+LiveRoomsCache g_live_rooms_cache;
+
+std::int64_t SteadyNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+/// 缓存 TTL：默认 500ms；env=0 表示关闭（用于变异实验）。
+std::int64_t LiveRoomsCacheTtlMs() {
+    static const std::int64_t ttl = [] {
+        const char* env = std::getenv("DOUYIN_LIVE_ROOMS_CACHE_MS");
+        if (env == nullptr || *env == '\0') {
+            return std::int64_t{500};
+        }
+        const long long value = std::strtoll(env, nullptr, 10);
+        return value <= 0 ? std::int64_t{0} : static_cast<std::int64_t>(value);
+    }();
+    return ttl;
 }
 
 http::Response ErrorJson(http::Status status, std::string code,
@@ -3930,7 +3997,17 @@ void Api::Register(Router& router) {
 
     router.Add(http::Method::Get, "/api/live/rooms",
                [this](const http::Request& request, const PathParams&) {
-                   const int limit = static_cast<int>(QueryInt(request, "limit", 20));
+                   int limit = static_cast<int>(QueryInt(request, "limit", 20));
+                   if (limit < 1) limit = 1;
+                   if (limit > 100) limit = 100;
+                   const std::int64_t ttl_ms = LiveRoomsCacheTtlMs();
+                   const std::int64_t now_ms = SteadyNowMs();
+                   if (ttl_ms > 0) {
+                       std::string cached = g_live_rooms_cache.Get(limit, now_ms);
+                       if (!cached.empty()) {
+                           return Json(http::Status::Ok, std::move(cached));
+                       }
+                   }
                    const auto rooms = dao().ListLiveRooms(limit);
                    std::string body =
                        "{\"count\":" + std::to_string(rooms.size()) + ",\"items\":[";
@@ -3939,7 +4016,10 @@ void Api::Register(Router& router) {
                        body += LiveSessionJson(rooms[i]);
                    }
                    body += "]}";
-                   return Json(http::Status::Ok, body);
+                   if (ttl_ms > 0) {
+                       g_live_rooms_cache.Put(limit, body, now_ms, ttl_ms);
+                   }
+                   return Json(http::Status::Ok, std::move(body));
                });
 
     router.Add(http::Method::Post, "/api/live/rooms",
@@ -3963,6 +4043,8 @@ void Api::Register(Router& router) {
                                         error.empty() ? "create_failed" : error,
                                         "开播失败");
                    }
+                   // H37：新房间立即可见，不等待 TTL。
+                   g_live_rooms_cache.Reset();
                    return Json(http::Status::Created,
                                "{\"ok\":true,\"session\":" + LiveSessionJson(*session) +
                                    "}");
@@ -4001,6 +4083,8 @@ void Api::Register(Router& router) {
                        }
                    }
                    const auto refreshed = dao().GetLiveSession(session_id);
+                   // H37：结束直播立即从列表消失，不等待 TTL。
+                   g_live_rooms_cache.Reset();
                    return Json(http::Status::Ok,
                                "{\"ok\":true,\"has_replay\":" +
                                    std::string(replay_id > 0 ? "true" : "false") +

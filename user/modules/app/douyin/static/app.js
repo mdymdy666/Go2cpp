@@ -3728,18 +3728,27 @@ function restoreLivePublish() {
    不可见 / 已离开页面 / 已结束都由调用点与守卫跳过，不额外起定时器。 */
 function startLivePolling(id) {
   stopLivePolling();
+  let tick = 0;
   state.liveTimer = window.setInterval(() => {
     if (document.visibilityState !== 'visible') return;
     if (!state.route || state.route.name !== 'live' || Number(state.route.id) !== id) return;
+    tick += 1;
+    // H37：原 3 个接口都 2s 轮询 = 1.5N req/s（100 观众 150 req/s），起播窗口
+    // 与 join 写、rooms 列表抢 GMP 的 P 线程。弹幕保持 2s（实时性关键），
+    // 在线列表降 10s、房间详情降 4s：每 10s 5+1+2.5=8.5 次 = 0.85 req/s（-43%）。
     api(`/api/live/${id}/messages?after_id=${state.liveLastId}&limit=50`).then((data) => {
       // P3-1：统一走 appendLiveMessages 按 id 去重，防止与本地发送的回显重复。
       appendLiveMessages(data.items || []);
     }).catch(() => {});
-    // L4：在线列表与 viewer_count 同源（viewers 接口同时返回两者），复用同一条 2s tick。
-    api(`/api/live/${id}/viewers?limit=${LIVE_VIEWERS_LIMIT}`)
-      .then((data) => applyLiveViewers(id, data, true))
-      .catch(() => {});
-    refreshLiveRoom(id).catch(() => {});
+    if (tick % 5 === 0) {
+      // L4：在线列表与 viewer_count 同源（viewers 接口同时返回两者）。
+      api(`/api/live/${id}/viewers?limit=${LIVE_VIEWERS_LIMIT}`)
+        .then((data) => applyLiveViewers(id, data, true))
+        .catch(() => {});
+    }
+    if (tick % 2 === 0) {
+      refreshLiveRoom(id).catch(() => {});
+    }
   }, 2000);
 }
 

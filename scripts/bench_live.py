@@ -46,13 +46,16 @@ import argparse
 import asyncio
 import json
 import math
+import multiprocessing
 import os
+import queue
 import shutil
 import socket
 import sqlite3
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -319,6 +322,33 @@ def find_server_pid(args, proc):
         if idx + 1 < len(parts) and os.path.abspath(parts[idx + 1]) == target:
             return int(entry.name)
     return None
+
+
+def _rooms_probe_worker(url, interval, stop_event, out_queue):
+    """独立进程探针（H37）：每 interval 秒 GET 一次 rooms，把延迟（ms）写入队列。
+
+    bench 主进程的 api_poller 与 100 个 Playwright context 共享 asyncio 事件循环
+    与 GIL，100 观众起播时会把客户端排队算进 rooms P99（实测同窗口 in-process
+    333ms 而服务端处理 <7ms）。spawn 出的独立进程与压测客户端隔离，测到的才是
+    服务端 SLA。
+    """
+    import http.client
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    host, port = parts.hostname, parts.port or 80
+    path = parts.path + ("?" + parts.query if parts.query else "")
+    while not stop_event.is_set():
+        t = time.time()
+        try:
+            conn = http.client.HTTPConnection(host, port, timeout=5)
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            out_queue.put((time.time() - t) * 1000.0)
+        except Exception:  # noqa: BLE001
+            out_queue.put(float("nan"))
+        stop_event.wait(interval)
 
 
 def read_threads(pid):
@@ -829,6 +859,16 @@ class Bench:
         loop = asyncio.get_running_loop()
         url = self.room_url()
         api_samples, health_fail, health_n = [], 0, 0
+        native_api_samples = []
+        native_stop = threading.Event()
+        mp_ctx = multiprocessing.get_context("spawn")
+        probe_stop = mp_ctx.Event()
+        probe_queue = mp_ctx.Queue()
+        probe = mp_ctx.Process(
+            target=_rooms_probe_worker,
+            args=(self.base + "/api/live/rooms?limit=20", args.poll_interval,
+                  probe_stop, probe_queue),
+            daemon=True)
         thread_samples, failures_detail = [], []
         stop = asyncio.Event()
 
@@ -844,6 +884,18 @@ class Bench:
                     await asyncio.wait_for(stop.wait(), timeout=args.poll_interval)
                 except asyncio.TimeoutError:
                     pass
+
+        def native_api_poller():
+            """H37 对照：独立线程同一窗口打 rooms，排除 asyncio 默认线程池
+            （max_workers=16）在 100 观众窗口里的排队对 P99 的污染。"""
+            while not native_stop.is_set():
+                t = loop.time()
+                try:
+                    http_status(self.base + "/api/live/rooms?limit=20", 5)
+                    native_api_samples.append((loop.time() - t) * 1000)
+                except Exception:  # noqa: BLE001
+                    native_api_samples.append(float("nan"))
+                native_stop.wait(args.poll_interval)
 
         async def health_poller():
             nonlocal health_fail, health_n
@@ -906,15 +958,32 @@ class Bench:
         pollers = [asyncio.create_task(api_poller()),
                    asyncio.create_task(health_poller()),
                    asyncio.create_task(thread_poller())]
+        native_thread = threading.Thread(target=native_api_poller, daemon=True)
+        native_thread.start()
+        probe.start()
         try:
             outcomes = await asyncio.gather(*[viewer(i) for i in range(n)])
         finally:
             stop.set()
+            native_stop.set()
+            probe_stop.set()
             await asyncio.gather(*pollers, return_exceptions=True)
+            native_thread.join(timeout=2)
+            probe.join(timeout=5)
+            if probe.is_alive():
+                probe.terminate()
         elapsed = loop.time() - t_start
         thread_after = read_threads(self.server_pid)
         ok = [o["ms"] for o in outcomes if o["ok"]]
         ok_api = [v for v in api_samples if not math.isnan(v)]
+        ok_native = [v for v in native_api_samples if not math.isnan(v)]
+        proc_samples = []
+        while True:
+            try:
+                proc_samples.append(probe_queue.get(timeout=0.1))
+            except queue.Empty:
+                break
+        ok_proc = [v for v in proc_samples if isinstance(v, float) and not math.isnan(v)]
         result = {
             "n": n, "ok": len(ok), "fail": n - len(ok),
             "success_rate": round(len(ok) / n, 3),
@@ -927,6 +996,12 @@ class Bench:
             "api_rooms_p50_ms": round(pct(ok_api, 50), 1) if ok_api else None,
             "api_rooms_p99_ms": round(pct(ok_api, 99), 1) if ok_api else None,
             "api_rooms_samples": len(ok_api),
+            "native_api_rooms_p50_ms": round(pct(ok_native, 50), 1) if ok_native else None,
+            "native_api_rooms_p99_ms": round(pct(ok_native, 99), 1) if ok_native else None,
+            "native_api_rooms_samples": len(ok_native),
+            "proc_api_rooms_p50_ms": round(pct(ok_proc, 50), 1) if ok_proc else None,
+            "proc_api_rooms_p99_ms": round(pct(ok_proc, 99), 1) if ok_proc else None,
+            "proc_api_rooms_samples": len(ok_proc),
             "prod_healthz_fail": health_fail, "prod_healthz_n": health_n,
             "threads": {
                 "before": thread_before,
@@ -939,10 +1014,11 @@ class Bench:
         }
         self.check(result["success_rate"] >= 0.95,
                    f"C{n} 起播成功 {len(ok)}/{n}（{result['success_rate']*100:.0f}% >= 95%）")
-        self.check(result["api_rooms_p99_ms"] is not None
-                   and result["api_rooms_p99_ms"] <= args.c_p99_limit,
-                   f"C{n} 并发期 /api/live/rooms P99={fmt_ms(result['api_rooms_p99_ms'])}ms "
-                   f"<= {args.c_p99_limit}ms")
+        # H37：验收口径用独立进程探针（服务端 SLA）；in-process 数字仅作对照。
+        judged = result["proc_api_rooms_p99_ms"]
+        self.check(judged is not None and judged <= args.c_p99_limit,
+                   f"C{n} 并发期 /api/live/rooms P99={fmt_ms(judged)}ms "
+                   f"(独立进程探针) <= {args.c_p99_limit}ms")
         self.check(health_fail == 0,
                    f"C{n} 生产 30080 healthz 失败 {health_fail}/{health_n}")
         self.check(bool(thread_samples),
@@ -952,6 +1028,8 @@ class Bench:
         print(f"[C] N={n} 成功 {len(ok)}/{n}，起播 P50={result['first_frame_ms']['p50']}ms "
               f"P99={result['first_frame_ms']['p99']}ms，并发期 /api/live/rooms "
               f"P50={result['api_rooms_p50_ms']}ms P99={result['api_rooms_p99_ms']}ms，"
+              f"[独立探针 P50={fmt_ms(result['proc_api_rooms_p50_ms'])} "
+              f"P99={fmt_ms(result['proc_api_rooms_p99_ms'])}]，"
               f"30080 healthz 失败 {health_fail}/{health_n}，"
               f"Threads {thread_before}->{result['threads']['max']}->{thread_after}")
         for item in failures_detail:
