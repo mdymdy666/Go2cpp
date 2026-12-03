@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "go2cpp/network/http.hpp"
+#include "go2cpp/sync.hpp"
 
 namespace app {
 
@@ -53,7 +54,7 @@ class Router final {
                               const std::vector<std::string>& path,
                               std::map<std::string, std::string>* params);
 
-    mutable std::mutex m_mutex;      ///< 保护 m_routes；临界区内不调用用户 handler。
+    mutable go2cpp::sync::Mutex m_mutex;  ///< 保护 m_routes；临界区内不调用用户 handler。
     std::vector<Route> m_routes;     ///< 注册顺序即匹配顺序。
 };
 

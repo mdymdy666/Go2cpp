@@ -27,7 +27,7 @@ std::string SessionTable::NextTokenLocked() {
 
 JoinResult SessionTable::Join(PeerId peer, const std::string& name, const std::string& token,
                               std::uint64_t now_ms) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto existing = m_online.find(peer);
     if (existing != m_online.end()) {
         JoinResult result;
@@ -86,7 +86,7 @@ JoinResult SessionTable::Join(PeerId peer, const std::string& name, const std::s
 }
 
 std::optional<SessionInfo> SessionTable::Leave(PeerId peer, std::uint64_t now_ms) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto found = m_online.find(peer);
     if (found == m_online.end()) {
         return std::nullopt;
@@ -104,7 +104,7 @@ std::optional<SessionInfo> SessionTable::Leave(PeerId peer, std::uint64_t now_ms
 
 std::optional<SessionInfo> SessionTable::Resume(const std::string& token, PeerId peer,
                                                 std::uint64_t now_ms) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     if (token.empty() || m_online.find(peer) != m_online.end()) {
         return std::nullopt;
     }
@@ -153,7 +153,7 @@ std::optional<SessionInfo> SessionTable::Resume(const std::string& token, PeerId
 }
 
 bool SessionTable::Touch(PeerId peer, std::uint64_t now_ms) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto found = m_online.find(peer);
     if (found == m_online.end()) {
         return false;
@@ -164,7 +164,7 @@ bool SessionTable::Touch(PeerId peer, std::uint64_t now_ms) {
 
 std::optional<SessionInfo> SessionTable::SetRoom(PeerId peer, const std::string& room,
                                                  std::uint64_t now_ms) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto found = m_online.find(peer);
     if (found == m_online.end()) {
         return std::nullopt;
@@ -179,7 +179,7 @@ std::optional<SessionInfo> SessionTable::SetRoom(PeerId peer, const std::string&
 }
 
 std::optional<SessionInfo> SessionTable::Get(PeerId peer) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto found = m_online.find(peer);
     if (found == m_online.end()) {
         return std::nullopt;
@@ -188,7 +188,7 @@ std::optional<SessionInfo> SessionTable::Get(PeerId peer) const {
 }
 
 std::optional<SessionInfo> SessionTable::FindByName(const std::string& name) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto peer = m_names.find(name);
     if (peer == m_names.end()) {
         return std::nullopt;
@@ -201,7 +201,7 @@ std::optional<SessionInfo> SessionTable::FindByName(const std::string& name) con
 }
 
 std::vector<SessionInfo> SessionTable::Online() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     std::vector<SessionInfo> sessions;
     sessions.reserve(m_online.size());
     for (const auto& entry : m_online) {
@@ -211,7 +211,7 @@ std::vector<SessionInfo> SessionTable::Online() const {
 }
 
 std::vector<SessionInfo> SessionTable::InRoom(const std::string& room) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     std::vector<SessionInfo> sessions;
     for (const auto& entry : m_online) {
         if (entry.second.room == room) {
@@ -222,7 +222,7 @@ std::vector<SessionInfo> SessionTable::InRoom(const std::string& room) const {
 }
 
 std::vector<std::string> SessionTable::Rooms() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     std::set<std::string> rooms{kDefaultRoom};
     for (const auto& entry : m_online) {
         rooms.insert(entry.second.room);
@@ -232,7 +232,7 @@ std::vector<std::string> SessionTable::Rooms() const {
 
 std::vector<SessionInfo> SessionTable::ExpireIdle(std::uint64_t now_ms,
                                                   std::uint32_t timeout_ms) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     std::vector<SessionInfo> expired;
     for (auto entry = m_online.begin(); entry != m_online.end();) {
         const std::uint64_t last = entry->second.last_seen_ms;
@@ -254,7 +254,7 @@ std::vector<SessionInfo> SessionTable::ExpireIdle(std::uint64_t now_ms,
 }
 
 std::size_t SessionTable::PurgeOffline(std::uint64_t now_ms) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     std::size_t removed = 0;
     for (auto entry = m_offline.begin(); entry != m_offline.end();) {
         if (entry->second.expires_ms <= now_ms) {
@@ -268,12 +268,12 @@ std::size_t SessionTable::PurgeOffline(std::uint64_t now_ms) {
 }
 
 std::size_t SessionTable::online_count() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_online.size();
 }
 
 std::size_t SessionTable::offline_count() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_offline.size();
 }
 

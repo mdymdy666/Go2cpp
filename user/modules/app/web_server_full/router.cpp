@@ -70,14 +70,14 @@ void Router::Add(go2cpp::http::Method method, std::string pattern, Handler handl
     route.segments = SplitPath(pattern);
     route.pattern = std::move(pattern);
     route.handler = std::move(handler);
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     m_routes.push_back(std::move(route));
 }
 
 bool Router::Match(const go2cpp::http::Request& request, Handler* handler,
                    std::map<std::string, std::string>* params) const {
     const std::vector<std::string> path = SplitPath(request.path());
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     for (const Route& route : m_routes) {
         if (route.method != request.method) {
             continue;
@@ -99,7 +99,7 @@ bool Router::Match(const go2cpp::http::Request& request, Handler* handler,
 
 std::string Router::Describe() const {
     std::ostringstream out;
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     for (const Route& route : m_routes) {
         out << MethodText(route.method) << ' ' << route.pattern << '\n';
     }

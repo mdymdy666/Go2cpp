@@ -53,7 +53,7 @@ void SseHub::Stop() {
     }
     std::vector<Queue> queues;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         queues.reserve(m_subscribers.size());
         for (const auto& entry : m_subscribers) {
             queues.push_back(entry.second);
@@ -66,14 +66,14 @@ void SseHub::Stop() {
 }
 
 std::size_t SseHub::subscriber_count() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_subscribers.size();
 }
 
 void SseHub::Publish(const std::string& event, const std::string& data) {
     std::vector<Queue> queues;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         queues.reserve(m_subscribers.size());
         for (const auto& entry : m_subscribers) {
             queues.push_back(entry.second);
@@ -95,7 +95,7 @@ void SseHub::Serve(const go2cpp::http::Request&, go2cpp::sse::Stream& stream) {
     const auto id = m_next_id.fetch_add(1, std::memory_order_relaxed) + 1;
     auto queue = go2cpp::MakeChannel<SseEvent>(kQueueDepth);
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_subscribers.emplace(id, queue);
     }
     LogInfo("SSE 订阅 #" + std::to_string(id) + "，当前 " +
@@ -129,7 +129,7 @@ void SseHub::Serve(const go2cpp::http::Request&, go2cpp::sse::Stream& stream) {
     }
 
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_subscribers.erase(id);
     }
     LogInfo("SSE 订阅 #" + std::to_string(id) + " 已断开，剩余 " +

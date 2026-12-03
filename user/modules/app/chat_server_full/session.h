@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+#include "go2cpp/sync.hpp"
+
 namespace chat {
 
 /// @brief LinkServer 的 peer 句柄（只在本机有意义）。
@@ -91,7 +93,7 @@ class SessionTable final {
     /// @brief 生成新 token；调用方必须持锁，保证唯一。
     std::string NextTokenLocked();
 
-    mutable std::mutex m_mutex;                   ///< 保护下面三张表。
+    mutable go2cpp::sync::Mutex m_mutex;           ///< 保护下面三张表；G 等待时 park。
     std::map<PeerId, SessionInfo> m_online;       ///< peer -> 在线会话。
     std::map<std::string, PeerId> m_names;        ///< 昵称 -> peer（唯一性索引）。
     std::map<std::string, OfflineEntry> m_offline;///< token -> 可恢复的离线会话。

@@ -18,6 +18,8 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "go2cpp/sync.hpp"
+
 namespace douyin {
 
 struct RateLimitResult {
@@ -99,7 +101,7 @@ private:
     void SweepLocked(std::int64_t now) const;
 
     Options m_options;
-    mutable std::mutex m_mutex;
+    mutable go2cpp::sync::Mutex m_mutex;
     mutable std::unordered_map<std::string, Bucket> m_buckets;
     mutable std::unordered_map<std::string, std::int64_t> m_revoked;  // nonce → exp
     mutable std::unordered_map<std::int64_t, std::int64_t> m_token_epoch;  // uid → 版本

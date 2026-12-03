@@ -58,7 +58,7 @@ std::string AuthService::IssueToken(std::int64_t user_id) {
     const std::int64_t expires = NowSeconds() + m_options.token_ttl_seconds;
     std::int64_t epoch = 0;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         epoch = m_token_epoch[user_id];
     }
     // nonce = "<epoch>-<随机>"：改密后 epoch 递增，旧 token 的版本落后即失效。
@@ -107,7 +107,7 @@ std::optional<TokenView> AuthService::VerifyToken(std::string_view token) const 
         (void)ParseInt64(std::string_view(view.nonce).substr(0, dash), &token_epoch);
     }
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         const auto revoked = m_revoked.find(view.nonce);
         if (revoked != m_revoked.end() && revoked->second > NowSeconds()) {
             return std::nullopt;
@@ -121,7 +121,7 @@ std::optional<TokenView> AuthService::VerifyToken(std::string_view token) const 
 }
 
 void AuthService::RevokeUserTokens(std::int64_t user_id) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     ++m_token_epoch[user_id];
 }
 
@@ -131,7 +131,7 @@ bool AuthService::RevokeToken(std::string_view token) {
         return false;
     }
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_revoked[view->nonce] = view->expires_at;
     }
     return true;
@@ -169,7 +169,7 @@ RateLimitResult AuthService::Allow(std::string_view key, int limit, int window_s
         return {};
     }
     const std::int64_t now = NowSeconds();
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     SweepLocked(now);
     Bucket& bucket = m_buckets[std::string(key)];
     if (bucket.window_start == 0 || now - bucket.window_start >= window_seconds) {
@@ -189,7 +189,7 @@ RateLimitResult AuthService::Allow(std::string_view key, int limit, int window_s
 
 int AuthService::RecordLoginFailure(std::int64_t user_id) {
     const std::int64_t now = NowSeconds();
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     LockState& state = m_locks[user_id];
     ++state.failures;
     if (state.failures >= m_options.max_login_failures) {
@@ -201,7 +201,7 @@ int AuthService::RecordLoginFailure(std::int64_t user_id) {
 
 bool AuthService::IsLocked(std::int64_t user_id, int* retry_after) const {
     const std::int64_t now = NowSeconds();
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto found = m_locks.find(user_id);
     if (found == m_locks.end()) {
         return false;
@@ -216,7 +216,7 @@ bool AuthService::IsLocked(std::int64_t user_id, int* retry_after) const {
 }
 
 void AuthService::ResetLoginFailures(std::int64_t user_id) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     m_locks.erase(user_id);
 }
 

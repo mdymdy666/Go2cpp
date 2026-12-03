@@ -11,6 +11,8 @@
 #include <string_view>
 #include <vector>
 
+#include "go2cpp/sync.hpp"
+
 #include "server/http_types.h"
 
 namespace douyin {
@@ -21,7 +23,7 @@ using Handler = std::function<http::Response(const http::Request&, const PathPar
 class Router final {
 public:
     void Add(http::Method method, std::string pattern, Handler handler) {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         Route route;
         route.method = method;
         route.pattern = std::move(pattern);
@@ -36,7 +38,7 @@ public:
         Handler handler;
         PathParams params;
         {
-            std::lock_guard<std::mutex> lock(m_mutex);
+            std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
             for (const auto& route : m_routes) {
                 if (route.method != request.method) {
                     continue;
@@ -57,7 +59,7 @@ public:
     }
 
     std::string Describe() const {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         std::string out;
         for (const auto& route : m_routes) {
             out += http::MethodName(route.method);
@@ -69,7 +71,7 @@ public:
     }
 
     std::size_t size() const {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         return m_routes.size();
     }
 
@@ -115,7 +117,7 @@ private:
         return true;
     }
 
-    mutable std::mutex m_mutex;
+    mutable go2cpp::sync::Mutex m_mutex;
     std::vector<Route> m_routes;
 };
 

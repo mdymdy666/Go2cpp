@@ -23,6 +23,7 @@
 #include "go2cpp/bento/net/http_server.hpp"
 #include "go2cpp/channel.hpp"
 #include "go2cpp/concurrency/scheduler.hpp"
+#include "go2cpp/sync.hpp"
 
 namespace app {
 
@@ -66,7 +67,7 @@ class SseHub final {
     go2cpp::ContextChannelPtr<int> m_wake;          ///< Stop 唤醒 TickLoop 的通道。
     std::shared_ptr<go2cpp::Task> m_ticker;  ///< 定时 Fiber 句柄。
 
-    mutable std::mutex m_mutex;                        ///< 保护 m_subscribers。
+    mutable go2cpp::sync::Mutex m_mutex;                ///< 保护 m_subscribers；G 等待时 park。
     std::map<std::uint64_t, Queue> m_subscribers;      ///< 会话 id -> 有界事件队列。
     std::atomic<std::uint64_t> m_next_id{0};           ///< 单调订阅 id。
     std::atomic<bool> m_running{false};                ///< Start/Stop 状态。
