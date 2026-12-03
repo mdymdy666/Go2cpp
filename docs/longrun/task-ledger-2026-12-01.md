@@ -83,6 +83,7 @@
 | G0 | 直播真实体验修正（开播自动采集/退役占位流/badge 准确） | 子 agent `d748d3a1` | `static/app.js`、`static/styles.css`、`scripts/verify_g0.py` | verify_g0 ≥8/0 + F22/camera/U8 回归 | 完成（已验收） | `ff8dc26f` | 我复跑 23/0：开播 1.76s 自动 WHIP、默认不播占位 mp4（仅 ?demo=1）、?hls=1 无流显示「暂无画面」 |
 | G0b | 观众自动看流 + 主播刷新自动恢复 | 子 agent `e1f5b40f` | `static/app.js`、`scripts/verify_g0b.py` | verify_g0b ≥8/0 + G0/F22/U8/e2e 回归 | 派单中 | - | 13:4x 派单：观众轮询 index.m3u8 自动播；主播刷新后自动重连摄像头 |
 | H1 | 人类态模糊测试器（10 轮 × 100 行为） | 子 agent `b9a34792` | `scripts/fuzz_human.py`、`docs/reports/fuzz-human-2026-12-03.md` | 10 轮 × 100 行为 + 去重异常清单 | 派单中 | - | 12-03 14:2x 派单：停新功能，按用户要求做高压真实行为测试 |
+| D4 | 修 WHIP「连接中」卡死（WebRTC ICE 走 TCP） | 协调者 | `/tmp/mediamtx/mediamtx.yml` | MediaMTX 日志含 `8189 (ICE/TCP)`；Windows TCP 8189 可达 | 完成（待用户复验） | - | 14:4x：根因=WSL localhost 转发只支持 TCP，UDP ICE 连不上；开 `webrtcLocalTCPAddress: 127.0.0.1:8189` 后重启 |
 
 ## 决策：停止新增功能，转 bug 清理（2026-12-03 14:2x，用户指令）
 
