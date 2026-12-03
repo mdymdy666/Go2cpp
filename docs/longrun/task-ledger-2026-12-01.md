@@ -540,3 +540,22 @@
   新增 `src/concurrency/fiber_thread_cache.hpp`（44 行，设计正确：fiber.cpp 的 TLS 缓存是「平凡指针 + 惰性分配」以规避 MinGW emutls 析构顺序问题，
   代价是线程退出不析构 → 新增显式释放入口，只在 `scheduler.cpp` 的 worker_loop 尾部调用；M 退役时还回 FiberBin/StackCache）。
 - 待提交；本轮无新 commit（两 agent 均在改代码）。
+
+## app/connection 批完成（H21 `4af98de6` + `0012c25e`，2026-12-03 18:1x）
+
+- 提交：`4af98de6`（`include/go2cpp/app/connection.hpp` +28、`src/app/connection.cpp` +405/−135、`tests/app/app_test_a2.cpp` +6、报告 35 行）；
+  `0012c25e`（新增 `tests/app/h21_guard.cpp` 177 + `h21_stress.cpp` 213）。
+- 修法：**锁内只 push FIFO（`QueueFrame`），IO owner 在 `Step` 锁外 `DrainTxQueue` 写出**；`Step` 的 Read 移出锁；
+  并发 `Step` 用 `m_stepping` 拒绝；`stats/ready/Set*/Acknowledge` 保留短锁（纯内存）；`Close` 保留锁内 `transport->Close()`（幂等 shutdown 不 park）。
+- 不换 `sync::Mutex` 的理由：会破坏「回调内重入发送 API」（recursive 锁），故选「IO 移出锁 + 入队」，帧序由单一 FIFO 保证。
+- 验收（H21 自测）：`.build-h21-app` 编译 0 error/0 warning（-Werror）；`app_test_connection` 208/0；
+  `app_test_a2` ×3 → 214597/0；50 线程抽压 ×3 PASS（`kv_ok=2000/2000`、`seq_bad=0`）；
+  变异（锁内 WriteAll）→ `violations=5100` + `TIMEOUT data=0/5000` → 还原 PASS；
+  `verify_concurrency_safety --skip-soak` 9/0；`verify_live_concurrency` 28/0。
+- 踩坑：`.build-gmp` 是 `GO2CPP_WITH_APP=OFF`（不编 connection.cpp）→ 另建 `.build-h21-app` 验证。
+
+## A 类总进度
+
+已修：H16 6 + H18 5 + H19 21 + H21 23 = **55 / 69**。
+剩余：`src/os/pool.cpp:332`（cv.wait，可改）、`src/log/log.cpp:96/113`（stderr flush，豁免：依赖方向）、`src/logging` 17（豁免）。
+→ **可改模块剩余仅 `src/os/pool.cpp` 1 处**。
