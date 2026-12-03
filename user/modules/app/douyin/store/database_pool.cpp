@@ -11,20 +11,23 @@ thread_local Dao* t_bound_dao = nullptr;
 }  // namespace
 
 DatabasePool::Lease DatabasePool::Acquire() {
-    std::unique_lock<std::mutex> lock(m_mutex);
-    m_cv.wait(lock, [this] { return !m_free.empty(); });
+    m_mutex.Lock();
+    while (m_free.empty()) {
+        // Wait 释放 mutex 并等待；受管 G park、普通线程阻塞；返回时已重新持有。
+        m_cv.Wait(m_mutex);
+    }
     const std::size_t index = m_free.back();
     m_free.pop_back();
+    m_mutex.Unlock();
     Slot& slot = *m_slots[index];
     return Lease(this, index, slot.dao.get());
 }
 
 void DatabasePool::Return(std::size_t index) {
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_free.push_back(index);
-    }
-    m_cv.notify_one();
+    m_mutex.Lock();
+    m_free.push_back(index);
+    m_mutex.Unlock();
+    m_cv.NotifyOne();
 }
 
 void DatabasePool::Lease::Release() {

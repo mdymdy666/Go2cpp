@@ -13,12 +13,12 @@
 //     Api::dao() 据此选择连接；Dispatcher 退出时析构自动解绑。
 #pragma once
 
-#include <condition_variable>
 #include <cstddef>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
+
+#include "go2cpp/sync.hpp"
 
 #include "store/dao.h"
 
@@ -106,8 +106,10 @@ private:
     DatabasePool() = default;
     void Return(std::size_t index);
 
-    std::mutex m_mutex;
-    std::condition_variable m_cv;
+    // 基座并发原语：G 在池空等待时 park（不占 M），普通线程阻塞等待；
+    // std::mutex 的等待者是不可 park 的 OS 线程，G 持锁 park 会死锁。
+    go2cpp::sync::Mutex m_mutex;
+    go2cpp::sync::ConditionVariable m_cv;
     std::vector<std::unique_ptr<Slot>> m_slots;
     std::vector<std::size_t> m_free;
 };
