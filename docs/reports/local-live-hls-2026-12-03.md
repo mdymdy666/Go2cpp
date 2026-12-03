@@ -24,10 +24,11 @@
 | `python3 scripts/verify_live.py` | 未跑（见未做） | - |
 
 - 实时性（隔离实例 30098，隔离 path `live/h9`）：`/hls/live/h9/video1_stream.m3u8` 的 `#EXT-X-MEDIA-SEQUENCE` = `26` → `+2s 28` → `+4s 30`，与 8888 同刻 `26` 对齐；还原变异后 `36/36` 一致。
+- 实时性（常驻 30080，真实 `live/demo` 只读观测）：`/hls/live/demo/index.m3u8` = `200`（`Content-Type: application/vnd.apple.mpegurl`，master 2560x1600@60）；子 playlist sequence `175` → `+2s 175` → `+4s 176`，每一步都与 8888 同值；旧静态 `/media/live/live/demo/index.m3u8` 仍 `Last-Modified 06:21:32Z`。
 - 变异：注释 4 条 `/hls` 路由 → 重编重启 → `30098 /hls/live/h9/index.m3u8 = 404`（8888 同刻 `200`，旧静态 `/media/live/live/demo/index.m3u8` 仍 `200`）；还原重编 → `200`。
 
 ## 未做 / 风险
 
-- `verify_live.py`（10/0）未跑：该脚本点「摄像头开播」且不传 `?whip_url=`，前端在 http 本地写死 `8889/live/demo/whip`，会向 `live/demo` 发布；按父 agent 2026-12-03 的硬约束（严禁向 live/demo 发布）跳过。e2e 隔离 path 已覆盖开播→WHIP→观众 HLS→结束链路。
+- `verify_live.py`（10/0）未跑：该脚本点「摄像头开播」且不传 `?whip_url=`，前端在 http 本地写死 `8889/live/demo/whip`，会向 `live/demo` 发布；而 `live/demo` 当前有真实直播（MediaMTX 15:43:01 WebRTC 会话，2560x1600@60），父 agent 2026-12-03 裁决 (b)：禁止向 live/demo 发布，跳过。e2e 隔离 path 已覆盖开播→WHIP→观众 HLS→结束链路。
 - 反代为 handler 内整段读入再回写：bento `RequestHandler` 只接受完整 `Response`（`include/go2cpp/bento/net/http_server.hpp:178`），无 chunked 写出接口；HLS 分片 KB~MB 级，本机回环观众端起播 `0.03–0.17s`（e2e evidence）。
 - 回滚：`git revert` 本次 commit（2 文件）；或把 `cameraHlsSrc()` 改回 `media/live/live/demo/index.m3u8` 并移除 `/hls` 路由。
