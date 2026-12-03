@@ -1145,7 +1145,7 @@ async def case_report_modal(s):
 
 
 async def case_multitab(s):
-    """多标签：同账号两个页面共享登录态、互不串页。"""
+    """多标签：每标签独立登录态（H41）；两页各自导航互不覆盖。"""
     page2 = await s.ctx.new_page()
     errs = []
     page2.on("pageerror", lambda exc: errs.append(str(exc)))
@@ -1155,9 +1155,12 @@ async def case_multitab(s):
         state = await page2.evaluate(
             "() => document.querySelector('#authEntry').dataset.state")
         body = await page2.evaluate("() => document.body.innerText")
-        ok = (not errs) and state == "ok" and ("@user01" in body)
-        check("multitab", s.role, s.device, "normal", "第二标签复用登录态", ok,
-              f"state={state} errs={errs[:2]}")
+        state1 = await s.page.evaluate(
+            "() => document.querySelector('#authEntry').dataset.state")
+        # H41：新标签不继承其它标签 token，必须是独立游客；第一标签不受影响。
+        ok = (not errs) and state == "" and ("登录" in body) and state1 == "ok"
+        check("multitab", s.role, s.device, "normal", "第二标签为独立游客", ok,
+              f"state2={state} state1={state1} errs={errs[:2]}")
 
         # 两页各自导航，互不覆盖
         await s.page.goto(BASE + "/#/feed", wait_until="domcontentloaded")

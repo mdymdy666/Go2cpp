@@ -464,11 +464,13 @@ async def group_multi(browser, data: Data) -> None:
             await goto(p2, "#/feed", wait_ms=800)
             await wait_view(p2)
             entry = await text_or(p2, "#authEntry")
-            ok = entry == "@山野小食光"
-            REC.check("multi", "同账号开新标签继承登录态", ok,
+            local_token = await p2.evaluate(
+                "() => localStorage.getItem('douyin_token') || ''")
+            ok = entry == "登录" and local_token == ""
+            REC.check("multi", "同账号开新标签为独立游客（H41 隔离）", ok,
                       "tab1 登录 user01 → 同一浏览器开 tab2 → 打开 #/feed",
-                      "tab2 顶部入口显示 @山野小食光（localStorage 默认账号）",
-                      f"#authEntry={entry!r}")
+                      "tab2 不继承登录态（显示「登录」）；localStorage 无 token",
+                      f"#authEntry={entry!r} localStorage_token={local_token!r}")
         finally:
             await ctx.close()
 
@@ -481,36 +483,25 @@ async def group_multi(browser, data: Data) -> None:
             await open_video(p1, data.video_id)
             await p1.click(f'[data-action="like"][data-id="{data.video_id}"]')
             await wait_toast(p1, "点赞成功", timeout=8000)
-            # tab2 继承默认账号后退出：H39 起按「全局账号」语义同步本浏览器所有标签。
+            # H41：tab2 是独立游客；登录 user02 后 tab1 必须仍是 user01 及其点赞态。
             p2 = await ctx.new_page()
             await goto(p2, "#/feed", wait_ms=800)
             await wait_view(p2)
-            await ui_logout(p2)
-            # 不刷新 tab1，等 storage 事件就地切回游客（修复前这里仍是 @user01）。
-            with contextlib.suppress(PlaywrightError):
-                await p1.wait_for_function(
-                    "() => (document.querySelector('#authEntry')||{}).textContent === '登录'",
-                    timeout=4000)
+            await ui_login(p2, "user02")
             entry1 = await text_or(p1, "#authEntry")
             liked1 = await like_state(p1, data.video_id)
-            # 游客点红心必须重新跳登录，不能带着已吊销 token 继续写。
-            await p1.click(f'[data-action="like"][data-id="{data.video_id}"]')
-            await p1.wait_for_timeout(500)
-            hash1 = await p1.evaluate("() => location.hash")
-            # tab2 登录 user02 后，tab1 刷新跟随默认账号，且不得残留 user01 的点赞态。
-            await ui_login(p2, "user02")
             await p1.reload(wait_until="domcontentloaded")
             await wait_view(p1)
             entry2 = await text_or(p1, "#authEntry")
             liked2 = await like_state(p1, data.video_id)
             detail2 = server_video(data.video_id, data.token2)
-            ok = (entry1 == "登录" and liked1 == "plain" and "/login" in hash1
-                  and entry2 == "@背包客阿远" and liked2 == "plain"
+            ok = (entry1 == "@山野小食光" and liked1 == "liked"
+                  and entry2 == "@山野小食光" and liked2 == "liked"
                   and detail2.get("liked") is False)
-            REC.check("multi", "多标签退出同步游客且换号不串点赞态", ok,
-                      "tab1 登录 user01 点赞 V；tab2 退出（不刷新 tab1）；tab2 登录 user02；tab1 F5",
-                      "tab1 立即回游客、红心灭、点赞跳登录；换号后 tab1 显示 user02 且不残留点赞",
-                      f"tab1 entry={entry1!r} liked={liked1} hash={hash1!r}; "
+            REC.check("multi", "B 标签登录换号不污染 A 标签登录态与点赞态", ok,
+                      "tab1 登录 user01 点赞 V；tab2 登录 user02（不刷新 tab1）；tab1 F5",
+                      "tab1 始终 @山野小食光 且红心亮；tab2 视角 liked=false",
+                      f"tab1 entry={entry1!r} liked={liked1}; "
                       f"after_reload entry={entry2!r} liked={liked2}; "
                       f"server_liked={detail2.get('liked')}")
         finally:
@@ -578,22 +569,17 @@ async def group_multi(browser, data: Data) -> None:
             await goto(p1, "#/publish", wait_ms=600)
             await p1.wait_for_selector("#titleInput", timeout=10000)
             await p1.fill("#titleInput", "多标签未提交标题H40")
+            # H41：tab2 是独立游客；打开其他标签不应改变 tab1 的登录态与表单。
             p2 = await ctx.new_page()
             await goto(p2, "#/feed", wait_ms=700)
-            await ui_logout(p2)
-            with contextlib.suppress(PlaywrightError):
-                await p1.wait_for_function(
-                    "() => (document.querySelector('#authEntry')||{}).textContent === '登录'",
-                    timeout=6000)
+            await wait_view(p2)
             value = await p1.input_value("#titleInput")
             entry = await text_or(p1, "#authEntry")
-            toast = await toast_text(p1)
-            ok = (value == "多标签未提交标题H40" and entry == "登录"
-                  and "未刷新" in toast)
-            REC.check("multi", "换号时有未提交表单只提示不重渲染", ok,
-                      "tab1 发布页填标题 → tab2 退出登录（不刷新 tab1）",
-                      "tab1 顶部变「登录」并提示未刷新；标题输入不丢失",
-                      f"value={value!r} entry={entry!r} toast={toast!r}")
+            ok = value == "多标签未提交标题H40" and entry == "@山野小食光"
+            REC.check("multi", "其他标签打开不影响 A 标签表单与登录态", ok,
+                      "tab1 发布页填标题 → tab2 打开 #/feed（游客）",
+                      "tab1 仍 @山野小食光，标题输入不丢失",
+                      f"value={value!r} entry={entry!r}")
         finally:
             await ctx.close()
 
@@ -608,33 +594,38 @@ async def group_multi(browser, data: Data) -> None:
             await wait_toast(p1, "点赞成功", timeout=8000)
             p2 = await ctx.new_page()
             await open_video(p2, data.video_id)
+            guest_liked = await like_state(p2, data.video_id)
+            # H41：tab2 先以游客身份打开（红心灭），登录同一账号后红心与计数一致。
+            await ui_login(p2, "user01")
+            await open_video(p2, data.video_id)
             liked = await like_state(p2, data.video_id)
             count1 = await p1.inner_text(
                 f'[data-action="like"][data-id="{data.video_id}"] [data-like-count]')
             count2 = await p2.inner_text(
                 f'[data-action="like"][data-id="{data.video_id}"] [data-like-count]')
-            ok = liked == "liked" and count1 == count2
-            REC.check("multi", "同账号双标签点赞计数一致", ok,
-                      "tab1 点赞 V；tab2 打开 V 详情",
-                      "tab2 红心亮且点赞数与 tab1 相同",
-                      f"liked={liked} count1={count1!r} count2={count2!r}")
+            ok = guest_liked == "plain" and liked == "liked" and count1 == count2
+            REC.check("multi", "同账号双标签登录后点赞计数一致", ok,
+                      "tab1 点赞 V；tab2 游客打开 V；tab2 登录 user01 后重开 V",
+                      "游客红心灭；登录后红心亮且点赞数与 tab1 相同",
+                      f"guest_liked={guest_liked} liked={liked} "
+                      f"count1={count1!r} count2={count2!r}")
         finally:
             await ctx.close()
 
     cases = [
-        ("multi", "同账号开新标签继承登录态",
+        ("multi", "同账号开新标签为独立游客（H41 隔离）",
          "tab1 登录 user01 → 开 tab2 → #/feed", same_account_two_tabs),
-        ("multi", "多标签退出同步游客且换号不串点赞态",
-         "tab1 user01 点赞；tab2 退出（不刷新 tab1）；tab2 登录 user02；tab1 F5",
+        ("multi", "B 标签登录换号不污染 A 标签登录态与点赞态",
+         "tab1 user01 点赞；tab2 登录 user02（不刷新 tab1）；tab1 F5",
          switch_account_no_residue),
         ("multi", "退出登录后新标签无残留",
          "user01 登录 → 退出 → 新标签 → tab1 刷新", logout_then_new_tab),
         ("multi", "同标签退出换号后关注态无残留",
          "user01 关注作者 A → 退出 → 登录 user02 → 打开 A 主页", switch_in_same_tab),
-        ("multi", "同账号双标签点赞计数一致",
-         "tab1 点赞 V；tab2 打开 V", two_tabs_like_sync),
-        ("multi", "换号时有未提交表单只提示不重渲染",
-         "tab1 填发布标题；tab2 退出", dirty_form_survives_other_tab_logout),
+        ("multi", "同账号双标签登录后点赞计数一致",
+         "tab1 点赞 V；tab2 游客打开 V；tab2 登录 user01 后重开 V", two_tabs_like_sync),
+        ("multi", "其他标签打开不影响 A 标签表单与登录态",
+         "tab1 填发布标题；tab2 打开 #/feed", dirty_form_survives_other_tab_logout),
     ]
     for group, name, repro, fn in cases:
         await run_case(group, name, repro, fn)
