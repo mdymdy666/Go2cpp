@@ -479,3 +479,13 @@
 - **新发现 1（P0 内存）**：soak 后 RSS **17MB → 2.7GB**（600s/117 万请求），A/B 阶段稳定，非锁改动引入 → H20（`ab113bff`）只读排查。
 - **新发现 2（P1 挂起）**：慢写超过 SQLite `busy_timeout(5000)` 时写请求被「sqlite busy + hook park」挂住不返回；**旧版 std::mutex 二进制同样复现**（1 写 + 外部锁 6s → 8s 无响应），非本线引入 → 记录，待另开线查 hook/sqlite busy 唤醒。
 - 未做：`main.cpp:300`（H13）、`database_pool`（父 `60a3928f` 已改）。
+
+## 并发 P0 批完成（H18 `ac9fa956`，2026-12-03 17:5x）
+
+- 提交 `ac9fa956`（6 文件）：`mcp/server.hpp`（11）、`mcp/server.cpp`（8）、`socket_registry.cpp`（24）、`stdio_transport.cpp`（76）+ `.hpp`（15）、
+  `user/modules/app/chat_server_full/logger.cpp`（64）、报告 `concurrency-p0-fix-2026-12-03.md`（36 行）。
+- 修法：**锁内只入队/拼 buffer，IO（stdio fwrite+fflush、审计文件 open/write/close、chat logger cout/flush）全部移出锁**；写者为 native 线程或唯一写者。
+- 验收（H18 自测）：mcp `--workers 4` 20 并发 ×5 → **20/20（13ms）**；4KB 背压 → 20/20（0.501s）；
+  chat logger 200 并发 LogInfo → 修复版 **0ms**，HEAD 旧版 **TIMEOUT（2s）**；`verify_concurrency_safety --skip-soak` 9/0；`verify_live_concurrency` 28/0。
+- 变异：worker M 钉死 `4/4`（修复前）vs `0/4`（修复后）——证明「锁内 fflush」是真死锁源。
+- Follow-up：`SocketRegistry::Close` 仍在 registry 锁内调 `Append`；stdio 写队列无界；mcp 退出路径既有 `stack smashing`（HEAD 原版同 SIGABRT，非本批）。
