@@ -569,3 +569,15 @@
 - **H23（2cb25e21）B 类 storage 批**：H17 报告的 storage B 类约 100 行（db/kv/leveldb_kv/memcache/orm/queue/watch）→ 换 `go2cpp::sync::Mutex`；
   验收：编译 + storage 单测（db_test PASS/queue_test 59209）+ 100 线程抽压 + `verify_concurrency_safety 9/0` + `verify_live_concurrency 28/0`；
   变异用「grep 无 std::mutex」作证据（B 类当前纯内存，无死锁红绿）。
+
+## 线 1 完成：douyin 默认连接层切 GMP（H13 `efcbbf57` + `e45840da` + `f3177136`，2026-12-03 18:2x）
+
+- 提交：`efcbbf57`（`main.cpp` +29/−15：默认 GMP，`--bento`/`DOUYIN_BENTO=1` 回退；无 GMP 构建自动回退）；`e45840da`（`verify_gmp_soak.py`）；
+  `f3177136`（报告 `gmp-soak-2026-12-03.md` 40 行，含 30080 切换/回滚命令）。
+- **30min soak PASS**：1260 请求零 5xx；RSS **16.1→16.7MB（+4.0%）**；Threads **12 恒定**；窗口 P99 **2.7–3.8ms**；100 并发基线 P99 65.7ms。
+- 默认启动（无开关 + `GO2CPP_DEBUG_HTTP_PORT`）→ 日志 `HTTP 连接层: GMP`、`/debug/scheduler available=true（P=4/M=4）` → `2/2`；
+  变异 `use_gmp=false` → bento、`available=false` → `0/2` 红 → 还原 `2/2` 绿。
+- 30080 **未重启**（PID 336256 未变、healthz 200）；切换命令待拍板。
+- 重要发现（与 H20/H22 呼应）：**首轮 burst 版 soak FAIL（RSS +28.6%）** —— 反复建连使 **fiber 栈缓存（TLS 32/全局 512）阶跃增长**；
+  纯 2s/5s 对照则平台稳定。这正是 H22 正在修的问题；切换前建议先等 H22 完成。
+- 回滚注意：`.build-p204` 二进制已被并行任务重建，回滚不能保证回到旧映像 → 切换前先 `cp /proc/336256/exe` 备份。
