@@ -153,7 +153,7 @@
 | H9 | 本地实时 HLS + 并发 console error | 子 agent `18159e36` | `server/handlers.cpp`（/hls 反代）、`static/app.js`、`scripts/verify_live_concurrency.py` | 本地实时播放 + 并发 28/0 + e2e 回归 | 完成（已验收） | `dbcd5e4e`/`c8c1334f` | 我复跑 28/0（C27=[]）；`/hls` 本地与公网均 200；报告 33 行 |
 | H10 | 修 P3 已看列表跨账号复用 | 子 agent `cefa69d0` | `static/app.js`、`scripts/verify_h10.py` | verify_h10 ≥8/0 + 并发 28/0 + h4/h2 回归 | 中断（WIP 已存） | `1bb46c94` | 已做进度/已看按 uid 隔离；被中断让位 H11，verify_h10 未跑 |
 | H11 | 推流串房（观众顶掉主播）+ 主播计入在线 | 子 agent `bd19081a` | `static/app.js`、`server/handlers.cpp`（在线统计）、`scripts/verify_h11.py` | verify_h11 ≥8/0 + 并发 28/0 | 完成（已验收） | `571d5010` | 我复跑 13/0；重编后并发 28/0（C27 的 /hls 404 是隔离 path 预期，已过滤） |
-| H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent（待回 id） | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 派单中 | - | 14:2x 派单：/whip/ 分流到 8889；公网页面 WHIP 用同源 URL |
+| H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent（ab113bff） | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 派单中 | - | 14:2x 派单：/whip/ 分流到 8889；公网页面 WHIP 用同源 URL |
 
 ## 决策：停止新增功能，转 bug 清理（2026-12-03 14:2x，用户指令）
 
@@ -367,7 +367,7 @@
   ⑤`dao_social.cpp:917`（并发首请求建表）⑥`dao_social.cpp:2056/2811`（同懒建表）⑦`web_server_full/logger.cpp:118`（锁内 flush 触发 hook park）。
 - **基座映射 7 条**（已读头文件确认）：`std::mutex→go2cpp::sync::Mutex`（sync.hpp:294）、`std::condition_variable→ConditionVariable`（sync.hpp:449）、
   `recursive_mutex→concurrency::RecursiveMutex`、`timed_mutex→TimedMutex`、`thread→Scheduler::spawn`、`future/promise→Future/Promise`、guard 无同名（Lock/Unlock+RAII）。
-- **H16（`待回 id`）修复**：7 处（main.cpp:300 留给 H13）；验收 = `verify_gmp 19/0` + 新 `verify_concurrency_safety.py`（100 并发 5s 超时无死锁）+ `verify_live_concurrency 28/0`。
+- **H16（`ab113bff`）修复**：7 处（main.cpp:300 留给 H13）；验收 = `verify_gmp 19/0` + 新 `verify_concurrency_safety.py`（100 并发 5s 超时无死锁）+ `verify_live_concurrency 28/0`。
 
 ## 线 2 修复进度：连接池已基座化（2026-12-03 17:3x）
 
@@ -470,3 +470,12 @@
 - **H19（`047d5925`）storage 批**：`src/storage/db.cpp` 11 + `leveldb_kv.cpp` 4 + `queue.cpp` 6（H17 A 类）；
   修法「锁只包句柄/元数据，IO 移出锁」或 `go2cpp::sync::Mutex`（storage 不被 concurrency 依赖，已要求先 grep 验证）；
   验收：编译 + storage 测试 + 100 并发抽压 + `verify_concurrency_safety 9/0` + `verify_live_concurrency 28/0`。
+
+## 线 2 完成（H16）：A 类 6 处 + 报告 + 两个新发现（2026-12-03 17:4x）
+
+- 提交：`5162d75a`（6 处锁改基座原语）、`a6be61bb`（安全脚本 B 判据）、`43de116f`（报告 `concurrency-fix-2026-12-03.md` 43 行）。
+- 验收（H16 自测 + 我复跑）：`verify_gmp` 19/0；`verify_concurrency_safety --skip-soak` 9/0、10min soak 12/0（**117 万请求 p99 7.1ms**，超时/错误 0）；
+  `verify_live_concurrency` 28/0；`verify_h10` 31/0；变异（写锁回 std::mutex）9/4 红。
+- **新发现 1（P0 内存）**：soak 后 RSS **17MB → 2.7GB**（600s/117 万请求），A/B 阶段稳定，非锁改动引入 → H20（`ab113bff`）只读排查。
+- **新发现 2（P1 挂起）**：慢写超过 SQLite `busy_timeout(5000)` 时写请求被「sqlite busy + hook park」挂住不返回；**旧版 std::mutex 二进制同样复现**（1 写 + 外部锁 6s → 8s 无响应），非本线引入 → 记录，待另开线查 hook/sqlite busy 唤醒。
+- 未做：`main.cpp:300`（H13）、`database_pool`（父 `60a3928f` 已改）。
