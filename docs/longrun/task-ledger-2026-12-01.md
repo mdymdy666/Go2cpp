@@ -375,3 +375,9 @@
   （Acquire: `Lock` + `while(!free) Wait`（Wait 释放并 park G，返回重持）；Return: `Lock/Unlock` + `NotifyOne`），commit `60a3928f`，`.build-gmp` 编译通过。
 - 理由（A 类第 ② 处）：池空时 `cv.wait` 在受管 G 内直接阻塞 M（不是 park）；`std::mutex` 等待者不可 park，G 持锁 park 即死锁。
 - 剩余 A 类交给 H16（`64d6c299`）：`gmp_http_server.cpp:271`（收窄 GlobalDbMutex）、`dao_social.cpp` 4 处、`logger.cpp:118`、`bento_adapter.cpp:157`；`main.cpp:300` 由 H13 处理。
+
+## 线 3 进展：P3 已看列表修复验收通过（2026-12-03 17:0x）
+
+- H15（`d094e160`）已提交：`0f0b2fe1`（H10 P3 验收脚本修正 + 绿）、`64feea12`（viewers 口径对齐 H11 +1）。
+- **我复跑 `verify_h10.py` → `checks=31 failures=0`**（C_logout_keeps_guest 等全 PASS）——P3（切账号已看列表串号）已修好。
+- `verify_live_viewers.py` → `13 checks / 1 failure`：唯一失败是 `SKIP A15 清理直查：DB 不可用（/tmp/douyin-l2/douyin.db）`——脚本自身的副本 DB 路径问题（SKIP 被计为 failure），不是产品缺陷；待 H15 修正。
