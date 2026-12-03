@@ -9,7 +9,7 @@
  *     https://prng.di.unimi.it/splitmix64.c
  *   本文件按上述公开算法独立实现；`next()` 的状态推进顺序与参考实现逐行一致。
  *
- *   并发：实例不加锁；全局函数用进程级 `std::mutex` 保护（策略 A，详见头文件）。
+ *   并发：实例不加锁；全局函数用进程级 `go2cpp::sync::Mutex` 保护（策略 A，详见头文件）。
  *
  * @author Go2Cpp project
  * @date 2026-10-18
@@ -36,7 +36,7 @@
  *
  * - `Uint64` 的六行状态更新**不能重排**：xoshiro 的参考实现依赖逐行覆盖，
  *   任何「看起来等价」的合并都会改变序列。
- * - 全局函数共用同一把 `std::mutex`，彼此之间**不可重入**；`Shuffle` 故意不整段持锁，
+ * - 全局函数共用同一把 `go2cpp::sync::Mutex`，彼此之间**不可重入**；`Shuffle` 故意不整段持锁，
  *   否则用户在 `swap` 回调里再调 `rand.Intn` 会自锁。
  * - 本文件的序列与 Go 不互通（见头文件「边界与陷阱」），不要拿 Go 的输出做基准断言。
  */
@@ -46,6 +46,8 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include "go2cpp/sync.hpp"
+
 #include <mutex>
 #include <random>
 
@@ -100,8 +102,8 @@ std::uint64_t EntropySeed() noexcept {
  * 代价是恒定一小块内存，与 `bufio`/`compress` 哨兵错误同口径
  * （见 `src/bufio/bufio.cpp:69`）。
  */
-std::mutex& GlobalMutex() {
-    static std::mutex* const mutex = new std::mutex();
+go2cpp::sync::Mutex& GlobalMutex() {
+    static go2cpp::sync::Mutex* const mutex = new go2cpp::sync::Mutex();
     return *mutex;
 }
 
@@ -379,77 +381,77 @@ std::size_t Rand::Read(ByteSpan p) noexcept {
 // ============================================================================
 
 void Seed(std::int64_t seed) {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     GlobalRand().Seed(static_cast<std::uint64_t>(seed));
 }
 
 std::uint64_t Uint64() {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().Uint64();
 }
 
 std::uint32_t Uint32() {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().Uint32();
 }
 
 std::int64_t Int63() {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().Int63();
 }
 
 std::int32_t Int31() {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().Int31();
 }
 
 std::int64_t Int() {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().Int();
 }
 
 std::int64_t Int63n(std::int64_t n) {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().Int63n(n);
 }
 
 std::int32_t Int31n(std::int32_t n) {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().Int31n(n);
 }
 
 std::int64_t Intn(std::int64_t n) {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().Intn(n);
 }
 
 double Float64() {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().Float64();
 }
 
 float Float32() {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().Float32();
 }
 
 double NormFloat64() {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().NormFloat64();
 }
 
 double ExpFloat64() {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().ExpFloat64();
 }
 
 std::vector<std::int64_t> Perm(std::int64_t n) {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().Perm(n);
 }
 
 std::size_t Read(ByteSpan p) {
-    std::lock_guard<std::mutex> lock(GlobalMutex());
+    std::lock_guard<go2cpp::sync::Mutex> lock(GlobalMutex());
     return GlobalRand().Read(p);
 }
 

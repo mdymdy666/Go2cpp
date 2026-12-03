@@ -18,6 +18,7 @@
 // 「占位即显式失败」：提供全部符号并返回明确错误。
 #include "go2cpp/os/mq.hpp"
 #include "go2cpp/os/proc.hpp"
+#include "go2cpp/sync.hpp"
 
 #include <cerrno>
 #include <string>
@@ -41,7 +42,7 @@ MessageQueue::MessageQueue(MessageQueue&& other) noexcept
       m_max_message_size(other.m_max_message_size),
       m_dropped(other.m_dropped) {
     {
-        std::lock_guard<std::mutex> lock(other.m_async_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(other.m_async_mutex);
         m_async = std::move(other.m_async);
     }
     other.m_fd = -1;
@@ -60,7 +61,7 @@ MessageQueue& MessageQueue::operator=(MessageQueue&& other) noexcept {
         m_max_message_size = other.m_max_message_size;
         m_dropped = other.m_dropped;
         {
-            std::lock_guard<std::mutex> lock(other.m_async_mutex);
+            std::lock_guard<go2cpp::sync::Mutex> lock(other.m_async_mutex);
             m_async = std::move(other.m_async);
         }
         other.m_fd = -1;
@@ -144,7 +145,7 @@ Result<void> MessageQueue::SetNonBlocking(bool /*enable*/) {
 }
 
 std::shared_ptr<AsyncIoBinding> MessageQueue::async_binding() const {
-    std::lock_guard<std::mutex> lock(m_async_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_async_mutex);
     return m_async;
 }
 
@@ -160,7 +161,7 @@ Result<void> MessageQueue::DisableAsync() {
 }
 
 bool MessageQueue::async_enabled() const noexcept {
-    std::lock_guard<std::mutex> lock(m_async_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_async_mutex);
     return m_async != nullptr && m_async->enabled();
 }
 
@@ -237,6 +238,7 @@ bool MqChannel::async_enabled() const noexcept { return false; }
  * @brief POSIX 消息队列与 `MqChannel` 的实现（R31：epoll 异步等待）。
  */
 #include "go2cpp/os/mq.hpp"
+#include "go2cpp/sync.hpp"
 
 #include "raw_io.hpp"
 
@@ -345,7 +347,7 @@ MessageQueue::MessageQueue(MessageQueue&& other) noexcept
       m_max_message_size(other.m_max_message_size),
       m_dropped(other.m_dropped) {
     {
-        std::lock_guard<std::mutex> lock(other.m_async_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(other.m_async_mutex);
         m_async = std::move(other.m_async);
     }
     other.m_fd = -1;
@@ -364,7 +366,7 @@ MessageQueue& MessageQueue::operator=(MessageQueue&& other) noexcept {
         m_max_message_size = other.m_max_message_size;
         m_dropped = other.m_dropped;
         {
-            std::lock_guard<std::mutex> lock(other.m_async_mutex);
+            std::lock_guard<go2cpp::sync::Mutex> lock(other.m_async_mutex);
             m_async = std::move(other.m_async);
         }
         other.m_fd = -1;
@@ -702,7 +704,7 @@ Result<void> MessageQueue::SetNonBlocking(bool enable) {
 }
 
 std::shared_ptr<AsyncIoBinding> MessageQueue::async_binding() const {
-    std::lock_guard<std::mutex> lock(m_async_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_async_mutex);
     return m_async;
 }
 
@@ -713,7 +715,7 @@ Result<void> MessageQueue::EnableAsync(go2cpp::io::IOManager* manager) {
     }
     std::shared_ptr<AsyncIoBinding> binding;
     {
-        std::lock_guard<std::mutex> lock(m_async_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_async_mutex);
         if (!m_async) {
             m_async = std::make_shared<AsyncIoBinding>();
         }
@@ -731,7 +733,7 @@ Result<void> MessageQueue::DisableAsync() {
 }
 
 bool MessageQueue::async_enabled() const noexcept {
-    std::lock_guard<std::mutex> lock(m_async_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_async_mutex);
     return m_async != nullptr && m_async->enabled();
 }
 

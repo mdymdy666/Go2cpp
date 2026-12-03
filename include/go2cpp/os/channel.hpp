@@ -52,6 +52,7 @@
 
 #include "go2cpp/os/io_capability.hpp"
 #include "go2cpp/os/proc.hpp"
+#include "go2cpp/sync.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -585,7 +586,8 @@ public:
 
 private:
     ChannelRegistry();
-    mutable std::mutex m_mutex;
+    /// B 类（H17）：注册表纯内存；受管 G 等待时 park，不钉死 M。
+    mutable go2cpp::sync::Mutex m_mutex;
     std::vector<std::pair<std::string, ChannelFactory>> m_factories;
 };
 

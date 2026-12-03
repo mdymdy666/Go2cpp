@@ -32,6 +32,8 @@
  */
 #include "go2cpp/metrics/metrics.hpp"
 
+#include "go2cpp/sync.hpp"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -470,7 +472,7 @@ std::vector<double> DefaultHistogramBuckets() {
  */
 struct Counter::Family {
     detail::MetricInfo info;  ///< 族共享元数据；CreateFamily 写入，Name/Help/Type 读取
-    mutable std::mutex mutex;  ///< 保护 children；With 查找/插入，AppendPrometheus 遍历时持有
+    mutable go2cpp::sync::Mutex mutex;  ///< 保护 children；With 查找/插入，AppendPrometheus 遍历时持有
     std::map<std::string, std::unique_ptr<Counter>> children;  ///< 标签值编码到子计数器的缓存；With 插入/查找，SeriesCount/Render 读取
 };
 
@@ -589,7 +591,7 @@ Counter& Counter::With(const std::vector<std::string>& labels) {
 
     // step4: 键用长度前缀编码，{"a,b"} 与 {"a","b"} 不会串键
     const std::string key = EncodeLabelValues(labels);
-    std::lock_guard<std::mutex> lock(m_family->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_family->mutex);
     const auto found = m_family->children.find(key);
     if (found != m_family->children.end()) {
         return *found->second;
@@ -607,7 +609,7 @@ std::size_t Counter::SeriesCount() const {
     if (m_family->info.label_names.empty()) {
         return 1;
     }
-    std::lock_guard<std::mutex> lock(m_family->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_family->mutex);
     return m_family->children.size();
 }
 
@@ -632,7 +634,7 @@ void Counter::AppendPrometheus(std::string& out) const {
                      m_label_values, Value());
         return;
     }
-    std::lock_guard<std::mutex> lock(m_family->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_family->mutex);
     for (const auto& entry : m_family->children) {
         const Counter& child = *entry.second;
         AppendSample(out, m_family->info.name, m_family->info.label_names,
@@ -655,7 +657,7 @@ void Counter::AppendPrometheus(std::string& out) const {
  */
 struct Gauge::Family {
     detail::MetricInfo info;  ///< 族共享元数据；CreateFamily 写入，Name/Help/Type 读取
-    mutable std::mutex mutex;  ///< 保护 children；With 查找/插入，AppendPrometheus 遍历时持有
+    mutable go2cpp::sync::Mutex mutex;  ///< 保护 children；With 查找/插入，AppendPrometheus 遍历时持有
     std::map<std::string, std::unique_ptr<Gauge>> children;  ///< 标签值编码到子 Gauge 的缓存；With 插入/查找，SeriesCount/Render 读取
 };
 
@@ -759,7 +761,7 @@ Gauge& Gauge::With(const std::vector<std::string>& labels) {
     }
 
     const std::string key = EncodeLabelValues(labels);
-    std::lock_guard<std::mutex> lock(m_family->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_family->mutex);
     const auto found = m_family->children.find(key);
     if (found != m_family->children.end()) {
         return *found->second;
@@ -777,7 +779,7 @@ std::size_t Gauge::SeriesCount() const {
     if (m_family->info.label_names.empty()) {
         return 1;
     }
-    std::lock_guard<std::mutex> lock(m_family->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_family->mutex);
     return m_family->children.size();
 }
 
@@ -802,7 +804,7 @@ void Gauge::AppendPrometheus(std::string& out) const {
                      m_label_values, Value());
         return;
     }
-    std::lock_guard<std::mutex> lock(m_family->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_family->mutex);
     for (const auto& entry : m_family->children) {
         const Gauge& child = *entry.second;
         AppendSample(out, m_family->info.name, m_family->info.label_names,
@@ -826,7 +828,7 @@ void Gauge::AppendPrometheus(std::string& out) const {
 struct Histogram::Family {
     detail::MetricInfo info;  ///< 族共享元数据；CreateFamily 写入，Name/Help/Type 读取
     std::vector<double> boundaries;  ///< 有限桶上界（le）；CreateFamily 校验后固定，Observe/Quantile/Render 只读
-    mutable std::mutex mutex;  ///< 保护 children；With 查找/插入，AppendPrometheus 遍历时持有
+    mutable go2cpp::sync::Mutex mutex;  ///< 保护 children；With 查找/插入，AppendPrometheus 遍历时持有
     std::map<std::string, std::unique_ptr<Histogram>> children;  ///< 标签值编码到子直方图的缓存；With 插入/查找，SeriesCount/Render 读取
 };
 
@@ -1126,7 +1128,7 @@ Histogram& Histogram::With(const std::vector<std::string>& labels) {
     }
 
     const std::string key = EncodeLabelValues(labels);
-    std::lock_guard<std::mutex> lock(m_family->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_family->mutex);
     const auto found = m_family->children.find(key);
     if (found != m_family->children.end()) {
         return *found->second;
@@ -1144,7 +1146,7 @@ std::size_t Histogram::SeriesCount() const {
     if (m_family->info.label_names.empty()) {
         return 1;
     }
-    std::lock_guard<std::mutex> lock(m_family->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_family->mutex);
     return m_family->children.size();
 }
 
@@ -1200,7 +1202,7 @@ void Histogram::AppendPrometheus(std::string& out) const {
         append_series(*this);
         return;
     }
-    std::lock_guard<std::mutex> lock(m_family->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_family->mutex);
     // step5: 带标签根对象：children 按编码键有序，输出稳定
     for (const auto& entry : m_family->children) {
         append_series(*entry.second);
@@ -1249,7 +1251,7 @@ Metric& Registry::RegisterImpl(const std::string& name,
     }
 
     // step2: 注册表锁覆盖查重与插入，避免同名并发注册产生两个对象
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     // step3: 同名必须完全同构；任何差异都说明调用方对指标语义理解不一致
     const auto found = m_metrics.find(name);
     if (found != m_metrics.end()) {
@@ -1347,7 +1349,7 @@ Metric& Registry::Register(const std::string& name, const std::string& help,
  * 持锁时间与指标数量成正比；抓取频率高、指标多时应避免频繁 `Render()`。
  */
 void Registry::RenderTo(std::string& out) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     out.clear();
     /// 复用调用方缓冲：容量足够时稳态 0 次堆分配。
     const std::size_t expected = m_metrics.size() * 256;
@@ -1367,7 +1369,7 @@ std::string Registry::Render() const {
 }
 
 std::size_t Registry::Size() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_metrics.size();
 }
 

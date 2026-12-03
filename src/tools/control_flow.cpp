@@ -25,6 +25,8 @@
  */
 #include "go2cpp/control_flow.hpp"
 
+#include "go2cpp/sync.hpp"
+
 #include "go2cpp/error/error_local.hpp"
 
 #include <mutex>
@@ -49,7 +51,7 @@ namespace detail {
  * - `info`/`active`/`recovered` 的所有访问都持 `mutex`。
  */
 struct PanicState {
-    mutable std::mutex mutex; ///< 保护 info/active/recovered；panic 与 recover 的所有读写都持锁
+    mutable go2cpp::sync::Mutex mutex; ///< 保护 info/active/recovered；panic 与 recover 的所有读写都持锁
     PanicInfo info;           ///< 当前 panic 快照；call_info() 写，take()/peek() 读
     bool active{false};       ///< 是否处于已触发未恢复；call_info() 置真，take()/operator()/clear() 置假
     bool recovered{false};    ///< 是否已被 recover 处理；take()/operator() 置真，call_info()/clear() 置假
@@ -206,7 +208,7 @@ void panic::call_info(PanicInfo info) {
         m_state = std::make_shared<detail::PanicState>();
     }
     // step2/step3: 持锁发布并复位 recovered
-    std::lock_guard<std::mutex> lock(m_state->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_state->mutex);
     m_state->info = std::move(info);
     m_state->active = true;
     m_state->recovered = false;
@@ -216,7 +218,7 @@ bool panic::active() const noexcept {
     if (!m_state) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(m_state->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_state->mutex);
     return m_state->active;
 }
 
@@ -224,7 +226,7 @@ bool panic::recovered() const noexcept {
     if (!m_state) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(m_state->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_state->mutex);
     return m_state->recovered;
 }
 
@@ -232,7 +234,7 @@ PanicInfo panic::info() const {
     if (!m_state) {
         return {};
     }
-    std::lock_guard<std::mutex> lock(m_state->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_state->mutex);
     return m_state->info;
 }
 
@@ -240,7 +242,7 @@ void panic::clear() noexcept {
     if (!m_state) {
         return;
     }
-    std::lock_guard<std::mutex> lock(m_state->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_state->mutex);
     m_state->info.payload.reset();
     m_state->info.message.clear();
     m_state->info.code = 0;
@@ -259,7 +261,7 @@ bool recover::active() const noexcept {
     if (!state) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(state->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(state->mutex);
     return state->active;
 }
 
@@ -286,7 +288,7 @@ std::optional<PanicInfo> recover::take() const {
     if (!state) {
         return std::nullopt;
     }
-    std::lock_guard<std::mutex> lock(state->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(state->mutex);
     // step3: 没有活动 panic
     if (!state->active) {
         return std::nullopt;
@@ -319,7 +321,7 @@ bool recover::operator()() const noexcept {
     if (!state) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(state->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(state->mutex);
     // step3: 没有可恢复的 panic
     if (!state->active) {
         return false;
@@ -339,7 +341,7 @@ PanicInfo recover::peek() const {
     if (!state) {
         return {};
     }
-    std::lock_guard<std::mutex> lock(state->mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(state->mutex);
     return state->info;
 }
 

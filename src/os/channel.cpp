@@ -913,7 +913,7 @@ bool ChannelRegistry::Register(const std::string& backend, ChannelFactory factor
     if (backend.empty() || !factory) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     for (auto& entry : m_factories) {
         if (entry.first == backend) {
             entry.second = std::move(factory);
@@ -925,7 +925,7 @@ bool ChannelRegistry::Register(const std::string& backend, ChannelFactory factor
 }
 
 bool ChannelRegistry::Unregister(const std::string& backend) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     for (auto it = m_factories.begin(); it != m_factories.end(); ++it) {
         if (it->first == backend) {
             m_factories.erase(it);
@@ -936,7 +936,7 @@ bool ChannelRegistry::Unregister(const std::string& backend) {
 }
 
 bool ChannelRegistry::Has(const std::string& backend) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     for (const auto& entry : m_factories) {
         if (entry.first == backend) {
             return true;
@@ -946,7 +946,7 @@ bool ChannelRegistry::Has(const std::string& backend) const {
 }
 
 std::vector<std::string> ChannelRegistry::Backends() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     std::vector<std::string> names;
     names.reserve(m_factories.size());
     for (const auto& entry : m_factories) {
@@ -964,7 +964,7 @@ Result<std::unique_ptr<MessageChannel>> ChannelRegistry::Create(
     const std::string& backend, const ChannelSpec& spec) const {
     ChannelFactory factory;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         for (const auto& entry : m_factories) {
             if (entry.first == backend) {
                 factory = entry.second;
@@ -2075,7 +2075,7 @@ bool ChannelRegistry::Register(const std::string& backend, ChannelFactory factor
     if (backend.empty() || !factory) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     for (auto& entry : m_factories) {
         if (entry.first == backend) {
             entry.second = std::move(factory);
@@ -2087,7 +2087,7 @@ bool ChannelRegistry::Register(const std::string& backend, ChannelFactory factor
 }
 
 bool ChannelRegistry::Unregister(const std::string& backend) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     for (auto it = m_factories.begin(); it != m_factories.end(); ++it) {
         if (it->first == backend) {
             m_factories.erase(it);
@@ -2098,7 +2098,7 @@ bool ChannelRegistry::Unregister(const std::string& backend) {
 }
 
 bool ChannelRegistry::Has(const std::string& backend) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     for (const auto& entry : m_factories) {
         if (entry.first == backend) {
             return true;
@@ -2108,7 +2108,7 @@ bool ChannelRegistry::Has(const std::string& backend) const {
 }
 
 std::vector<std::string> ChannelRegistry::Backends() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     std::vector<std::string> names;
     names.reserve(m_factories.size());
     for (const auto& entry : m_factories) {
@@ -2126,7 +2126,7 @@ Result<std::unique_ptr<MessageChannel>> ChannelRegistry::Create(
     const std::string& backend, const ChannelSpec& spec) const {
     ChannelFactory factory;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         for (const auto& entry : m_factories) {
             if (entry.first == backend) {
                 factory = entry.second;

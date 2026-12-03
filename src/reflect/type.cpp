@@ -8,6 +8,8 @@
 
 #include "go2cpp/reflect/type.hpp"
 
+#include "go2cpp/sync.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -50,7 +52,7 @@ TypeId TypeRegistry::Register(std::string_view name, std::size_t size) {
     if (name.empty() || size == 0 || name.size() > kMaxTypeNameBytes) {
         return kUnknownType;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const std::string key(name);
     const auto existing = m_by_name.find(key);
     if (existing != m_by_name.end()) {
@@ -80,7 +82,7 @@ TypeId TypeRegistry::RegisterWithId(TypeId id, std::string_view name, std::size_
     if (id < kFirstDynamicType || name.empty() || size == 0 || name.size() > kMaxTypeNameBytes) {
         return kUnknownType;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const std::string key(name);
     const auto name_it = m_by_name.find(key);
     if (name_it != m_by_name.end()) {
@@ -103,7 +105,7 @@ TypeId TypeRegistry::RegisterStable(std::string_view name, std::size_t size) {
     if (name.empty() || size == 0 || name.size() > kMaxTypeNameBytes) {
         return kUnknownType;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const std::string key(name);
     const auto existing = m_by_name.find(key);
     if (existing != m_by_name.end()) {
@@ -129,7 +131,7 @@ TypeId TypeRegistry::RegisterStable(std::string_view name, std::size_t size) {
 }
 
 bool TypeRegistry::Find(std::string_view name, TypeId& out) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto found = m_by_name.find(std::string(name));
     if (found == m_by_name.end()) {
         return false;
@@ -139,7 +141,7 @@ bool TypeRegistry::Find(std::string_view name, TypeId& out) const {
 }
 
 bool TypeRegistry::Name(TypeId id, std::string_view& out) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto found = m_by_id.find(id);
     if (found == m_by_id.end()) {
         return false;
@@ -151,7 +153,7 @@ bool TypeRegistry::Name(TypeId id, std::string_view& out) const {
 }
 
 bool TypeRegistry::Describe(TypeId id, TypeInfo& out) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto found = m_by_id.find(id);
     if (found == m_by_id.end()) {
         return false;
@@ -163,12 +165,12 @@ bool TypeRegistry::Describe(TypeId id, TypeInfo& out) const {
 }
 
 bool TypeRegistry::Contains(TypeId id) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_by_id.find(id) != m_by_id.end();
 }
 
 std::size_t TypeRegistry::Size() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_by_id.size();
 }
 

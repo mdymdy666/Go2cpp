@@ -27,6 +27,8 @@
  * @copyright MIT License
  */
 
+#include "go2cpp/sync.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -309,7 +311,7 @@ class TypeRegistry {
 
     void AddBuiltin(TypeId id, const char* name, std::size_t size);
 
-    mutable std::mutex m_mutex;                         ///< 保护下面两张表。
+    mutable go2cpp::sync::Mutex m_mutex;                         ///< 保护下面两张表。
     std::unordered_map<std::string, TypeId> m_by_name;  ///< 名字 -> id。
     std::unordered_map<TypeId, Entry> m_by_id;          ///< id -> 描述。
     TypeId m_next = kFirstDynamicType;                  ///< 下一个动态 id。

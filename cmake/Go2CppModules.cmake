@@ -670,6 +670,17 @@ target_link_libraries(go2cpp_channel PUBLIC go2cpp_context go2cpp_error)
 target_link_libraries(go2cpp_scheduler PUBLIC go2cpp_fiber go2cpp_log)
 target_link_libraries(go2cpp_config PUBLIC go2cpp_scheduler go2cpp_log go2cpp_hash go2cpp_reflect)
 target_link_libraries(go2cpp_sync PUBLIC go2cpp_context go2cpp_scheduler)
+# H24：B 类锁统一到 go2cpp::sync::Mutex 后，这些模块的 TU 需要解析 Mutex
+# 的非内联慢路径；reflect 是 STATIC，PUBLIC 以便经 config 传递到最终链接。
+foreach(_go2cpp_sync_user IN ITEMS go2cpp_json go2cpp_rand go2cpp_os
+        go2cpp_metrics go2cpp_control_flow)
+    if (TARGET ${_go2cpp_sync_user})
+        target_link_libraries(${_go2cpp_sync_user} PRIVATE go2cpp_sync)
+    endif()
+endforeach()
+if (TARGET go2cpp_reflect)
+    target_link_libraries(go2cpp_reflect PUBLIC go2cpp_sync)
+endif()
 target_link_libraries(go2cpp_future PUBLIC go2cpp_context go2cpp_scheduler)
 target_link_libraries(go2cpp_io PUBLIC go2cpp_context go2cpp_scheduler)
 # GO2CPP_DEBUG_DUMP=ON 时 io.cpp 直接记录 EventRing 事件，必须能解析符号。

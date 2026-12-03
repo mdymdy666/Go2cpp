@@ -14,6 +14,8 @@
 
 #include "go2cpp/json/core/conversion.hpp"
 
+#include "go2cpp/sync.hpp"
+
 #include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_GCC / GO2CPP_CC_MSVC_SYNTAX
 
 #include <charconv>
@@ -261,8 +263,8 @@ std::unordered_map<TypeId, Converter>& ConverterTable() {
   return table;
 }
 
-std::mutex& ConverterMutex() {
-  static std::mutex mutex;
+go2cpp::sync::Mutex& ConverterMutex() {
+  static go2cpp::sync::Mutex mutex;
   return mutex;
 }
 
@@ -272,7 +274,7 @@ bool InsertConverter(TypeId id, Converter converter) {
   if (id == kUnknownType || converter == nullptr) {
     return false;
   }
-  std::lock_guard<std::mutex> lock(ConverterMutex());
+  std::lock_guard<go2cpp::sync::Mutex> lock(ConverterMutex());
   ConverterTable().emplace(id, converter);  // 同名幂等：保留首次注册
   return true;
 }
@@ -342,7 +344,7 @@ bool RegisterConverter(TypeId id, Converter converter, ErrorPtr& error) {
 
 Converter FindConverter(TypeId id) {
   EnsureBuiltinConverters();
-  std::lock_guard<std::mutex> lock(ConverterMutex());
+  std::lock_guard<go2cpp::sync::Mutex> lock(ConverterMutex());
   const auto found = ConverterTable().find(id);
   return found == ConverterTable().end() ? nullptr : found->second;
 }

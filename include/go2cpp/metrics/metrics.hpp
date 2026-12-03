@@ -71,6 +71,8 @@
  */
 #pragma once
 
+#include "go2cpp/sync.hpp"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -576,7 +578,7 @@ private:
                          std::vector<double> buckets);
 
     /// 保护 m_metrics；Register/Render/Size 都在它内部操作。
-    mutable std::mutex m_mutex;
+    mutable go2cpp::sync::Mutex m_mutex;
     /// 按名字保存指标族；注册后指针稳定，返回的引用随注册表存活。
     std::map<std::string, std::unique_ptr<Metric>> m_metrics;
 };

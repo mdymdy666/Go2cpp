@@ -39,6 +39,7 @@
 #pragma once
 
 #include "go2cpp/os/channel.hpp"
+#include "go2cpp/sync.hpp"
 #include "go2cpp/os/proc.hpp"
 
 #include <chrono>
@@ -157,7 +158,7 @@ private:
     /// 保护 `m_async` 指针本身：`EnableAsync` 与 `Read`/`Write` 可能来自
     /// 不同线程/Fiber。绑定内部状态由 `AsyncIoBinding` 自己的原子量 +
     /// 互斥量保护，这里只保护指针读写。
-    mutable std::mutex m_async_mutex;
+    mutable go2cpp::sync::Mutex m_async_mutex;
     std::shared_ptr<AsyncIoBinding> m_async;
 };
 
