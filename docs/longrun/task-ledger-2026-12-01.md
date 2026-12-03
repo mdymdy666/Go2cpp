@@ -89,7 +89,8 @@
 | H4 | 开播流程照抄抖音（准备页→点开始才请求摄像头） | 子 agent `4b6d0409` | `static/app.js`、`scripts/verify_h4.py` | verify_h4 ≥8/0 + G0/H2/F22/U8 回归 | 完成（已验收） | `fbe50ae9` | 20/0：进房不请求摄像头（gum calls=0）、点开始才采集并建房、失败留开播页 |
 | H1 | 人类态模糊测试器（10 轮 × 100 行为） | 子 agent `b9a34792` | `scripts/fuzz_human.py`、`docs/reports/fuzz-human-2026-12-03.md` | 10 轮 × 100 行为 + 去重异常清单 | 完成（已验收） | `1b7dc8dc` | 运行期 0 错误；状态缺陷 3：P1 幽灵直播间（live_now=113）、P2 同主播多开、P3 已看列表跨账号 |
 | H5 | 修 P1 幽灵直播间（离房结束/心跳/多开播） | 子 agent `3a5f4a6c` | `static/app.js`、`server/handlers.cpp`、`store/**`、`scripts/fuzz_human.py`（必要时） | fuzz 10 轮 live_now ≤2、state_issues ≤1 + 并发 28/0 | 派单中 | - | 14:2x 派单：sendBeacon 离房结束 + 心跳 + 惰性清理；同主播多开复用/拒绝 |
-| D5 | 真实视频数据 60 条（不生成） | 协调者 | `data/media/videos/**`、`data/douyin.db` | 60 条不同真实视频、时长 ≥10s、带音频 | 进行中 | - | 用户要求：不要生成视频，用真实视频；扫描项目内长视频（后台 job） |
+| D5 | 真实视频数据 60 条（不生成） | 协调者 + H6 | `data/media/videos/**`、`data/douyin.db` | 60 条不同真实视频、时长 ≥10s、带音频 | 进行中（28/60） | - | 已识别 60 条 v0XX 为合成彩条并换掉；现 28 条真实拍摄（10-40s）；H6 下载补 32 条 |
+| H6 | 下载真实素材补足 60 条 | 子 agent `91fd3986` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-60-*` | published=60、≥10s、有音频、md5/首帧全唯一 | 派单中 | - | 14:4x 派单：Wikimedia Commons 免版权下载→转 mp4→导入 |
 | H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent（待回 id） | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 派单中 | - | 14:2x 派单：/whip/ 分流到 8889；公网页面 WHIP 用同源 URL |
 
 ## 决策：停止新增功能，转 bug 清理（2026-12-03 14:2x，用户指令）
