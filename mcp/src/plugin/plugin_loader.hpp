@@ -41,6 +41,7 @@
 #include <string_view>
 #include <vector>
 
+#include "go2cpp/sync.hpp"
 #include "mcp/plugin/plugin_api.h"
 #include "mcp/server/registry.hpp"
 
@@ -96,7 +97,7 @@ public:
     std::size_t rejected() const noexcept { return m_rejected.load(std::memory_order_relaxed); }
 
 private:
-    mutable std::mutex m_mutex;
+    mutable go2cpp::sync::Mutex m_mutex;
     Sink m_sink;
     std::atomic<std::size_t> m_forwarded{0};
     std::atomic<std::size_t> m_dropped{0};

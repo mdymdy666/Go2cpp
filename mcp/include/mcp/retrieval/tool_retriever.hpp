@@ -31,6 +31,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "go2cpp/sync.hpp"
 #include "mcp/server/registry.hpp"
 #include "mcp/vector/embedding.hpp"
 #include "mcp/vector/vector_index.hpp"
@@ -146,7 +147,7 @@ private:
     vector::IEmbeddingProvider& m_provider;
     RetrieveOptions m_options;
 
-    mutable std::mutex m_mutex;
+    mutable go2cpp::sync::Mutex m_mutex;
     vector::VectorIndex m_index;
     std::unordered_map<std::string, std::string> m_documents;  ///< 工具名 -> 检索文本
     json m_tool_schemas = json::object();                      ///< 工具名 -> 完整定义

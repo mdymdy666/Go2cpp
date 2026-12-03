@@ -27,6 +27,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "go2cpp/sync.hpp"
 #include "mcp/protocol/types.hpp"
 
 namespace go2cpp::mcp {
@@ -111,7 +112,7 @@ private:
     /// 锁内拷贝监听器，供锁外通知使用（避免持锁回调导致自死锁）。
     std::vector<ToolChangeListener> ListenerSnapshotLocked() const;
 
-    mutable std::mutex m_mutex;
+    mutable go2cpp::sync::Mutex m_mutex;
     std::vector<Tool> m_tools;
     /// inputSchema 的共享副本：tools/call 每请求都读，避免深拷贝（17 次分配/次）。
     std::unordered_map<std::string, std::shared_ptr<const json>> m_schema_cache;

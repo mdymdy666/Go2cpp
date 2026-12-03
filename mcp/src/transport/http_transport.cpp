@@ -20,6 +20,7 @@
 #include "go2cpp/network/http.hpp"
 #include "go2cpp/network/socket.hpp"
 #include "go2cpp/scheduler/scheduler.hpp"
+#include "go2cpp/sync.hpp"
 #include "go2cpp/tools/go.hpp"
 #include "mcp/tools/socket_autoregister.hpp"
 
@@ -212,7 +213,7 @@ void HttpTransport::DetachNotificationSinks() {
         return;
     }
     {
-        std::lock_guard<std::mutex> lock(m_notification_target->mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_notification_target->mutex);
         m_notification_target->transport = nullptr;
     }
     m_server.SetNotificationSink({});
@@ -249,14 +250,14 @@ bool HttpTransport::Start(std::uint16_t& actual_port, std::string& error) {
     m_notification_target->transport = this;
     const auto target = m_notification_target;
     m_server.SetNotificationSink([target](const std::string& payload) {
-        std::lock_guard<std::mutex> lock(target->mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(target->mutex);
         if (target->transport != nullptr) {
             target->transport->RouteNotification(payload);
         }
     });
     // 广播出口：插件主动通知 / SendBroadcastNotification，投递所有活跃会话。
     m_server.SetBroadcastSink([target](const std::string& payload) {
-        std::lock_guard<std::mutex> lock(target->mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(target->mutex);
         if (target->transport != nullptr) {
             target->transport->BroadcastNotification(payload);
         }
@@ -273,7 +274,7 @@ void HttpTransport::Stop() {
 
     std::vector<std::shared_ptr<Session>> sessions;
     {
-        std::lock_guard<std::mutex> lock(m_sessions_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_sessions_mutex);
         sessions.reserve(m_sessions.size());
         for (auto& entry : m_sessions) {
             entry.second->closed.store(true);
@@ -458,7 +459,7 @@ bool HttpTransport::ServeSse(SocketPtr connection) {
     session->queue = go2cpp::MakeChannel<std::string>(m_options.session_queue_capacity);
     session->last_active_ms.store(NowMillis(), std::memory_order_relaxed);
     {
-        std::lock_guard<std::mutex> lock(m_sessions_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_sessions_mutex);
         m_sessions[session->id] = session;
     }
 
@@ -531,7 +532,7 @@ bool HttpTransport::ServeSse(SocketPtr connection) {
 }
 
 std::shared_ptr<HttpTransport::Session> HttpTransport::FindSession(const std::string& id) {
-    std::lock_guard<std::mutex> lock(m_sessions_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_sessions_mutex);
     const auto found = m_sessions.find(id);
     if (found == m_sessions.end() || found->second->closed.load(std::memory_order_acquire)) {
         return nullptr;
@@ -541,7 +542,7 @@ std::shared_ptr<HttpTransport::Session> HttpTransport::FindSession(const std::st
 
 void HttpTransport::CloseSession(const std::shared_ptr<Session>& session) {
     {
-        std::lock_guard<std::mutex> lock(m_sessions_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_sessions_mutex);
         session->closed.store(true, std::memory_order_release);
         const auto found = m_sessions.find(session->id);
         if (found != m_sessions.end() && found->second == session) {
@@ -554,7 +555,7 @@ void HttpTransport::CloseSession(const std::shared_ptr<Session>& session) {
 bool HttpTransport::PushToSession(const std::string& id, const std::string& payload, bool wait) {
     std::shared_ptr<Session> session;
     {
-        std::lock_guard<std::mutex> lock(m_sessions_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_sessions_mutex);
         const auto found = m_sessions.find(id);
         if (found == m_sessions.end() ||
             found->second->closed.load(std::memory_order_acquire)) {
@@ -584,7 +585,7 @@ void HttpTransport::RouteNotification(const std::string& payload) {
 void HttpTransport::BroadcastNotification(const std::string& payload) {
     std::vector<std::shared_ptr<Session>> sessions;
     {
-        std::lock_guard<std::mutex> lock(m_sessions_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_sessions_mutex);
         sessions.reserve(m_sessions.size());
         for (const auto& entry : m_sessions) {
             sessions.push_back(entry.second);

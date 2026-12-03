@@ -40,6 +40,7 @@
 #include "go2cpp/concurrency/fiber_local.hpp"
 #include "go2cpp/network/http.hpp"
 #include "go2cpp/network/socket.hpp"
+#include "go2cpp/sync.hpp"
 #include "mcp/server/server.hpp"
 
 namespace go2cpp::mcp {
@@ -130,7 +131,7 @@ private:
     Options m_options;
     go2cpp::Socket::Ptr m_listener;
     std::atomic<bool> m_stopped{false};
-    std::mutex m_sessions_mutex;
+    go2cpp::sync::Mutex m_sessions_mutex;
     std::map<std::string, std::shared_ptr<Session>> m_sessions;
     std::atomic<std::uint64_t> m_next_session_id{0};
     /// 当前请求 Fiber 绑定的 SSE 会话；通知 sink 读取它做定向投递。
@@ -138,7 +139,7 @@ private:
 
     /// 通知 sink 的安全间接层：析构时把 transport 置空，插件线程不会回调悬空 this。
     struct NotificationTarget {
-        std::mutex mutex;
+        go2cpp::sync::Mutex mutex;
         HttpTransport* transport = nullptr;
     };
     std::shared_ptr<NotificationTarget> m_notification_target;

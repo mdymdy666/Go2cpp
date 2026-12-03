@@ -5,6 +5,8 @@
 
 #include "mcp/retrieval/document_store.hpp"
 
+#include "go2cpp/sync.hpp"
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -76,7 +78,7 @@ bool DocumentStore::AddDocument(const std::string& uri, const std::string& text,
     }
     if (text.empty()) {
         // 空文档等于「内容被清空」：删掉旧块，避免留下检索不到的陈旧片段。
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         EraseUriLocked(uri);
         m_uris.erase(uri);
         m_last_error = "ok";
@@ -87,7 +89,7 @@ bool DocumentStore::AddDocument(const std::string& uri, const std::string& text,
     //    快照只在锁内做一次，之后分块与向量化都在锁外，避免阻塞检索。
     std::unordered_map<std::string, vector::Embedding> reusable;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         for (const auto& item : m_chunks) {
             if (item.second.uri != uri) {
                 continue;
@@ -133,7 +135,7 @@ bool DocumentStore::AddDocument(const std::string& uri, const std::string& text,
                 ++reused;
             } else if (!m_provider.Embed(chunk.text, chunk.embedding, error)) {
                 // 失败时现有内容保持不变：所有新块都成功后才会提交。
-                std::lock_guard<std::mutex> lock(m_mutex);
+                std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
                 m_last_error = error;
                 return false;
             } else {
@@ -158,7 +160,7 @@ bool DocumentStore::AddDocument(const std::string& uri, const std::string& text,
     }
 
     // 3) 原子替换该 uri 的块与向量。
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     EraseUriLocked(uri);
     for (auto& chunk : pending) {
         m_index.Add(chunk.id, std::move(chunk.embedding));
@@ -175,7 +177,7 @@ bool DocumentStore::RemoveDocument(const std::string& uri) {
     if (uri.empty()) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const bool known = m_uris.erase(uri) > 0;
     EraseUriLocked(uri);
     if (!known) {
@@ -226,16 +228,16 @@ std::vector<vector::SearchHit> DocumentStore::Search(const std::string& query, s
     vector::Embedding embedding;
     std::string error;
     if (!m_provider.Embed(query, embedding, error)) {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_last_error = "查询向量化失败: " + error;
         return {};
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_index.Search(embedding, top_k, min_score);
 }
 
 std::optional<DocumentChunk> DocumentStore::Get(const std::string& id) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto found = m_chunks.find(id);
     if (found == m_chunks.end()) {
         return std::nullopt;
@@ -244,17 +246,17 @@ std::optional<DocumentChunk> DocumentStore::Get(const std::string& id) const {
 }
 
 std::size_t DocumentStore::size() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_chunks.size();
 }
 
 std::size_t DocumentStore::document_count() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_uris.size();
 }
 
 DocumentStore::Stats DocumentStore::Snapshot() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     Stats stats;
     stats.documents = m_uris.size();
     stats.chunks = m_chunks.size();
@@ -264,14 +266,14 @@ DocumentStore::Stats DocumentStore::Snapshot() const {
 }
 
 void DocumentStore::Clear() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     m_index.Clear();
     m_chunks.clear();
     m_uris.clear();
 }
 
 std::string DocumentStore::LastError() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_last_error;
 }
 

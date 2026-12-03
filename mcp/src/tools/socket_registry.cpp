@@ -8,6 +8,8 @@
 
 #include "mcp/tools/socket_registry.hpp"
 
+#include "go2cpp/sync.hpp"
+
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -476,7 +478,7 @@ bool FileSocketAuditSink::Append(const json& record, std::string* error) {
     // （SocketRegistry::Close 持 registry 锁）保证。
     std::string audit_path;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         if (m_path.empty()) {
             if (error != nullptr) {
                 *error = "审计路径为空";
@@ -534,7 +536,7 @@ bool FileSocketAuditSink::Append(const json& record, std::string* error) {
 std::string FileSocketAuditSink::Describe() const { return m_path; }
 
 bool MemorySocketAuditSink::Append(const json& record, std::string* error) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     if (!m_failure.empty()) {
         if (error != nullptr) {
             *error = m_failure;
@@ -546,28 +548,28 @@ bool MemorySocketAuditSink::Append(const json& record, std::string* error) {
 }
 
 void MemorySocketAuditSink::FailWith(std::string message) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     m_failure = std::move(message);
 }
 
 void MemorySocketAuditSink::ClearFailure() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     m_failure.clear();
 }
 
 void MemorySocketAuditSink::Clear() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     m_records.clear();
     m_failure.clear();
 }
 
 std::vector<json> MemorySocketAuditSink::Records() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_records;
 }
 
 std::size_t MemorySocketAuditSink::size() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_records.size();
 }
 
@@ -668,7 +670,7 @@ bool SocketRegistry::Register(int fd, std::string label, std::string* error) {
         (void)ReadTcpInfo(fd, &tcp);
     }
 
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     if (m_entries.size() >= kMaxEntries) {
         PruneLocked();
         if (m_entries.size() >= kMaxEntries) {
@@ -706,7 +708,7 @@ bool SocketRegistry::Register(int fd, std::string label, std::string* error) {
 }
 
 bool SocketRegistry::Unregister(int fd) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto iterator = m_entries.find(fd);
     if (iterator == m_entries.end()) {
         return false;
@@ -728,7 +730,7 @@ bool SocketRegistry::UnregisterIfSameSocket(int fd, bool mark_closed) {
         return false;
     }
 
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto iterator = m_entries.find(fd);
     if (iterator == m_entries.end()) {
         return false;
@@ -753,7 +755,7 @@ bool SocketRegistry::UnregisterIfSameSocket(int fd, bool mark_closed) {
 }
 
 void SocketRegistry::RecordRead(int fd, std::uint64_t bytes) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto iterator = m_entries.find(fd);
     if (iterator == m_entries.end() || iterator->second.closed) {
         return;
@@ -763,7 +765,7 @@ void SocketRegistry::RecordRead(int fd, std::uint64_t bytes) {
 }
 
 void SocketRegistry::RecordWrite(int fd, std::uint64_t bytes) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto iterator = m_entries.find(fd);
     if (iterator == m_entries.end() || iterator->second.closed) {
         return;
@@ -773,7 +775,7 @@ void SocketRegistry::RecordWrite(int fd, std::uint64_t bytes) {
 }
 
 void SocketRegistry::RecordError(int fd, int error) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto iterator = m_entries.find(fd);
     if (iterator == m_entries.end() || iterator->second.closed) {
         return;
@@ -784,7 +786,7 @@ void SocketRegistry::RecordError(int fd, int error) {
 }
 
 void SocketRegistry::RecordTimeout(int fd) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto iterator = m_entries.find(fd);
     if (iterator == m_entries.end() || iterator->second.closed) {
         return;
@@ -822,7 +824,7 @@ std::vector<SocketSnapshot> SocketRegistry::List(bool include_unobserved,
         observed.push_back(std::move(entry));
     }
 
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     std::unordered_map<int, std::string> scanned_by_fd;
     scanned_by_fd.reserve(scanned.size());
     for (const auto& item : scanned) {
@@ -899,7 +901,7 @@ std::optional<SocketStats> SocketRegistry::Stats(int fd, std::string* error) {
         (void)ReadTcpInfo(fd, &tcp);
     }
 
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto iterator = m_entries.find(fd);
     const bool matches =
         iterator != m_entries.end() && iterator->second.inode == probe.inode;
@@ -957,7 +959,7 @@ std::vector<SocketEvent> SocketRegistry::Events(int fd, std::size_t limit,
     std::string probe_error;
     const bool probe_ok = ProbeFd(fd, &probe, &probe_error);
 
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto iterator = m_entries.find(fd);
     const auto tail = [limit](const Entry& entry) {
         const std::size_t start =
@@ -999,7 +1001,7 @@ std::vector<SocketEvent> SocketRegistry::Events(int fd, std::size_t limit,
 
 SocketCloseOutcome SocketRegistry::Close(int fd, const std::string& reason,
                                          SocketAuditSink& audit) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
 
     SocketCloseOutcome outcome;
     json record = json::object();
@@ -1095,13 +1097,13 @@ SocketCloseOutcome SocketRegistry::Close(int fd, const std::string& reason,
 }
 
 void SocketRegistry::Reset() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     m_entries.clear();
     m_audit_seq = 0;
 }
 
 std::size_t SocketRegistry::size() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     std::size_t count = 0;
     for (const auto& pair : m_entries) {
         if (pair.second.registered && !pair.second.closed) {

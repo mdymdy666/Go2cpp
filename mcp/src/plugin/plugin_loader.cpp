@@ -5,6 +5,8 @@
 
 #include "plugin_loader.hpp"
 
+#include "go2cpp/sync.hpp"
+
 #include <dlfcn.h>
 
 #include <filesystem>
@@ -37,7 +39,7 @@ struct NotificationTarget {
 };
 
 struct TargetTable {
-    std::mutex mutex;
+    go2cpp::sync::Mutex mutex;
     std::map<std::string, NotificationTarget> targets;
 };
 
@@ -48,12 +50,12 @@ TargetTable& Targets() {
 
 void RegisterTarget(const std::string& name, const std::string& path,
                     const std::shared_ptr<NotificationHub>& hub) {
-    std::lock_guard<std::mutex> lock(Targets().mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(Targets().mutex);
     Targets().targets[name] = NotificationTarget{hub, path};
 }
 
 void UnregisterTarget(const std::string& name, const std::string& path) {
-    std::lock_guard<std::mutex> lock(Targets().mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(Targets().mutex);
     const auto it = Targets().targets.find(name);
     if (it != Targets().targets.end() && it->second.path == path) {
         Targets().targets.erase(it);
@@ -73,7 +75,7 @@ void PluginNotificationTrampoline(const char* plugin_name, const char* notificat
         }
         std::shared_ptr<NotificationHub> hub;
         {
-            std::lock_guard<std::mutex> lock(Targets().mutex);
+            std::lock_guard<go2cpp::sync::Mutex> lock(Targets().mutex);
             const auto it = Targets().targets.find(plugin_name);
             if (it == Targets().targets.end()) {
                 return;  // 已卸载：丢弃（不缓存，见 NotificationHub 文档）
@@ -156,12 +158,12 @@ json InvokeJsonPlugin(PluginAPI* api, const std::string& method, const json& par
 NotificationHub::NotificationHub(Sink sink) : m_sink(std::move(sink)) {}
 
 void NotificationHub::SetSink(Sink sink) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     m_sink = std::move(sink);
 }
 
 void NotificationHub::Detach() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     m_sink = nullptr;
 }
 
@@ -211,7 +213,7 @@ void NotificationHub::Deliver(const std::string& plugin, std::string_view payloa
         // 否则 Detach 与传输写会互相等待。
         Sink sink;
         {
-            std::lock_guard<std::mutex> lock(m_mutex);
+            std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
             sink = m_sink;
         }
         if (!sink) {

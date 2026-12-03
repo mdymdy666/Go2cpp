@@ -27,6 +27,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "go2cpp/sync.hpp"
 #include "mcp/protocol/json_rpc.hpp"
 #include "mcp/server/registry.hpp"
 #include "mcp/transport/transport.hpp"
@@ -153,7 +154,7 @@ private:
     /// 写传输不再加服务端锁：`ITransport::WriteMessage` 契约要求实现自身
     /// 串行化（stdio 侧锁内只入队、锁外写）。持锁写 IO 会让等待的 Fiber
     /// 钉死 M。
-    std::mutex m_sink_mutex;
+    go2cpp::sync::Mutex m_sink_mutex;
     std::function<void(const std::string&)> m_notification_sink;
     std::function<void(const std::string&)> m_broadcast_sink;
     std::atomic<std::size_t> m_notifications_dropped{0};

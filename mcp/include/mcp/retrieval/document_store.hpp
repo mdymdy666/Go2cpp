@@ -23,6 +23,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "go2cpp/sync.hpp"
 #include "mcp/vector/embedding.hpp"
 #include "mcp/vector/vector_index.hpp"
 
@@ -95,7 +96,7 @@ private:
     vector::IEmbeddingProvider& m_provider;
     ChunkOptions m_options;
 
-    mutable std::mutex m_mutex;
+    mutable go2cpp::sync::Mutex m_mutex;
     vector::VectorIndex m_index;
     std::unordered_map<std::string, DocumentChunk> m_chunks;
     std::unordered_set<std::string> m_uris;

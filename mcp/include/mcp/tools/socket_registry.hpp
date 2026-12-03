@@ -54,6 +54,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "go2cpp/sync.hpp"
 #include "mcp/protocol/types.hpp"
 
 namespace go2cpp::mcp::tools {
@@ -200,7 +201,7 @@ public:
 
 private:
     std::string m_path;
-    std::mutex m_mutex;
+    go2cpp::sync::Mutex m_mutex;
 };
 
 /** @brief 内存审计汇：测试断言用，可注入写入失败。 */
@@ -217,7 +218,7 @@ public:
     std::size_t size() const;
 
 private:
-    mutable std::mutex m_mutex;
+    mutable go2cpp::sync::Mutex m_mutex;
     std::vector<json> m_records;
     std::string m_failure;
 };
@@ -346,7 +347,7 @@ private:
     /// 生成审计 id（锁内，进程内单调）。
     std::string NextAuditIdLocked();
 
-    mutable std::mutex m_mutex;
+    mutable go2cpp::sync::Mutex m_mutex;
     std::unordered_map<int, Entry> m_entries;
     std::uint64_t m_audit_seq{0};
 };

@@ -42,6 +42,8 @@ private:
 
     std::atomic<bool> m_stopped{false};
     std::atomic<bool> m_write_failed{false};
+    /// 与条件变量绑定（等待只接受标准 mutex，基座无对应原语），保留并注明；
+    /// 锁内只操作队列（纯内存），IO 已在 WriterLoop 锁外完成。
     std::mutex m_write_mutex;
     std::condition_variable m_write_cv;
     std::deque<std::string> m_write_queue;

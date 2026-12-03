@@ -27,6 +27,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "go2cpp/sync.hpp"
+
 namespace go2cpp::mcp::vector {
 
 /// 一个向量。用 float 而不是 double：余弦相似度对精度不敏感，省一半内存。
@@ -153,7 +155,7 @@ private:
     };
 
     std::size_t m_capacity;
-    mutable std::mutex m_mutex;
+    mutable go2cpp::sync::Mutex m_mutex;
     std::unordered_map<std::string, Entry> m_entries;
     std::list<std::string> m_lru;  ///< 头部最新，尾部最旧
     std::size_t m_hits = 0;

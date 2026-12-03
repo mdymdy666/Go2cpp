@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "go2cpp/sync.hpp"
 #include "mcp/net/http_post.hpp"
 #include "nlohmann/json.hpp"
 
@@ -245,7 +246,7 @@ float Norm(const Embedding& value) {
 EmbeddingCache::EmbeddingCache(std::size_t capacity) : m_capacity(std::max<std::size_t>(capacity, 1)) {}
 
 bool EmbeddingCache::Get(const std::string& key, Embedding& out) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto found = m_entries.find(key);
     if (found == m_entries.end()) {
         ++m_misses;
@@ -258,7 +259,7 @@ bool EmbeddingCache::Get(const std::string& key, Embedding& out) {
 }
 
 void EmbeddingCache::Put(const std::string& key, Embedding value) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const auto found = m_entries.find(key);
     if (found != m_entries.end()) {
         found->second.value = std::move(value);
@@ -275,7 +276,7 @@ void EmbeddingCache::Put(const std::string& key, Embedding value) {
 }
 
 void EmbeddingCache::Clear() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     m_entries.clear();
     m_lru.clear();
     m_hits = 0;
@@ -283,7 +284,7 @@ void EmbeddingCache::Clear() {
 }
 
 EmbeddingCache::Stats EmbeddingCache::Snapshot() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     Stats stats;
     stats.hits = m_hits;
     stats.misses = m_misses;

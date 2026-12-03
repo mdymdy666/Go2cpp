@@ -5,6 +5,8 @@
 
 #include "mcp/retrieval/tool_retriever.hpp"
 
+#include "go2cpp/sync.hpp"
+
 #include <algorithm>
 #include <exception>
 #include <mutex>
@@ -27,7 +29,7 @@ ToolRetriever::ToolRetriever(Registry& registry, vector::IEmbeddingProvider& pro
     if (m_subscribed) {
         // 把构造前已注册的工具纳入索引（一次性对齐）；空注册表时是 O(0)。
         // 失败不阻断构造：m_built 保持 false，首次检索会重试全量构建。
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         (void)RebuildLocked();
     }
 }
@@ -94,7 +96,7 @@ bool ToolRetriever::RebuildLocked() {
 
 bool ToolRetriever::AddTool(const Tool& tool) {
     if (tool.name.empty()) {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_last_error = "工具名为空，无法写入索引";
         ++m_failures;
         return false;
@@ -105,14 +107,14 @@ bool ToolRetriever::AddTool(const Tool& tool) {
     vector::Embedding embedding;
     std::string error;
     if (!m_provider.Embed(text, embedding, error)) {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_last_error = "工具 " + tool.name + " 向量化失败: " + error;
         ++m_failures;
         return false;
     }
 
     const json schema = tool.ToJson();
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     m_index.Add(tool.name, std::move(embedding));
     m_documents[tool.name] = text;
     m_tool_schemas[tool.name] = schema;
@@ -124,7 +126,7 @@ bool ToolRetriever::AddTool(const Tool& tool) {
 
 bool ToolRetriever::UpdateTool(const Tool& tool) {
     if (tool.name.empty()) {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_last_error = "工具名为空，无法更新索引";
         ++m_failures;
         return false;
@@ -133,7 +135,7 @@ bool ToolRetriever::UpdateTool(const Tool& tool) {
     const std::string text = BuildDocument(tool);
     const json schema = tool.ToJson();
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         const auto found = m_documents.find(tool.name);
         if (found != m_documents.end() && found->second == text &&
             m_index.Contains(tool.name)) {
@@ -151,7 +153,7 @@ bool ToolRetriever::RemoveTool(const std::string& name) {
     if (name.empty()) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     const bool indexed = m_index.Remove(name);
     const bool documented = m_documents.erase(name) > 0;
     m_tool_schemas.erase(name);
@@ -164,7 +166,7 @@ bool ToolRetriever::RemoveTool(const std::string& name) {
 }
 
 bool ToolRetriever::Refresh() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return RebuildLocked();
 }
 
@@ -184,11 +186,11 @@ void ToolRetriever::OnToolChanged(ToolChangeKind kind, const Tool& tool) {
                 break;
         }
     } catch (const std::exception& exception) {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_last_error = std::string("增量索引异常: ") + exception.what();
         ++m_failures;
     } catch (...) {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_last_error = "增量索引异常（未知类型）";
         ++m_failures;
     }
@@ -200,7 +202,7 @@ std::vector<RetrievedItem> ToolRetriever::Retrieve(const std::string& query) {
 
 std::vector<RetrievedItem> ToolRetriever::Retrieve(const std::string& query, std::size_t top_k) {
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         if (!m_built && !RebuildLocked()) {
             return {};
         }
@@ -209,7 +211,7 @@ std::vector<RetrievedItem> ToolRetriever::Retrieve(const std::string& query, std
     vector::Embedding embedding;
     std::string error;
     if (!m_provider.Embed(query, embedding, error)) {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
         m_last_error = "查询向量化失败: " + error;
         return {};
     }
@@ -228,7 +230,7 @@ json ToolRetriever::ContextFor(const std::string& query) {
     json context = json::array();
     // 检索与组装之间可能有注销/覆盖：在锁内取最新定义，找不到就跳过，
     // 不把已失效的工具交给模型。
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     for (const auto& item : items) {
         const auto found = m_tool_schemas.find(item.id);
         if (found == m_tool_schemas.end()) {
@@ -245,19 +247,19 @@ json ToolRetriever::ContextFor(const std::string& query) {
 }
 
 std::size_t ToolRetriever::IndexedTools() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_index.size();
 }
 
 std::vector<std::string> ToolRetriever::IndexedIds() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     std::vector<std::string> ids = m_index.Ids();
     std::sort(ids.begin(), ids.end());
     return ids;
 }
 
 ToolRetrieverStats ToolRetriever::Stats() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     ToolRetrieverStats stats;
     stats.indexed = m_index.size();
     stats.embedded = m_embedded;
@@ -269,12 +271,12 @@ ToolRetrieverStats ToolRetriever::Stats() const {
 }
 
 bool ToolRetriever::subscribed() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_subscribed;
 }
 
 std::string ToolRetriever::LastError() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_mutex);
     return m_last_error;
 }
 

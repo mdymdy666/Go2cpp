@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "go2cpp/scheduler/scheduler.hpp"
+#include "go2cpp/sync.hpp"
 #include "go2cpp/tools/go.hpp"
 #include "mcp/validation/validators.hpp"
 
@@ -103,9 +104,9 @@ void Server::ProcessMessage(const std::string& raw) {
         std::fprintf(stderr, "[mcp] -> %s\n", response->c_str());
     }
     // 服务端不再额外持写锁：`ITransport::WriteMessage` 的契约是「可被多线程
-    // 调用，实现内部串行化」（见 transport.hpp）。原实现在这里持 std::mutex
+    // 调用，实现内部串行化」（见 transport.hpp）。原实现在这里持标准互斥量
     // 调 WriteMessage，workers>1 时多个 Fiber 并发写；stdout 管道一满
-    // （客户端读得慢）持锁 G 就被 hook park，其余 G 卡在 std::mutex 上钉死
+    // （客户端读得慢）持锁 G 就被 hook park，其余 G 卡在标准互斥量上钉死
     // M，调度器整体停摆。串行化交给传输层（stdio 侧锁内只入队）。
     ITransport* transport = m_transport.load(std::memory_order_acquire);
     if (transport != nullptr) {
@@ -152,12 +153,12 @@ std::optional<std::string> Server::HandleMessage(const std::string& raw) {
 }
 
 void Server::SetNotificationSink(std::function<void(const std::string&)> sink) {
-    std::lock_guard<std::mutex> lock(m_sink_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_sink_mutex);
     m_notification_sink = std::move(sink);
 }
 
 void Server::SetBroadcastSink(std::function<void(const std::string&)> sink) {
-    std::lock_guard<std::mutex> lock(m_sink_mutex);
+    std::lock_guard<go2cpp::sync::Mutex> lock(m_sink_mutex);
     m_broadcast_sink = std::move(sink);
 }
 
@@ -173,7 +174,7 @@ void Server::SendBroadcastNotification(const std::string& method, json params) {
     // 持锁调用会让插件线程在 IO 上阻塞其他通知，也容易埋下锁序问题。
     std::function<void(const std::string&)> sink;
     {
-        std::lock_guard<std::mutex> lock(m_sink_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_sink_mutex);
         sink = m_broadcast_sink;
     }
     if (sink) {
@@ -188,7 +189,7 @@ void Server::SendBroadcastNotification(const std::string& method, json params) {
 void Server::EmitDirectedNotification(const std::string& payload) {
     std::function<void(const std::string&)> sink;
     {
-        std::lock_guard<std::mutex> lock(m_sink_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_sink_mutex);
         sink = m_notification_sink;
     }
     if (sink) {
