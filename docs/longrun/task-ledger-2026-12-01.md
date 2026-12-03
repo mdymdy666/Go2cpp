@@ -368,3 +368,10 @@
 - **基座映射 7 条**（已读头文件确认）：`std::mutex→go2cpp::sync::Mutex`（sync.hpp:294）、`std::condition_variable→ConditionVariable`（sync.hpp:449）、
   `recursive_mutex→concurrency::RecursiveMutex`、`timed_mutex→TimedMutex`、`thread→Scheduler::spawn`、`future/promise→Future/Promise`、guard 无同名（Lock/Unlock+RAII）。
 - **H16（`待回 id`）修复**：7 处（main.cpp:300 留给 H13）；验收 = `verify_gmp 19/0` + 新 `verify_concurrency_safety.py`（100 并发 5s 超时无死锁）+ `verify_live_concurrency 28/0`。
+
+## 线 2 修复进度：连接池已基座化（2026-12-03 17:3x）
+
+- `store/database_pool.{h,cpp}`：`std::mutex` + `std::condition_variable` → `go2cpp::sync::Mutex` + `ConditionVariable`
+  （Acquire: `Lock` + `while(!free) Wait`（Wait 释放并 park G，返回重持）；Return: `Lock/Unlock` + `NotifyOne`），commit `60a3928f`，`.build-gmp` 编译通过。
+- 理由（A 类第 ② 处）：池空时 `cv.wait` 在受管 G 内直接阻塞 M（不是 park）；`std::mutex` 等待者不可 park，G 持锁 park 即死锁。
+- 剩余 A 类交给 H16（`64d6c299`）：`gmp_http_server.cpp:271`（收窄 GlobalDbMutex）、`dao_social.cpp` 4 处、`logger.cpp:118`、`bento_adapter.cpp:157`；`main.cpp:300` 由 H13 处理。
