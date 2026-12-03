@@ -807,3 +807,14 @@
 - 结论：**公网观众经 TCP ICE 30003（SSH 隧道）可真实收流**，720p，首帧 1495ms（含 ICE 握手/SDP 交换）。
 - 意义：H33 前端播放器落地后，观众端可从 HLS（2.0s 缓冲）切到 WebRTC；首帧目标 <1.5s 刚好达标（1495ms），
   热连接应更快。
+
+## H33 完成（`7cf7ae1e`）：观众端 WHEP 优先，失败回退 HLS
+
+- 3 文件 +1031/−11：`static/app.js` +299（`startLiveWhep/stopLiveWhep`，recvonly、8s 超时、failed/disconnected 回退、
+  离开停 pc/track、`?hls=1`/`?hls_url=` 强制 HLS、`window.__whepState` 诊断）、`scripts/verify_whep.py`（741 行，新）、`index.html` v=**20261203p**。
+- **验收**：`verify_whep.py` → **checks=18 failures=0**，**`pair_delta=2030ms`**（同一推流同一时刻，WHEP 显示帧领先 HLS **2030ms**）；
+  变异（去 `pc.ontrack`）→ 3 failures（srcObject=0/currentTime=0）→ 还原 18/0；回归 `live_concurrency 28/0`、`ui_matrix 109/0`、`e2e 0/0/0`。
+- **关键修复**（变异暴露）：WHEP connected 后没清 `liveWhepTimer`，8s 后被自己的超时打断并回退 HLS。
+- **边界**：公网 ICE 只能走 **TCP 30003**（UDP 8189 绑 127.0.0.1 不可公网直连）——弱网丢包回退比 UDP 慢，首帧 1.5s 量级；
+  **本地 30080 无 `/whep` 反代**（反代在 30081），本机默认仍 HLS，公网 30001 已分流。
+- **待用户复核**：公网 30001 页面刷新（v=p）→ 进直播间 → F12 `__whepState` 应为 `connected`。
