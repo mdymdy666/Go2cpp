@@ -2486,10 +2486,15 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '') {
       <div class="live-viewer-strip" id="liveViewerStrip">${liveViewerStripHtml(state.liveViewers)}</div>` : '';
   const endBtn = live && isHost
     ? `<button class="ghost-btn" type="button" data-action="live-end" data-id="${id}">结束直播</button>` : '';
-  // U25：只有主播本人、且房间在直播中，才显示摄像头开播入口。
+  // U25/F22：只有主播本人、且房间在直播中才显示推流入口。
+  // F22：摄像头与屏幕共享并排；屏幕共享不依赖物理摄像头，作为无设备/被占用时的 fallback。
+  const publishMode = state.liveCamera ? state.liveCamera.mode : '';
   const cameraBtn = live && isHost
     ? `<button class="ghost-btn live-camera-btn" type="button" data-action="live-camera"
-        data-id="${id}" id="liveCameraBtn">摄像头开播</button>` : '';
+        data-id="${id}" id="liveCameraBtn">${publishMode === 'camera' ? '停止摄像头' : '摄像头开播'}</button>
+      <button class="ghost-btn live-screen-btn" type="button" data-action="live-screen"
+        data-id="${id}" id="liveScreenBtn">${publishMode === 'screen' ? '停止共享' : '屏幕共享开播'}</button>`
+    : '';
   // F14/P3-2：房间级举报只在直播中显示；已结束场次不能再举报（弹幕级举报不受影响）。
   const reportLiveBtn = live
     ? `<button class="ghost-btn live-report-btn" type="button" data-action="report"
@@ -2567,40 +2572,107 @@ function waitIceGathering(pc, timeoutMs) {
   });
 }
 
-/* 主播侧：getUserMedia → RTCPeerConnection → POST application/sdp。
-   返回 true 仅代表 WHIP 已返回 answer 且本地预览就绪；失败保留 MP4 占位流，
-   并给出可读 toast（权限拒绝/无设备/推流服务不可达都不静默）。 */
-async function startCameraPublish(roomId) {
-  const video = $('#livePlayer');
-  if (!video) return false;
+/* F22：错误类型 → 可执行提示。原先把「无设备 / 权限拒绝 / 被占用」合并成
+   一句「未检测到摄像头或权限被拒」，用户不知道该开权限还是换设备；这里逐类
+   映射，并直接告诉用户可用「屏幕共享开播」绕过物理摄像头。 */
+const CAMERA_ERROR_HINTS = {
+  NotFoundError: '未检测到摄像头，可改用屏幕共享',
+  NotAllowedError: '摄像头权限被拒绝，请点地址栏左侧的摄像头图标允许',
+  NotReadableError: '摄像头被其他程序占用',
+  OverconstrainedError: '摄像头不支持当前参数',
+};
+
+function cameraErrorMessage(error) {
+  const hint = CAMERA_ERROR_HINTS[error && error.name];
+  if (hint) return hint;
+  return '摄像头启动失败：' + (error && error.message ? error.message : '未知错误');
+}
+
+function screenErrorMessage(error) {
+  if (!error) return '屏幕共享启动失败：未知错误';
+  if (error.name === 'NotAllowedError') return '屏幕共享已取消或权限被拒绝';
+  if (error.name === 'NotFoundError') return '未找到可共享的屏幕';
+  if (error.name === 'NotSupportedError') return '当前浏览器不支持屏幕共享';
+  return '屏幕共享启动失败：' + (error.message || '未知错误');
+}
+
+function stopStreamTracks(stream) {
+  (stream && stream.getTracks ? stream.getTracks() : []).forEach((track) => {
+    try { track.stop(); } catch (error) { /* 轨道已停止 */ }
+  });
+}
+
+/* F22：把「拿流」与「推流」拆开。摄像头 / 屏幕共享只负责拿到 MediaStream，
+   WHIP 链路统一走 startWhipPublish，保证 H264、只推视频的约束对两条链路一致。 */
+async function acquireCameraStream() {
   // F14：纯 HTTP 公网页面没有 mediaDevices（非安全上下文），不能说成「没摄像头/没权限」。
   if (window.isSecureContext === false || !navigator.mediaDevices
       || !navigator.mediaDevices.getUserMedia) {
-    toast('当前页面是 HTTP，浏览器禁止摄像头；请用 https:// 或 http://127.0.0.1 访问', 'err');
-    return false;
+    throw new Error('当前页面是 HTTP，浏览器禁止摄像头；请用 https:// 或 http://127.0.0.1 访问');
   }
-  const badge = $('#liveState');
-  const badgeText = badge ? badge.textContent : '';
-  const badgeClass = badge ? badge.className : '';
-  stopCameraPublish();
-  stopLiveHls();
-  if (badge) {
-    badge.textContent = '摄像头连接中…（WHIP）';
-    badge.className = 'live-state live-state-camera';
+  return navigator.mediaDevices.getUserMedia({
+    video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+    audio: true,
+  });
+}
+
+async function acquireDisplayStream() {
+  if (window.isSecureContext === false || !navigator.mediaDevices
+      || !navigator.mediaDevices.getDisplayMedia) {
+    throw new Error('当前浏览器不支持屏幕共享，请改用摄像头开播');
   }
-  let stream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: true,
+  // 只取视频：屏幕共享通常没有音频可采，音频本来也不进 WHIP。
+  return navigator.mediaDevices.getDisplayMedia({ video: true });
+}
+
+/* 按钮文案随推流状态切换；停止 / 共享结束 / 失败时调用，避免「已停止但仍显示
+   停止摄像头」的错位。 */
+function updatePublishButtons() {
+  const mode = state.liveCamera ? state.liveCamera.mode : '';
+  const camera = $('#liveCameraBtn');
+  const screen = $('#liveScreenBtn');
+  if (camera) {
+    camera.textContent = mode === 'camera' ? '停止摄像头' : '摄像头开播';
+    camera.disabled = false;
+  }
+  if (screen) {
+    screen.textContent = mode === 'screen' ? '停止共享' : '屏幕共享开播';
+    screen.disabled = false;
+  }
+}
+
+/* F22：用户点浏览器 UI 的「停止共享」时屏幕轨道触发 ended；这里主动收尾并
+   恢复 MP4 占位，不能把已结束的共享画面或黑屏留在页面上。 */
+function watchScreenShareEnded(pc, stream) {
+  (stream.getVideoTracks ? stream.getVideoTracks() : []).forEach((track) => {
+    track.addEventListener('ended', () => {
+      const current = state.liveCamera;
+      if (!current || current.pc !== pc) return;
+      stopCameraPublish();
+      updatePublishButtons();
+      toast('屏幕共享已结束，已恢复占位画面', 'ok');
     });
-  } catch (error) {
-    if (badge) { badge.textContent = badgeText; badge.className = badgeClass; }
-    // F14：只有安全上下文下的「无设备/权限拒绝」才是这句；其他错误按真实原因提示。
-    const denied = error && (error.name === 'NotAllowedError'
-      || error.name === 'NotFoundError' || error.name === 'OverconstrainedError');
-    toast(denied ? '未检测到摄像头或权限被拒'
-      : '摄像头启动失败：' + (error && error.message ? error.message : '未知错误'), 'err');
+  });
+}
+
+/* 主播侧：MediaStream → RTCPeerConnection → POST application/sdp。
+   摄像头与屏幕共享共用同一条 WHIP/H264/只推视频链路；返回 true 仅代表 WHIP
+   已返回 answer 且本地预览就绪，失败保留 MP4 占位流并给可读 toast。 */
+async function startWhipPublish(stream, options) {
+  const opts = options || {};
+  const mode = opts.mode === 'screen' ? 'screen' : 'camera';
+  const video = $('#livePlayer');
+  if (!video) { stopStreamTracks(stream); return false; }
+  const badge = $('#liveState');
+  const restoreBadge = () => {
+    if (!badge) return;
+    badge.textContent = opts.restoreText || '';
+    badge.className = opts.restoreClass || '';
+  };
+  if (!stream || !stream.getVideoTracks || !stream.getVideoTracks().length) {
+    stopStreamTracks(stream);
+    restoreBadge();
+    toast('没有可推流的视频轨道，请重试', 'err');
     return false;
   }
   video.removeAttribute('src');
@@ -2610,11 +2682,11 @@ async function startCameraPublish(roomId) {
   video.dataset.cameraActive = '0';
   video.play().catch(() => {});
   const pc = new RTCPeerConnection({ iceServers: [] });
-  state.liveCamera = { pc, stream };
+  state.liveCamera = { pc, stream, mode };
+  if (mode === 'screen') watchScreenShareEnded(pc, stream);
   // MediaMTX 的 HLS muxer 不支持 VP8（日志会 skipping track VP8），必须把
   // WebRTC 视频限制为 H264；音频保留 Opus（LL-HLS 的 fMP4 支持 Opus）。
   const videoTrack = stream.getVideoTracks()[0];
-  const audioTrack = stream.getAudioTracks()[0];
   if (videoTrack) {
     const tx = pc.addTransceiver(videoTrack, { direction: 'sendonly', streams: [stream] });
     try {
@@ -2640,22 +2712,61 @@ async function startCameraPublish(roomId) {
     if (!answer || answer.indexOf('v=0') < 0) throw new Error('WHIP 未返回有效 answer');
     await pc.setRemoteDescription({ type: 'answer', sdp: answer });
     video.dataset.cameraActive = '1';
-    if (badge) badge.textContent = 'LIVE · 摄像头推流中（WHIP）';
-    toast('摄像头推流已开始', 'ok');
+    if (badge) badge.textContent = opts.liveBadge || 'LIVE · 推流中（WHIP）';
+    toast(opts.okToast || '推流已开始', 'ok');
     pc.addEventListener('connectionstatechange', () => {
       if (!state.liveCamera || state.liveCamera.pc !== pc) return;
       if (pc.connectionState === 'failed') {
         video.dataset.cameraActive = '0';
-        toast('摄像头推流连接中断', 'err');
+        toast((opts.failToast || '推流失败：') + '连接中断', 'err');
       }
     });
     return true;
   } catch (error) {
-    toast('摄像头推流失败：' + (error.message || '未知错误'), 'err');
+    toast((opts.failToast || '推流失败：') + (error.message || '未知错误'), 'err');
     stopCameraPublish();
-    if (badge) { badge.textContent = badgeText; badge.className = badgeClass; }
+    restoreBadge();
     return false;
   }
+}
+
+/* F22：两个入口共用「停旧流 → 拿流 → 推流」。拿流失败按错误类型提示，
+   推流失败由 startWhipPublish 收尾。 */
+async function beginPublish(mode) {
+  const isScreen = mode === 'screen';
+  const badge = $('#liveState');
+  const restoreText = badge ? badge.textContent : '';
+  const restoreClass = badge ? badge.className : '';
+  stopCameraPublish();
+  stopLiveHls();
+  if (badge) {
+    badge.textContent = isScreen ? '等待选择共享画面…' : '摄像头连接中…（WHIP）';
+    badge.className = 'live-state live-state-camera';
+  }
+  let stream;
+  try {
+    stream = isScreen ? await acquireDisplayStream() : await acquireCameraStream();
+  } catch (error) {
+    if (badge) { badge.textContent = restoreText; badge.className = restoreClass; }
+    toast(isScreen ? screenErrorMessage(error) : cameraErrorMessage(error), 'err');
+    return false;
+  }
+  return startWhipPublish(stream, {
+    mode,
+    restoreText,
+    restoreClass,
+    liveBadge: isScreen ? 'LIVE · 屏幕共享推流中（WHIP）' : 'LIVE · 摄像头推流中（WHIP）',
+    okToast: isScreen ? '屏幕共享推流已开始' : '摄像头推流已开始',
+    failToast: isScreen ? '屏幕共享推流失败：' : '摄像头推流失败：',
+  });
+}
+
+async function startCameraPublish(roomId) {
+  return beginPublish('camera');
+}
+
+async function startScreenPublish(roomId) {
+  return beginPublish('screen');
 }
 
 /* 停止 WHIP 会话并释放摄像头；没有 HLS 请求时把播放器恢复成 MP4 占位流。 */
@@ -2675,6 +2786,13 @@ function stopCameraPublish() {
     video.src = asset('media/videos/v001.mp4');
     video.loop = true;
     video.play().catch(() => {});
+  }
+  // F22：停止推流（含屏幕共享结束）后恢复占位标识，否则页面上仍显示 LIVE，
+  // 用户会误以为还在推流。
+  const badge = $('#liveState');
+  if (badge && !state.liveHlsRequested) {
+    badge.textContent = 'LIVE · 占位流（演示）';
+    badge.className = 'live-state';
   }
 }
 
@@ -4436,18 +4554,33 @@ document.addEventListener('click', (event) => {
       if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; break; }
       const id = Number(trigger.dataset.id) || Number(state.route && state.route.id) || 0;
       if (!id) break;
+      // 已在该模式时按钮是「停止」；另一模式在跑时先停旧流，同一时刻只推一路。
       if (state.liveCamera) {
+        const wasCamera = state.liveCamera.mode === 'camera';
         stopCameraPublish();
-        trigger.textContent = '摄像头开播';
-        toast('已停止摄像头推流', 'ok');
-        break;
+        updatePublishButtons();
+        toast(wasCamera ? '已停止摄像头推流' : '已停止屏幕共享，切换到摄像头', 'ok');
+        if (wasCamera) break;
       }
       trigger.disabled = true;
       trigger.textContent = '连接中…';
-      startCameraPublish(id).then((ok) => {
-        trigger.disabled = false;
-        trigger.textContent = ok ? '停止摄像头' : '摄像头开播';
-      });
+      startCameraPublish(id).then(() => updatePublishButtons());
+      break;
+    }
+    case 'live-screen': {
+      if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; break; }
+      const id = Number(trigger.dataset.id) || Number(state.route && state.route.id) || 0;
+      if (!id) break;
+      if (state.liveCamera) {
+        const wasScreen = state.liveCamera.mode === 'screen';
+        stopCameraPublish();
+        updatePublishButtons();
+        toast(wasScreen ? '已停止屏幕共享' : '已停止摄像头推流，切换到屏幕共享', 'ok');
+        if (wasScreen) break;
+      }
+      trigger.disabled = true;
+      trigger.textContent = '选择中…';
+      startScreenPublish(id).then(() => updatePublishButtons());
       break;
     }
     case 'live-end': {
