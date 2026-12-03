@@ -100,3 +100,21 @@
   1. H36 未完成项（100 并发观众 / WHEP 绝对延迟若未交）；
   2. 画质验收（主播重新共享后抓 master 的 RESOLUTION/AVERAGE-BANDWIDTH）；
   3. 「自研 WebRTC 替换 MediaMTX」是否立项（需用户拍板）。
+
+## 九、H36 结果（`dc08828c`，2026-12-03 20:5x）
+
+| 项 | 结果 |
+|---|---|
+| 弹幕 DOM | 200 条后 **120**（变异红绿 14/0） |
+| 100 并发观众 | 起播 **100/100**、P50/P99 **9636/10836 ms**、Threads 10→14→13（不线性）、healthz 0 失败 |
+| **rooms P99（100 并发）** | **300.1ms**（> 200ms 目标，**未达标，需下轮优化**） |
+| **WHEP 绝对延迟** | 中位 **223ms**（206–252），对照 HLS 2030ms |
+| 画质 | master **1920x1080 / 3.46Mbps**，sender 4.5Mbps + maintain-resolution + detail |
+| 未完成 | ui_matrix（后台）、verify_whep/live_concurrency/e2e 未跑、画质变异未跑 |
+
+### 下次优先事项（按序）
+1. **100 并发 rooms P99 300ms → 目标 <200ms**：候选优化 `/hls` 反代每请求新建 TCP（改 keepalive）、
+   `GET /api/live/rooms` 的 SQL/序列化、观众轮询合并（2s×3 接口 → 单接口增量）；
+2. 补跑 `verify_whep 18/0`、`live_concurrency 28/0`、`ui_matrix 109/0`、`e2e 0/0/0`（H36 未跑）；
+3. 画质带宽变异（去 setParameters → 带宽下降）；
+4. 「自研 WebRTC 替换 MediaMTX」是否立项（见第七节）。

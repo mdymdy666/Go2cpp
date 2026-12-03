@@ -826,3 +826,15 @@
 - 指标 1：**WHEP 绝对延迟**（帧号条码法，10 次中位，目标 <1s，对照 HLS 2.0s）。
 - 验收：`<=120` 节点、100/100 起播、rooms P99、WHEP 延迟 ms；回归 `verify_whep 18/0`、`live_concurrency 28/0`、`ui_matrix 109/0`、`e2e 0/0/0`。
 - 变异：`liveChatMax` 改回 1000 → DOM >120 红 → 还原绿。
+
+## H36 完成（`dc08828c`）：弹幕上限 / 100 并发 / WHEP 绝对延迟 / 画质
+
+- 5 文件 +773/−37：`app.js`（弹幕 120 上限 + 画质 1080p/4.5Mbps/detail）、`bench_live.py`（100 并发档）、
+  新 `verify_whep_latency.py`（493 行，帧号条码法）、`index.html` v=**q**、报告 `live-perf-final-2026-12-03.md`（55 行）。
+- **弹幕**：200 条后 `#liveChat .chat-item` = **120**；验收 14/0；变异 `liveChatMax=1000` → 201 节点 5 failures（红）→ 还原 14/0（绿）。
+- **100 并发观众**：checks=13/0；起播 **10/10、50/50、100/100**；P50/P99 = 976/1699、3077/3785、**9636/10836 ms**；
+  rooms P99 **197.2 / 199.2 / 300.1 ms**；30080 healthz **0 失败**；Threads **10→14→14→13**（不随观众线性）。
+  - **缺口如实记录**：100 并发时 rooms P99 **300ms > 200ms 目标**（指标 3 在 100 档未完全达标）。
+- **WHEP 绝对延迟**：10 样本中位 **223ms**（206–252），帧号 9/9 连续，checks=9/0；**对照 HLS 2030ms**（约 9 倍）。
+- **画质**：master `RESOLUTION=1920x1080`、`AVERAGE-BANDWIDTH=3,458,730`；sender `maxBitrate=4500000`、`maintain-resolution`、`contentHint=detail`；checks=11/0。
+- **未完成（如实）**：ui_matrix 后台跑（结果待补）；`verify_whep`/`verify_live_concurrency`/`e2e_flow` 本轮未跑；画质带宽变异未跑。
