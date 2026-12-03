@@ -17,6 +17,7 @@
 
 #include "format.hpp"
 #include "go2cpp/storage/kv.hpp"
+#include "go2cpp/sync.hpp"
 #include "seglog.hpp"
 
 namespace go2cpp {
@@ -117,12 +118,12 @@ class Queue::Impl {
       return;
     }
     if (log_ != nullptr) {
-      std::lock_guard<std::mutex> log_lk(log_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> log_lk(log_mu_);
       log_->Sync();
     }
     FlushCursors();
     if (log_ != nullptr) {
-      std::lock_guard<std::mutex> log_lk(log_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> log_lk(log_mu_);
       log_->Close();
     }
     opened_ = false;
@@ -143,7 +144,7 @@ class Queue::Impl {
       EncodeRecord(&rec, topic, off, msg);
       std::uint64_t gseq = 0;
       {
-        std::lock_guard<std::mutex> log_lk(log_mu_);
+        std::lock_guard<go2cpp::sync::Mutex> log_lk(log_mu_);
         if (!log_->Append(rec, &gseq)) {
           return Fail(log_->last_error());
         }
@@ -166,7 +167,7 @@ class Queue::Impl {
       }
     }
     if (opt_.sync_on_append) {
-      std::lock_guard<std::mutex> log_lk(log_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> log_lk(log_mu_);
       if (!log_->Sync()) {
         return Fail(log_->last_error());
       }
@@ -281,7 +282,7 @@ class Queue::Impl {
 
   bool Sync() {
     if (log_ != nullptr) {
-      std::lock_guard<std::mutex> log_lk(log_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> log_lk(log_mu_);
       if (!log_->Sync()) {
         return Fail(log_->last_error());
       }
@@ -520,7 +521,7 @@ class Queue::Impl {
     {
       // 冷读可能发生在写缓冲尚未落盘时（同进程刚 Append 完就 Consume），
       // 先把用户态缓冲刷进内核文件，否则读端看不到尾部记录。
-      std::lock_guard<std::mutex> log_lk(log_mu_);
+      std::lock_guard<go2cpp::sync::Mutex> log_lk(log_mu_);
       if (!log_->Flush()) {
         return false;
       }
@@ -613,7 +614,9 @@ class Queue::Impl {
   std::unique_ptr<SegLog> log_;
   mutable std::mutex topics_mu_;
   std::unordered_map<std::string, std::unique_ptr<TopicState>> topics_;
-  std::mutex log_mu_;  // 保护 SegLog 写端
+  // 保护 SegLog 写端（Append/Sync/Close/Flush）。用 sync::Mutex 而非
+  // std::mutex：受管 G 在等待写端 IO 时 park 而非钉死 M；普通线程仍原生阻塞。
+  go2cpp::sync::Mutex log_mu_;
   mutable std::mutex err_mu_;
   std::string error_;
   Counters stats_;

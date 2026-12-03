@@ -74,6 +74,11 @@ else()
     target_sources(go2cpp_kv PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/logging/log.cpp)
 endif()
+# queue.cpp 的写端日志锁用 go2cpp::sync::Mutex（受管 G 等待时 park）。
+# standalone 构建可能没有 sync 目标：此时保持可编译，由最终链接方提供符号。
+if (TARGET go2cpp_sync)
+    target_link_libraries(go2cpp_kv PRIVATE go2cpp_sync)
+endif()
 
 if (GO2CPP_BUILD_TESTS)
     # ---- 正确性：功能/边界/持久化/迭代器/批 ----

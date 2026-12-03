@@ -27,6 +27,12 @@ set(DOUYIN_SOURCES
 )
 set(DOUYIN_LIBS Threads::Threads PkgConfig::DOUYIN_SQLITE3)
 
+# db.cpp 的 IO 锁依赖 go2cpp::sync::Mutex。GMP 构建已通过 go2cpp_runtime
+# 间接带入；非 GMP 构建（裁剪 network/runtime）必须显式补上，否则链接失败。
+if (TARGET go2cpp_sync)
+    list(APPEND DOUYIN_LIBS go2cpp_sync)
+endif()
+
 # go2cpp_storage 在顶层 CMakeLists 第 238 行才 include，晚于第 188 行的
 # add_subdirectory(user/modules/app)，所以在 douyin 里通常看不到该目标。
 # 这里沿用原独立构建的做法：直接编 src/storage/db.cpp（+ go2cpp_log），

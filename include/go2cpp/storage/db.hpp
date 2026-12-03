@@ -59,6 +59,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "go2cpp/sync.hpp"
+
 // 只在公共头里前置声明，不把 sqlite3.h 的宏/结构泄漏给使用方；
 // 需要原生句柄的调用方可以自己 #include <sqlite3.h> 后使用 Handle()。
 struct sqlite3;
@@ -663,8 +665,10 @@ struct ExecResult {
 
 /**
  * @brief 一个 SQLite 连接（Go `*sql.DB` 的精简对应物）。
- * @details 公开方法内部持有一把互斥量，因此同一个 `DB` 可以被多个线程调用；
- *          但高并发写场景仍建议每线程一个 `DB` + WAL，减少锁竞争。所有
+ * @details 公开方法采用「句柄锁 + IO 锁」两段式：句柄锁（`m_mutex`）只读写
+ *          指针/错误值，IO 锁（`m_io`）串行化 SQLite 调用且受管 G 等待时
+ *          park，因此同一个 `DB` 可以被多个线程调用；高并发写仍建议每线程
+ *          一个 `DB` + WAL。所有
  *          失败路径都返回 `Error`（或 `Result<T>` 里的 `Error`），不抛异常。
  *
  * 生命周期：`Open` 返回 `std::unique_ptr<DB>`；`Close` 幂等；析构自动 Close。
@@ -799,12 +803,19 @@ private:
                                 std::size_t count);
     Result<Rows> QueryImpl(const std::string& sql, const Value* params,
                            std::size_t count);
-    Error BindLocked(sqlite3_stmt* stmt, const Value* params,
-                     std::size_t count);
-    Error MakeErrorLocked(int rc) const;
-    Error CheckOpenLocked() const;
+    Error Bind(sqlite3* db, sqlite3_stmt* stmt, const Value* params,
+               std::size_t count);
+    Error MakeError(sqlite3* db, int rc) const;
+    Error CheckOpen(sqlite3* db) const;
+    sqlite3* LoadHandle() const;
+    void StoreError(const Error& error);
 
-    mutable std::mutex m_mutex; ///< 串行化本连接上的公开操作。
+    /// @brief 句柄锁：只保护 m_db / m_last_error 等纯内存元数据，绝不跨 IO。
+    mutable std::mutex m_mutex;
+    /// @brief IO 锁：串行化同一连接上的 SQLite 调用（含 close）。
+    /// @details 受管 G 等待时 park（让出 M），普通线程等待时原生阻塞；
+    ///          锁序固定为 m_io -> m_mutex，任何路径都不得反向获取。
+    mutable go2cpp::sync::Mutex m_io;
     sqlite3* m_db = nullptr;    ///< 原生连接；Close 后置空。
     std::string m_path;         ///< 构造后不变。
     Error m_last_error;         ///< 最近一次失败（诊断用）。

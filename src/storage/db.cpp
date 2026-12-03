@@ -5,9 +5,9 @@
  * ## 模块定位
  *
  * `include/go2cpp/storage/db.hpp` 的实现层。上游是业务代码与
- * `tests/storage/test_db.cpp`；下游只有系统 `libsqlite3` 与 C++17 标准库，
- * 不依赖 go2cpp runtime 的任何其它模块（保证 `GO2CPP_WITH_SQLITE=OFF` 时
- * 完全不参与构建）。
+ * `tests/storage/test_db.cpp`；下游是系统 `libsqlite3`、C++17 标准库，以及
+ * `go2cpp::sync::Mutex`（IO 锁：受管 G 等待时 park，不钉死 M）。
+ * `GO2CPP_WITH_SQLITE=OFF` 时本文件完全不参与构建。
  *
  * ## 本文件定义什么
  *
@@ -611,16 +611,22 @@ Result<std::unique_ptr<DB>> DB::Open(const std::string& path) {
  * - 不变量：返回空 Error 后 IsOpen() 必为 false。
  */
 Error DB::Close() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_db == nullptr) {
-        return {};
+    // IO 锁覆盖 close：保证没有其他 SQLite 调用正在使用该句柄；等待者 park。
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_db == nullptr) {
+            return {};
+        }
+        // step3: 先摘空 m_db 再 close_v2；这样 close 回调里任何重入都看到「已关闭」，
+        //        而不是一个正在析构的悬空句柄。
+        db = m_db;
+        m_db = nullptr;
     }
-    // step3: 先摘空 m_db 再 close_v2；这样 close 回调里任何重入都看到「已关闭」，
-    //        而不是一个正在析构的悬空句柄。
-    sqlite3* db = m_db;
-    m_db = nullptr;
     const int rc = sqlite3_close_v2(db);
     if (rc != SQLITE_OK) {
+        std::lock_guard<std::mutex> lock(m_mutex);
         m_db = db;
         m_last_error = ErrorFromDb(db, rc);
         return m_last_error;
@@ -638,22 +644,33 @@ sqlite3* DB::Handle() const {
     return m_db;
 }
 
-Error DB::CheckOpenLocked() const {
-    if (m_db != nullptr) {
+sqlite3* DB::LoadHandle() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_db;
+}
+
+void DB::StoreError(const Error& error) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_last_error = error;
+}
+
+Error DB::CheckOpen(sqlite3* db) const {
+    if (db != nullptr) {
         return {};
     }
     return Error(static_cast<int>(Code::kMisuse), 0, "database is closed");
 }
 
-Error DB::MakeErrorLocked(int rc) const {
-    if (m_db == nullptr) {
+Error DB::MakeError(sqlite3* db, int rc) const {
+    if (db == nullptr) {
         return Error(rc, 0, sqlite3_errstr(rc));
     }
-    return ErrorFromDb(m_db, rc);
+    return ErrorFromDb(db, rc);
 }
 
-Error DB::BindLocked(sqlite3_stmt* stmt, const Value* params,
-                     std::size_t count) {
+
+Error DB::Bind(sqlite3* db, sqlite3_stmt* stmt, const Value* params,
+               std::size_t count) {
     const int expected = sqlite3_bind_parameter_count(stmt);
     if (count != static_cast<std::size_t>(expected)) {
         return ParamCountError(expected, count);
@@ -661,7 +678,7 @@ Error DB::BindLocked(sqlite3_stmt* stmt, const Value* params,
     for (int index = 0; index < expected; ++index) {
         const int rc = BindOne(stmt, index + 1, params[index]);
         if (rc != SQLITE_OK) {
-            return MakeErrorLocked(rc);
+            return MakeError(db, rc);
         }
     }
     return {};
@@ -699,8 +716,10 @@ Error DB::BindLocked(sqlite3_stmt* stmt, const Value* params,
  */
 Result<ExecResult> DB::ExecImpl(const std::string& sql, const Value* params,
                                 std::size_t count) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (const Error error = CheckOpenLocked(); error) {
+    // IO 锁只串行化连接调用；句柄锁仅在取指针/写错误时短暂持有。
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    if (const Error error = CheckOpen(db); error) {
         return error;
     }
     ExecResult result{};
@@ -710,10 +729,11 @@ Result<ExecResult> DB::ExecImpl(const std::string& sql, const Value* params,
     while (cursor != nullptr && *cursor != '\0') {
         sqlite3_stmt* stmt = nullptr;
         const char* tail = nullptr;
-        int rc = sqlite3_prepare_v2(m_db, cursor, -1, &stmt, &tail);
+        int rc = sqlite3_prepare_v2(db, cursor, -1, &stmt, &tail);
         if (rc != SQLITE_OK) {
-            m_last_error = MakeErrorLocked(rc);
-            return m_last_error;
+            const Error error = MakeError(db, rc);
+            StoreError(error);
+            return error;
         }
         if (stmt == nullptr) {
             // 空白/纯注释：prepare 不产生语句，移动游标继续。
@@ -726,26 +746,27 @@ Result<ExecResult> DB::ExecImpl(const std::string& sql, const Value* params,
         // step4: 多语句 + 参数会让「第 N 个参数属于哪条语句」变得不可判定，直接拒绝。
         if (executed && count != 0) {
             (void)sqlite3_finalize(stmt);
-            m_last_error = Error(
+            const Error error(
                 static_cast<int>(Code::kMisuse), 0,
                 "multiple statements cannot be combined with parameters");
-            return m_last_error;
+            StoreError(error);
+            return error;
         }
-        if (const Error error = BindLocked(stmt, params, count); error) {
+        if (const Error error = Bind(db, stmt, params, count); error) {
             (void)sqlite3_finalize(stmt);
-            m_last_error = error;
+            StoreError(error);
             return error;
         }
         rc = sqlite3_step(stmt);
         if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
-            const Error error = MakeErrorLocked(rc);
+            const Error error = MakeError(db, rc);
             (void)sqlite3_finalize(stmt);
-            m_last_error = error;
+            StoreError(error);
             return error;
         }
-        result.last_insert_row_id = sqlite3_last_insert_rowid(m_db);
+        result.last_insert_row_id = sqlite3_last_insert_rowid(db);
         // step6: last_insert_rowid 是连接级状态，取最后一次；changes 逐条累加。
-        result.changes += sqlite3_changes(m_db);
+        result.changes += sqlite3_changes(db);
         (void)sqlite3_finalize(stmt);
         executed = true;
         cursor = tail;
@@ -786,65 +807,73 @@ Result<ExecResult> DB::ExecImpl(const std::string& sql, const Value* params,
  */
 Result<Rows> DB::QueryImpl(const std::string& sql, const Value* params,
                            std::size_t count) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (const Error error = CheckOpenLocked(); error) {
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    if (const Error error = CheckOpen(db); error) {
         return error;
     }
     sqlite3_stmt* stmt = nullptr;
     const char* tail = nullptr;
-    const int rc = sqlite3_prepare_v2(m_db, sql.c_str(), -1, &stmt, &tail);
+    const int rc = sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, &tail);
     if (rc != SQLITE_OK) {
         // SQL 语法/IO 错误：调用方只拿到错误码，日志里补语句前缀便于定位。
+        const Error error = MakeError(db, rc);
         GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("storage"))
-            << "DB::Exec prepare failed: " << m_last_error.ToString()
+            << "DB::Query prepare failed: " << error.ToString()
             << " sql=" << sql.substr(0, 64);
-        m_last_error = MakeErrorLocked(rc);
-        return m_last_error;
+        StoreError(error);
+        return error;
     }
     if (stmt == nullptr) {
-        m_last_error = Error(static_cast<int>(Code::kMisuse), 0,
-                             "empty SQL statement");
-        return m_last_error;
+        const Error error(static_cast<int>(Code::kMisuse), 0,
+                          "empty SQL statement");
+        StoreError(error);
+        return error;
     }
     if (!TailIsOnlyWhitespace(tail)) {
         (void)sqlite3_finalize(stmt);
-        m_last_error = Error(static_cast<int>(Code::kMisuse), 0,
-                             "Query accepts a single SQL statement");
-        return m_last_error;
+        const Error error(static_cast<int>(Code::kMisuse), 0,
+                          "Query accepts a single SQL statement");
+        StoreError(error);
+        return error;
     }
-    if (const Error error = BindLocked(stmt, params, count); error) {
+    if (const Error error = Bind(db, stmt, params, count); error) {
         (void)sqlite3_finalize(stmt);
-        m_last_error = error;
+        StoreError(error);
         return error;
     }
     // step5: 所有权移交 Rows；本函数返回后不再触碰 stmt。
-    return Rows(Stmt(m_db, stmt));
+    return Rows(Stmt(db, stmt));
 }
 
 Result<Stmt> DB::Prepare(const std::string& sql) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (const Error error = CheckOpenLocked(); error) {
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    if (const Error error = CheckOpen(db); error) {
         return error;
     }
     sqlite3_stmt* stmt = nullptr;
     const char* tail = nullptr;
-    const int rc = sqlite3_prepare_v2(m_db, sql.c_str(), -1, &stmt, &tail);
+    const int rc = sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, &tail);
     if (rc != SQLITE_OK) {
-        m_last_error = MakeErrorLocked(rc);
-        return m_last_error;
+        const Error error = MakeError(db, rc);
+        StoreError(error);
+        return error;
     }
     if (stmt == nullptr) {
-        m_last_error = Error(static_cast<int>(Code::kMisuse), 0,
-                             "empty SQL statement");
-        return m_last_error;
+        const Error error(static_cast<int>(Code::kMisuse), 0,
+                          "empty SQL statement");
+        StoreError(error);
+        return error;
     }
     if (!TailIsOnlyWhitespace(tail)) {
         (void)sqlite3_finalize(stmt);
-        m_last_error = Error(static_cast<int>(Code::kMisuse), 0,
-                             "Prepare accepts a single SQL statement");
-        return m_last_error;
+        const Error error(static_cast<int>(Code::kMisuse), 0,
+                          "Prepare accepts a single SQL statement");
+        StoreError(error);
+        return error;
     }
-    return Stmt(m_db, stmt);
+    return Stmt(db, stmt);
 }
 
 /**
@@ -870,24 +899,26 @@ Result<Stmt> DB::Prepare(const std::string& sql) {
  * - 不变量：返回成功时 InTransaction() 为 true。
  */
 Error DB::Begin() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (const Error error = CheckOpenLocked(); error) {
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    if (const Error error = CheckOpen(db); error) {
         return error;
     }
     // step2: autocommit 为 0 表示已有事务；嵌套 BEGIN 会让 Commit 语义错位，直接拒绝。
-    if (sqlite3_get_autocommit(m_db) == 0) {
+    if (sqlite3_get_autocommit(db) == 0) {
         return Error(static_cast<int>(Code::kMisuse), 0,
                      "a transaction is already active");
     }
     char* message = nullptr;
-    const int rc = sqlite3_exec(m_db, "BEGIN IMMEDIATE", nullptr, nullptr,
+    const int rc = sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr,
                                 &message);
     if (rc != SQLITE_OK) {
-        m_last_error = ErrorFromDb(m_db, rc);
+        const Error error = ErrorFromDb(db, rc);
+        StoreError(error);
         if (message != nullptr) {
             sqlite3_free(message);
         }
-        return m_last_error;
+        return error;
     }
     return {};
 }
@@ -915,26 +946,28 @@ Error DB::Begin() {
  * - 不变量：返回空 Error 后 InTransaction() 为 false 且数据对其他连接可见。
  */
 Error DB::Commit() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (const Error error = CheckOpenLocked(); error) {
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    if (const Error error = CheckOpen(db); error) {
         return error;
     }
-    if (sqlite3_get_autocommit(m_db) != 0) {
+    if (sqlite3_get_autocommit(db) != 0) {
         return Error(static_cast<int>(Code::kMisuse), 0,
                      "no transaction is active");
     }
     char* message = nullptr;
     // step3: COMMIT 失败时事务并未结束，调用方仍需 Rollback 才能回到 autocommit。
-    const int rc = sqlite3_exec(m_db, "COMMIT", nullptr, nullptr, &message);
+    const int rc = sqlite3_exec(db, "COMMIT", nullptr, nullptr, &message);
     if (rc != SQLITE_OK) {
-        m_last_error = ErrorFromDb(m_db, rc);
+        const Error error = ErrorFromDb(db, rc);
+        StoreError(error);
         // 提交失败意味着事务仍活动，上层若误判会写坏状态机；必须留痕。
         GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("storage"))
-            << "DB::Commit failed: " << m_last_error.ToString();
+            << "DB::Commit failed: " << error.ToString();
         if (message != nullptr) {
             sqlite3_free(message);
         }
-        return m_last_error;
+        return error;
     }
     return {};
 }
@@ -962,33 +995,36 @@ Error DB::Commit() {
  * - 不变量：返回空 Error 后 autocommit 恢复为 1。
  */
 Error DB::Rollback() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (const Error error = CheckOpenLocked(); error) {
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    if (const Error error = CheckOpen(db); error) {
         return error;
     }
-    if (sqlite3_get_autocommit(m_db) != 0) {
+    if (sqlite3_get_autocommit(db) != 0) {
         return Error(static_cast<int>(Code::kMisuse), 0,
                      "no transaction is active");
     }
     char* message = nullptr;
     // step3: 回滚失败属于严重状态，保留 m_last_error 供上层上报而不是静默吞掉。
-    const int rc = sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, &message);
+    const int rc = sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, &message);
     if (rc != SQLITE_OK) {
-        m_last_error = ErrorFromDb(m_db, rc);
+        const Error error = ErrorFromDb(db, rc);
+        StoreError(error);
         // 回滚失败通常意味着连接/磁盘已坏，后续写入都不可信。
         GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("storage"))
-            << "DB::Rollback failed: " << m_last_error.ToString();
+            << "DB::Rollback failed: " << error.ToString();
         if (message != nullptr) {
             sqlite3_free(message);
         }
-        return m_last_error;
+        return error;
     }
     return {};
 }
 
 bool DB::InTransaction() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_db != nullptr && sqlite3_get_autocommit(m_db) == 0;
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    return db != nullptr && sqlite3_get_autocommit(db) == 0;
 }
 
 Error DB::SetBusyTimeout(int milliseconds) {
@@ -996,14 +1032,16 @@ Error DB::SetBusyTimeout(int milliseconds) {
         return Error(static_cast<int>(Code::kRange), 0,
                      "busy timeout must be in [0, 600000] milliseconds");
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (const Error error = CheckOpenLocked(); error) {
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    if (const Error error = CheckOpen(db); error) {
         return error;
     }
-    const int rc = sqlite3_busy_timeout(m_db, milliseconds);
+    const int rc = sqlite3_busy_timeout(db, milliseconds);
     if (rc != SQLITE_OK) {
-        m_last_error = MakeErrorLocked(rc);
-        return m_last_error;
+        const Error error = MakeError(db, rc);
+        StoreError(error);
+        return error;
     }
     return {};
 }
@@ -1023,22 +1061,24 @@ Error DB::SetJournalMode(std::string_view mode) {
         return Error(static_cast<int>(Code::kRange), 0,
                      "unknown journal mode: " + std::string(mode));
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (const Error error = CheckOpenLocked(); error) {
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    if (const Error error = CheckOpen(db); error) {
         return error;
     }
     const std::string sql = "PRAGMA journal_mode=" + requested;
     sqlite3_stmt* stmt = nullptr;
-    int rc = sqlite3_prepare_v2(m_db, sql.c_str(), -1, &stmt, nullptr);
+    int rc = sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr);
     if (rc != SQLITE_OK) {
-        m_last_error = MakeErrorLocked(rc);
-        return m_last_error;
+        const Error error = MakeError(db, rc);
+        StoreError(error);
+        return error;
     }
     rc = sqlite3_step(stmt);
     if (rc != SQLITE_ROW) {
-        const Error error = MakeErrorLocked(rc);
+        const Error error = MakeError(db, rc);
         (void)sqlite3_finalize(stmt);
-        m_last_error = error;
+        StoreError(error);
         return error;
     }
     const unsigned char* actual_text = sqlite3_column_text(stmt, 0);
@@ -1072,49 +1112,55 @@ Error DB::SetSynchronous(std::string_view level) {
         return Error(static_cast<int>(Code::kRange), 0,
                      "unknown synchronous level: " + std::string(level));
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (const Error error = CheckOpenLocked(); error) {
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    if (const Error error = CheckOpen(db); error) {
         return error;
     }
     const std::string sql = "PRAGMA synchronous=" + requested;
-    const int rc = sqlite3_exec(m_db, sql.c_str(), nullptr, nullptr, nullptr);
+    const int rc = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr);
     if (rc != SQLITE_OK) {
-        m_last_error = MakeErrorLocked(rc);
-        return m_last_error;
+        const Error error = MakeError(db, rc);
+        StoreError(error);
+        return error;
     }
     return {};
 }
 
 Error DB::SetForeignKeys(bool enabled) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (const Error error = CheckOpenLocked(); error) {
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    if (const Error error = CheckOpen(db); error) {
         return error;
     }
-    const int rc = sqlite3_exec(m_db,
+    const int rc = sqlite3_exec(db,
                                 enabled ? "PRAGMA foreign_keys=ON"
                                         : "PRAGMA foreign_keys=OFF",
                                 nullptr, nullptr, nullptr);
     if (rc != SQLITE_OK) {
-        m_last_error = MakeErrorLocked(rc);
-        return m_last_error;
+        const Error error = MakeError(db, rc);
+        StoreError(error);
+        return error;
     }
     return {};
 }
 
 std::int64_t DB::LastInsertRowId() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_db == nullptr) {
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    if (db == nullptr) {
         return 0;
     }
-    return static_cast<std::int64_t>(sqlite3_last_insert_rowid(m_db));
+    return static_cast<std::int64_t>(sqlite3_last_insert_rowid(db));
 }
 
 int DB::Changes() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_db == nullptr) {
+    std::lock_guard<go2cpp::sync::Mutex> io_lock(m_io);
+    sqlite3* db = LoadHandle();
+    if (db == nullptr) {
         return 0;
     }
-    return sqlite3_changes(m_db);
+    return sqlite3_changes(db);
 }
 
 Error DB::LastError() const {
