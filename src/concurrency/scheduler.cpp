@@ -37,6 +37,9 @@
 
 #include "go2cpp/debug/debug_event_ring.hpp"
 #include "go2cpp/fiber.hpp"
+
+// 线程级 FiberBin / 栈缓存的显式释放（M 退役路径）。
+#include "fiber_thread_cache.hpp"
 #include "go2cpp/log.hpp"
 #include "go2cpp/thread_policy.hpp"
 #include "go2cpp/core/parking_condition.hpp"
@@ -2108,6 +2111,11 @@ public:
      *   **没有「worker 不持锁却做非原子写」的例外**（`machines()` 快照会在别的线程读）；
      * - `machine id` 全局递增、不从 0 开始，不要断言 `machine.0`。
      */
+    // 补充 M 的空闲观察期：阻塞归零后保持存活这么久再退休，用来吸收
+    // 连续的短阻塞波次（一次 DB 查询、一次 socket 读写之间往往只隔几毫秒）。
+    // 立即退休会让每一波都重新 pthread_create，并留下一份 per-M 资源。
+    static constexpr std::chrono::milliseconds kReplacementSpareTime{100};
+
     struct Machine {
         explicit Machine(MId machine_id, PId processor_id,
                          bool is_replacement)
@@ -2118,8 +2126,11 @@ public:
         MId id;
         PId processor;
         // 补充 M 标记：spawn 时在线程启动前写入一次，之后只读。基础 M 为
-        // false，常驻到 shutdown；补充 M 在阻塞区结束后立即退休。
+        // false，常驻到 shutdown；补充 M 在阻塞区结束后经过空闲观察期退休。
         bool replacement{false};
+        // 空闲观察起点（零值表示当前不空闲）。只由该 M 自己的 worker 在
+        // 持有 Impl::mutex 时读写；退休判定用它实现 kReplacementSpareTime。
+        std::chrono::steady_clock::time_point spare_since{};
         std::thread thread;
         std::atomic<MState> state{MState::kIdle};
         // 这些字段由对应 worker 更新，同时允许 machines() 在另一个线程
@@ -2489,6 +2500,9 @@ public:
         const auto active = active_workers.load(std::memory_order_relaxed);
         const auto blocking = blocking_workers.load(std::memory_order_acquire);
         const auto detached = detached_machine_count_locked();
+        // 短阻塞与 sysmon 已解绑的长阻塞都算需求：慢写场景下阻塞 M 仍持有
+        // P，若不为它补位，4 个常驻 M 会被 12 个 SQLite 等待者全部钉住，
+        // healthz 拿不到 M（verify_concurrency_safety B 场景回归）。
         const auto effective_blocking = std::max(blocking, detached);
         // Normal runnable bursts stay P-bounded.  Each explicitly declared
         // native blocking M contributes one replacement slot, up to the
@@ -5353,8 +5367,11 @@ bool Scheduler::enter_blocking() noexcept {
     }
     if (entered) {
         t_blocking_machine_id = t_machine_id;
-        // Growth is deliberately outside the admission lock.  A queued G can
-        // now obtain a replacement M even when this M enters a native call.
+        // 补位在锁外立即申请：慢原生调用（SQLite busy、socket 读写）一旦
+        // 占住 P，排队的 G 需要替代 M 才能继续跑（verify_concurrency_safety
+        // 的 B 场景：12 个写请求同时卡在 SQLite 上时 healthz 必须仍被服务）。
+        // 线程 churn 改由 worker_loop 的 kReplacementSpareTime 空闲观察期
+        // 抑制：阻塞归零后 M 保持存活，连续波次复用同一批线程。
         scheduler->m_impl->maybe_grow(scheduler);
     }
     return entered;
@@ -6674,18 +6691,14 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
         const auto idle_timeout = (replacement || can_shrink)
                                       ? m_impl->config.idle_worker_timeout
                                       : m_impl->config.idle_wait;
+        // 补充 M 不在阻塞归零的瞬间醒来做退休判定：它要等满一个
+        // idle_worker_timeout 才复查，退休判定本身另有 kReplacementSpareTime
+        // 的空闲观察期。这样连续波次之间线程被复用，而不是每波重建。
         const bool woke = m_impl->condition.wait_for(
-            lock, idle_timeout, [this, replacement, idle_shrink] {
-                if (m_impl->stopping() ||
-                    m_impl->main_done.load(std::memory_order_acquire) ||
-                    m_impl->runnable_total() != 0) {
-                    return true;
-                }
-                // 阻塞区结束时立刻唤醒补充 M 做退休判定，避免等满一个
-                // idle_worker_timeout 才回收。
-                return replacement && !idle_shrink &&
-                       m_impl->blocking_workers.load(
-                           std::memory_order_acquire) == 0;
+            lock, idle_timeout, [this] {
+                return m_impl->stopping() ||
+                       m_impl->main_done.load(std::memory_order_acquire) ||
+                       m_impl->runnable_total() != 0;
             });
         m_impl->sleeping_workers.fetch_sub(1, std::memory_order_relaxed);
         // 退休判定与计数修改仍在同一个持锁临界区内：wait_for 返回后锁没有
@@ -6703,8 +6716,26 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
             if (replacement && !idle_shrink) {
                 // 补充 M：阻塞声明归零且 sysmon 解绑计数归零，才说明它不再
                 // 有「替代被占住的 P」的职责。
-                retire = blocking_now == 0 &&
-                         m_impl->detached_machine_count_locked() == 0;
+                const bool idle_now =
+                    blocking_now == 0 &&
+                    m_impl->detached_machine_count_locked() == 0;
+                if (idle_now) {
+                    // 不立即退休：先空闲观察满 kReplacementSpareTime。稳态
+                    // 下补充 M 池收敛到峰值并发数，而不是每波创建/销毁一批
+                    // （实测 60s 8792 台 M，每台留下约 40KB 的 per-M 资源，
+                    // RSS 因此多涨约 400MB）。
+                    const auto now = std::chrono::steady_clock::now();
+                    if (machine->spare_since ==
+                        std::chrono::steady_clock::time_point{}) {
+                        machine->spare_since = now;
+                    }
+                    retire =
+                        now - machine->spare_since >=
+                            Impl::kReplacementSpareTime;
+                } else {
+                    machine->spare_since =
+                        std::chrono::steady_clock::time_point{};
+                }
             } else if (can_shrink && !woke) {
                 retire = m_impl->active_workers.load(
                              std::memory_order_relaxed) > current_floor;
@@ -6761,6 +6792,13 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
     GO2CPP_DEBUG_UNBIND_PROCESSOR();
     t_processor_id = 0;
     t_blocking_machine_id = 0;
+    // M 退役前把自己持有的线程级缓存还回去。FiberBin / StackCache 是
+    // 「平凡 TLS 指针 + 故意不析构」（MinGW emutls 顺序取舍），不在这里
+    // 显式释放就会随退役 M 永久留在进程里：每台 M 最多缓存
+    // fiber_bin_capacity 个已完成 Fiber，每个 Fiber 的栈预留是 8MiB，
+    // 退役 M 一多就是几十 GB 的 VmSize。必须在清空 t_task / 解绑执行流
+    // 之后调用，保证此时本线程不再执行任何 G。
+    go2cpp::detail::ReleaseThreadLocalFiberCaches();
 }
 
 // ---------------------------------------------------------------------------

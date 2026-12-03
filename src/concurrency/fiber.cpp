@@ -24,6 +24,9 @@
 #include "go2cpp/config/env.hpp"
 #include "go2cpp/fiber.hpp"
 
+// 线程级 FiberBin / 栈缓存的显式释放入口（M 退休时调用）。
+#include "fiber_thread_cache.hpp"
+
 #if defined(_WIN32)
 // windows.h 默认把 min/max 定义成宏，会劫持 std::min/std::max 与
 // std::numeric_limits<T>::max()：本文件的栈大小计算用了后者，展开后报
@@ -1757,6 +1760,25 @@ void PublishFiberDebugMeta(FiberRecord& record) {
 #endif  // GO2CPP_DEBUG_DUMP
 
 }  // namespace
+
+namespace detail {
+
+void ReleaseThreadLocalFiberCaches() noexcept {
+    // step1: 先取走并析构 FiberBin。缓存中的 Fiber 析构会走
+    //        FiberStack::release_to_cache()，把栈归还到**本线程**的栈缓存
+    //        （或 arena / 全局兜底池）。所以必须先把 t_thread_stack_pool
+    //        留着，让这些归还命中本线程缓存，最后由本函数统一 munmap。
+    FiberBin* const bin = t_thread_fiber_bin;
+    t_thread_fiber_bin = nullptr;
+    delete bin;
+    // step2: 再析构栈缓存。FiberBin 已清空，此刻不会再有人往这里归还；
+    //        ~StackCache() 对每个 entry 逐个 munmap。
+    StackCache* const stacks = t_thread_stack_pool;
+    t_thread_stack_pool = nullptr;
+    delete stacks;
+}
+
+}  // namespace detail
 
 #if defined(_WIN32)
 namespace detail {

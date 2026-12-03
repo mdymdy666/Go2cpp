@@ -301,7 +301,12 @@ struct SchedulerConfig {
     // 每个 M 的 FiberBin 容量。只缓存已经完成/失败且上下文已释放的
     // 调度器内部 Fiber；设为 0 表示使用运行时默认值，过大只会增加
     // 每个 worker 的保留内存，不会改变 Fiber 语义。
-    std::size_t fiber_bin_capacity = 128;
+    // 每个缓存槽持有一段 8MiB 的栈预留（VA 计费），所以这个值实际上是
+    // 「每 M 的虚拟地址预算」：128 槽 × 8MiB ≈ 1GiB/ M，4 个常驻 M 就是
+    // 4GiB，已超出生进程可接受的量级。32 与本文件默认 FiberBin 容量一致，
+    // 足够覆盖常见并发突发；退役 M 还会在退出时整体清空（见
+    // detail::ReleaseThreadLocalFiberCaches）。
+    std::size_t fiber_bin_capacity = 32;
     // 是否采集运行时累计统计（`SchedulerMetrics` / 每任务 resume 计时 /
     // worker 热路径上的投递计数）。状态机和调度语义不受影响。
     // **默认关闭**：短任务场景下每次调度都要付两次 clock_gettime 和若干
@@ -331,7 +336,7 @@ struct TaskOptions {
     TaskClassId task_class = 0;
     // 0 表示由 SchedulerConfig::fiber_bin_capacity 注入；直接构造并加入
     // 调度器的 Task 在未注入时使用 Fiber 运行时默认容量。
-    std::size_t fiber_bin_capacity = 128;
+    std::size_t fiber_bin_capacity = 32;
     // 新增字段放在末尾，保持既有 TaskOptions{a, b} 聚合初始化语义不变。
     // 0 表示使用 SchedulerConfig::fiber_stack_reserve_size（再回落到
     // Fiber::DefaultStackReserveSize()）。
