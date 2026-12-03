@@ -15,7 +15,9 @@ const PAGE_SIZE = 8;
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
 const AUTH = {
-  token: localStorage.getItem('douyin_token') || '',
+  // 多标签隔离：token 优先读 sessionStorage（本标签），回退 localStorage（默认账号）。
+  token: sessionStorage.getItem('douyin_token')
+    || localStorage.getItem('douyin_token') || '',
   user: null,
 };
 
@@ -184,8 +186,14 @@ function setAuth(token, user) {
   AUTH.user = user || null;
   // F6：切换账号后青少年模式缓存必须失效，避免把上一个账号的开关带到新会话。
   state.teenMode = null;
-  if (token) localStorage.setItem('douyin_token', token);
-  else localStorage.removeItem('douyin_token');
+  // 多标签隔离：登录态写 sessionStorage（本标签）+ localStorage（默认账号）；退出清两者。
+  if (token) {
+    sessionStorage.setItem('douyin_token', token);
+    localStorage.setItem('douyin_token', token);
+  } else {
+    sessionStorage.removeItem('douyin_token');
+    localStorage.removeItem('douyin_token');
+  }
   updateAuthEntry();
 }
 
