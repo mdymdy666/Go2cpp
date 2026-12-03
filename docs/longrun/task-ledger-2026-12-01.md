@@ -611,3 +611,9 @@
 - **复核出 4 处 H17 误标 B 的锁内 IO**：`memcache::Set`（锁内 `kv_->Put` 写穿）、`kv::Flush/Close`（锁内 SST 写盘+fsync+unlink）、`GroupSync`（锁内 `FlushBuffer`）、`ReleaseAll`（锁内 close）→ 全部按 A 处理（sync::Mutex）。
 - 未换（如实）：`watch.cpp q_mu_` 4 处（`std::condition_variable::wait` 只接受 `unique_lock<std::mutex>`）、`orm Migration` 7 处（`std::recursive_mutex`，sync 无递归版）。
 - **H24（cacee0e2）B 类基础库批**：`src/os`（channel 25/mq 9/pool 10/pty 9）+ `src/metrics` 15 + `json/conversion` 4 + `math/rand` 17 + `reflect/type` 8 + `tools/control_flow` 10；先 grep 确认无反向依赖，保留 cv/thread/atomic。
+
+## H22 修复验证中：实例现场采样（2026-12-03 18:1x）
+
+- `douyin-h22`（pid 687759，`--gmp` + 副本，正在跑 fresh 连接压测）：**RSS 100,436 kB**、Threads 16、fds 109。
+- 对照 H20 基线：同负载原版 60s 到 **451MB / VmSize 35GB**；当前 100MB（Q 采样时刻）+ 线程 16（含压测客户端线程）——正在修复验证窗口内，最终以 H22 的 60s 曲线为准。
+- 同时 H24（B 类基础库批）在改 `metrics/os/reflect/json` 头与实现、`cmake/Go2CppModules.cmake`。
