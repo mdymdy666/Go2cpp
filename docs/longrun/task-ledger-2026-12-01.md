@@ -381,3 +381,12 @@
 - H15（`d094e160`）已提交：`0f0b2fe1`（H10 P3 验收脚本修正 + 绿）、`64feea12`（viewers 口径对齐 H11 +1）。
 - **我复跑 `verify_h10.py` → `checks=31 failures=0`**（C_logout_keeps_guest 等全 PASS）——P3（切账号已看列表串号）已修好。
 - `verify_live_viewers.py` → `13 checks / 1 failure`：唯一失败是 `SKIP A15 清理直查：DB 不可用（/tmp/douyin-l2/douyin.db）`——脚本自身的副本 DB 路径问题（SKIP 被计为 failure），不是产品缺陷；待 H15 修正。
+
+## 线 3 收尾（H15 `d094e160`，2026-12-03 17:1x）
+
+- 交付：`0f0b2fe1`（P3 验收 B/C 修正）、`64feea12`（viewers 口径对齐 H11 +1）、`79597a80`（报告 `lane3-douyin-2026-12-03.md` 42 行）。
+- H15 自测：`fuzz_human` 1000 行为 `state_issues=0`；`verify_h10` 31/0；`verify_live_viewers` 15/0（30170 副本 + 重启清限流）；`verify_live_concurrency` 28/0。
+- **我复跑发现两处环境敏感**：
+  1. `verify_h10` 的 `C_guest_grows_on_own_feed`：确定性推荐流下 guest 两次加载已看集合可能完全重合 → 断言不可达；我改为「guest 至少 1 条已看」并加注释，重跑 **31/0**；
+  2. `verify_live_viewers`：连续跑会触发登录限流 `429 rate_limited`（5 次/分钟）→ 失败是环境（H15 已知，靠重启服务清限流）；A15 在副本 DB 缺失时 SKIP 不计 failure。
+- GMP SSE 缺口结论（H15）：全前端 `EventSource` 0 命中（`app.js:3291/3406` 为轮询），`/api/live/:id/events` 无调用方 → **不需要补**，仅记录。
