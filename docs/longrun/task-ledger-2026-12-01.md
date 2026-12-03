@@ -731,3 +731,16 @@
 - **约束**：改 MediaMTX 配置要避开用户直播窗口（先查 publisher），改前备份、精确 pid 重启、改完立即验证 HLS 200；不停 30080。
 - **H32（`012303b6`）基线测量**：新 `scripts/bench_live.py`（A 端到端延迟 / B 首帧 / C 10/50 并发观众 / D 后端 P50/P99 / E 弹幕 DOM），
   隔离 30193 + 副本 DB + 推流 path `live/bench`；产出 `docs/reports/live-perf-baseline-2026-12-03.md`（≤50 行）。
+
+## WHEP 低延迟基础设施就绪（2026-12-03 19:5x，用户授权新端口）
+
+- 背景：用户反馈「非常卡顿 + 选了可靠协议（HLS/TCP）」；根本解是观众端改 WebRTC（WHEP）。
+- **基础设施（父 agent 已完成）**：
+  1. MediaMTX：`webrtcLocalTCPAddress: 127.0.0.1:30003`（TCP ICE）+ `webrtcAdditionalHosts: [127.0.0.1, 8.148.80.173]`；
+     实测 `POST http://127.0.0.1:8889/live/whep-test/whep` → **201 Created**，answer 含
+     `candidate tcp 1671430143 8.148.80.173 30003 typ host tcptype passive`；
+  2. 服务器新开 **30003** 隧道 → 本机 30003（`ssh -R`）；30001（→ 30081 TLS 代理）同时保持；
+  3. TLS 代理加 **`/whep/`** 分流到 8889（同源信令，避免混合内容）；公网 `whep` 405（路由通）。
+  4. 注：服务器 30002 被既有 `relayd`（/opt/jinshan/relayd）占用、30000 有 `turnserver`——**未动他人进程**，改用 30003。
+- **H33（789164ca）前端 WHEP 播放器**：`startLiveWhep()`（RTCPeerConnection recvonly + `POST /whep/...` + ontrack），
+  观众默认 WHEP、失败回退 HLS；`?hls=1` 强制 HLS；`stopLiveWhep` 清理；验收 `verify_whep.py`（connected/currentTime>2/延迟对比/回退）。
