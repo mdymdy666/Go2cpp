@@ -85,6 +85,8 @@
 | H1 | 人类态模糊测试器（10 轮 × 100 行为） | 子 agent `b9a34792` | `scripts/fuzz_human.py`、`docs/reports/fuzz-human-2026-12-03.md` | 10 轮 × 100 行为 + 去重异常清单 | 派单中 | - | 12-03 14:2x 派单：停新功能，按用户要求做高压真实行为测试 |
 | D4 | 修 WHIP「连接中」卡死（WebRTC ICE 走 TCP） | 协调者 | `/tmp/mediamtx/mediamtx.yml` | MediaMTX 日志含 `8189 (ICE/TCP)`；Windows TCP 8189 可达 | 完成（待用户复验） | - | 14:4x：根因=WSL localhost 转发只支持 TCP，UDP ICE 连不上；开 `webrtcLocalTCPAddress: 127.0.0.1:8189` 后重启 |
 | H2 | 直播连接状态机 + 文案清理（修 bug） | 子 agent `a0ba2f1e` | `static/app.js`、`scripts/verify_h2.py`、`scripts/verify_f22.py` | verify_h2 ≥8/0 + G0/F22/camera/U8 回归 | 完成（已验收） | `592cb8ee`/`73635dad` | 我复跑 24/0：成功只认 connectionState=connected；10s 超时 abort；文案无内部术语 |
+| H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent `56c0bb14` | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 中断（改动已提交） | `3e2ec969`/`b3e1401e`/`42b676d2` | 14:3x 中断让位 H4；TLS 代理 /whip 分流 + 前端同源 WHIP URL 已提交，验收未跑 |
+| H4 | 开播流程照抄抖音（准备页→点开始才请求摄像头） | 子 agent `4b6d0409` | `static/app.js`、`scripts/verify_h4.py` | verify_h4 ≥8/0 + G0/H2/F22/U8 回归 | 派单中 | - | 14:3x 派单（独占 app.js）：进直播间不自动开摄像头；开播页点「开始直播」才请求并创建房间 |
 | H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent（待回 id） | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 派单中 | - | 14:2x 派单：/whip/ 分流到 8889；公网页面 WHIP 用同源 URL |
 
 ## 决策：停止新增功能，转 bug 清理（2026-12-03 14:2x，用户指令）
