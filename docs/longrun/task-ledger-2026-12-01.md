@@ -88,7 +88,15 @@
 | H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent `56c0bb14` | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 中断（改动已提交） | `3e2ec969`/`b3e1401e`/`42b676d2` | 14:3x 中断让位 H4；TLS 代理 /whip 分流 + 前端同源 WHIP URL 已提交，验收未跑 |
 | H4 | 开播流程照抄抖音（准备页→点开始才请求摄像头） | 子 agent `4b6d0409` | `static/app.js`、`scripts/verify_h4.py` | verify_h4 ≥8/0 + G0/H2/F22/U8 回归 | 完成（已验收） | `fbe50ae9` | 20/0：进房不请求摄像头（gum calls=0）、点开始才采集并建房、失败留开播页 |
 | H1 | 人类态模糊测试器（10 轮 × 100 行为） | 子 agent `b9a34792` | `scripts/fuzz_human.py`、`docs/reports/fuzz-human-2026-12-03.md` | 10 轮 × 100 行为 + 去重异常清单 | 完成（已验收） | `1b7dc8dc` | 运行期 0 错误；状态缺陷 3：P1 幽灵直播间（live_now=113）、P2 同主播多开、P3 已看列表跨账号 |
-| H5 | 修 P1 幽灵直播间（离房结束/心跳/多开播） | 子 agent `3a5f4a6c` | `static/app.js`、`server/handlers.cpp`、`store/**`、`scripts/fuzz_human.py`（必要时） | fuzz 10 轮 live_now ≤2、state_issues ≤1 + 并发 28/0 | 派单中 | - | 14:2x 派单：sendBeacon 离房结束 + 心跳 + 惰性清理；同主播多开复用/拒绝 |
+| H5 | 修 P1 幽灵直播间（结束条件严格化） | 子 agent `3a5f4a6c` | `static/app.js`、`server/handlers.cpp`、`store/**`、`scripts/fuzz_human.py`（必要时） | 刷新不结束 + 显式结束 + 100 分钟无动静才结束；fuzz live_now ≤2 | 派单中（已纠偏） | - | 14:4x 纠正：删除离房结束；仅「主播点结束」或「100 分钟无动静」才结束 |
+
+## 决策：直播结束条件（2026-12-03 14:4x，用户明确）
+
+> 用户原话：「必须双条件触发，主播自己点击退出直播或者，主播的直播已经 100 分钟没有任何动静」。
+
+- **允许结束**：① 主播点「结束直播」；② 该直播 100 分钟（6000s）无任何动静/心跳。
+- **禁止结束**：刷新页面、关闭标签、离开路由、切后台、断网——都不能结束直播。
+- 纠正：H5 原方案「离房 sendBeacon 结束」与此冲突，已发消息要求删除。
 | D5 | 真实视频数据 60 条（不生成） | 协调者 + H6 | `data/media/videos/**`、`data/douyin.db` | 60 条不同真实视频、时长 ≥10s、带音频 | 进行中（28/60） | - | 已识别 60 条 v0XX 为合成彩条并换掉；现 28 条真实拍摄（10-40s）；H6 下载补 32 条 |
 | H6 | 下载真实素材补足 60 条 | 子 agent `91fd3986` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-60-*` | published=60、≥10s、有音频、md5/首帧全唯一 | 派单中 | - | 14:4x 派单：Wikimedia Commons 免版权下载→转 mp4→导入 |
 | H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent（待回 id） | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 派单中 | - | 14:2x 派单：/whip/ 分流到 8889；公网页面 WHIP 用同源 URL |
