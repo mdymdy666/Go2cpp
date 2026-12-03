@@ -883,3 +883,10 @@
 - **产出**：`scripts/fuzz_user.py`（可复跑用户场景）+ `docs/reports/fuzz-user-2026-12-03.md`（每轮追加，P0/P1/P2 + 复现 + 证据）。
 - **完成条件**：连续 3 轮无新 P0/P1 且 P2 已记录 → 停任务并汇报累计数字。
 - **H38（`b4317e2b`）第 1 轮**：覆盖多账号/刷新/误操作/一致性；跑 fuzz_human + ui_matrix + e2e 基线；P0/P1 当场修。
+
+## 用户态勘察首轮进行中（2026-12-03 23:1x）
+
+- H38（`b4317e2b`）：已写 `user/modules/app/douyin/scripts/fuzz_user.py`（未提交），报告 `fuzz-user-2026-12-03.md` 待出；
+  覆盖多账号/刷新/误操作/一致性，跑 fuzz_human + ui_matrix + e2e 基线，P0/P1 当场修。
+- 定时任务 `schedule-cc389cef`：12 分钟一轮；本轮无新 commit（等 H38 产出）。
+- 服务状态：30080 GMP、MediaMTX、TLS 代理 30081、隧道 30001/30003 均正常（22:2x 恢复后未变）。
