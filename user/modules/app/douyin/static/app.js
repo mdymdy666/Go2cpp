@@ -158,6 +158,18 @@ const state = {
   liveHlsLoader: null,
   // G0b：观众 HLS 失败后的 2s 重试计时器（离开/结束时要清掉，避免空转）。
   liveHlsRetryTimer: 0,
+  // H33：观众端 WHEP（WebRTC）低延迟会话。默认优先 WHEP，失败自动回退 HLS；
+  // liveWhepPc/Stream 是接收侧 PeerConnection 与远端 MediaStream，
+  // liveWhepTimer 是 8s 连接超时，liveWhepAbort 中断仍在飞的信令请求，
+  // liveWhepVisibilityHandler 只做「恢复可见后继续播放」，不 stopLoad。
+  liveWhepRequested: false,
+  liveWhepUrl: '',
+  liveWhepPc: null,
+  liveWhepStream: null,
+  liveWhepStartedAt: 0,
+  liveWhepTimer: 0,
+  liveWhepAbort: null,
+  liveWhepVisibilityHandler: null,
   // U25：WHIP 推流会话（RTCPeerConnection + 本地 MediaStream），离房/结束统一停止。
   liveCamera: null,
   // H2：WHIP 连接状态机 idle → connecting → live / failed；liveWhipTimer 是
@@ -2488,9 +2500,13 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
   const room = await api(`/api/live/${id}`);
   const isHost = AUTH.user && Number(room.host_id) === Number(AUTH.user.id);
   const live = room.status === 'live';
-  // G0b: viewers auto-probe the host HLS stream (no ?hls=1 needed).
-  const autoHls = Boolean(!isHost && live);
+  // H33：观众默认优先 WHEP（WebRTC 低延迟），失败自动回退 HLS；
+  // ?hls=1 / ?hls_url= 显式强制 HLS（调试/兼容），?demo=1 走占位视频不拉流。
+  const forceHls = Boolean(hlsDemo) || Boolean(normalizeHlsUrl(hlsUrl));
+  const autoWhep = Boolean(!isHost && live && !forceHls && !demoMode);
+  const autoHls = Boolean(!isHost && live && !autoWhep);
   const showHls = Boolean(hlsDemo && live) || autoHls;
+  const showWhep = autoWhep;
   // 进直播间只读房间状态，绝不自动 getUserMedia（主播/观众都一样）。
   // 开播也不采集：进房后由主播手动点「摄像头开播/屏幕共享开播」才 getUserMedia。
   state.liveIsHost = Boolean(isHost);
@@ -2507,6 +2523,11 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
   state.liveHlsRequested = showHls;
   state.liveHlsExplicit = Boolean(hlsDemo);
   state.liveHlsUrl = customHls;
+  // H33：进房时确定一次 WHEP 地址；空串表示当前环境没有可用的 WHEP 入口
+  // （本地 30080 没有 /whep 反代，server/** 只读），观众直接走 HLS，
+  // 不发无谓的 404 探测；公网 https 页面走同源 /whep 反代。
+  state.liveWhepUrl = showWhep ? liveWhepUrl() : '';
+  state.liveWhepRequested = Boolean(state.liveWhepUrl);
   state.liveLastId = 0;
   state.liveActive = live;
   state.liveMessageCount = Math.max(0, Number(room.message_count) || 0);
@@ -2617,12 +2638,14 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
     // 显式演示入口：只有 ?demo=1 才播占位 mp4，用于离线演示/录屏。
     stage = `<video class="live-video" id="livePlayer" src="${esc(asset('media/videos/v001.mp4'))}" autoplay loop muted playsinline></video>
       <span class="live-state" id="liveState">${live ? 'LIVE · 占位流（演示）' : '直播已结束'}</span>`;
-  } else if (showHls) {
+  } else if (showHls || showWhep) {
+    // H33：观众 WHEP 与 HLS 共用一个 <video>；data-hls-src 保留给回退用。
     stage = `<video class="live-video" id="livePlayer" data-hls-src="${esc(hlsSrc)}"
         data-hls-fallback="${esc(hlsFallback)}" data-hls-origin="${customHls ? 'mediamtx' : 'local'}"
+        data-whep-requested="${showWhep ? '1' : '0'}" data-whep-active="0"
         autoplay muted playsinline></video>
-      <div class="live-placeholder" id="livePlaceholder"${publishing ? ' hidden' : ''}><p id="livePlaceholderText">${!live ? '直播已结束' : (publishing ? '' : (autoHls && !hlsDemo ? '主播还未开启画面' : '正在连接主播画面…'))}</p></div>
-      <span class="live-state live-state-hls" id="liveState">${!live ? '直播已结束' : (publishing ? 'LIVE · 摄像头推流中（WHIP）' : '等待主播画面')}</span>`;
+      <div class="live-placeholder" id="livePlaceholder"${publishing ? ' hidden' : ''}><p id="livePlaceholderText">${!live ? '直播已结束' : (publishing ? '' : (showWhep ? '正在连接主播画面…' : (autoHls && !hlsDemo ? '主播还未开启画面' : '正在连接主播画面…')))}</p></div>
+      <span class="live-state live-state-hls" id="liveState">${!live ? '直播已结束' : (publishing ? 'LIVE · 摄像头推流中（WHIP）' : (showWhep ? '正在连接主播画面…' : '等待主播画面'))}</span>`;
   } else {
     stage = `<video class="live-video" id="livePlayer" autoplay muted playsinline></video>
       <div class="live-placeholder" id="livePlaceholder"${publishing ? ' hidden' : ''}>
@@ -2631,10 +2654,12 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
       </div>
       <span class="live-state" id="liveState">${!live ? '直播已结束' : (publishing ? 'LIVE · 摄像头推流中（WHIP）' : '等待主播画面')}</span>`;
   }
-  const hlsNote = showHls
-    ? `<p class="live-hls-note" id="liveHlsNote">${customHls
-        ? '数据源：MediaMTX 真实推流（RTMP/WHIP→HLS）；仅本机演示地址，失败显示「暂无画面」。'
-        : '数据源：主播摄像头 → WHIP → MediaMTX → douyin 静态 HLS；没有真实流时显示「暂无画面」。'}</p>`
+  const hlsNote = (showHls || showWhep)
+    ? `<p class="live-hls-note" id="liveHlsNote">${showWhep
+        ? '数据源：WebRTC（WHEP）低延迟直连 MediaMTX；不可用时自动回退 HLS。'
+        : (customHls
+          ? '数据源：MediaMTX 真实推流（RTMP/WHIP→HLS）；仅本机演示地址，失败显示「暂无画面」。'
+          : '数据源：主播摄像头 → WHIP → MediaMTX → douyin 静态 HLS；没有真实流时显示「暂无画面」。')}</p>`
     : '';
   // G1：已结束且本场生成过回放时，结束页给出「看回放」入口（跳 #/video/<id>）。
   const replayId = Number(room.replay_video_id) || 0;
@@ -3318,6 +3343,258 @@ async function startLiveHls() {
   } catch (error) {
     showLiveNoPicture(error.message || 'hls.js 加载失败');
   }
+}
+
+/* ---------------- H33：观众端 WHEP（WebRTC 低延迟） ---------------- */
+/* 链路：浏览器 RTCPeerConnection(recvonly video) → POST 同源 /whep/<path>/whep
+   （公网 https 由 TLS 反代分流到 MediaMTX 8889；本地可用 ?whep_url= 直连）→
+   MediaMTX 回 answer → 收 RTP 播放。WHEP 不是 trickle 协议：必须等 ICE 收集
+   完成（最多 WHEP_ICE_TIMEOUT_MS）再 POST offer，否则 MediaMTX 会 400。
+   超时 WHEP_CONNECT_TIMEOUT_MS 或 connectionState=failed/disconnected 时销毁
+   pc 并回退 startLiveHls()；验收钩子 window.__whepState 记录
+   {state:'connecting'|'connected'|'failed', pcState, ms, url, reason}。 */
+const WHEP_ICE_TIMEOUT_MS = 3000;
+const WHEP_CONNECT_TIMEOUT_MS = 8000;
+
+/* 默认 WHEP 地址：公网 https 页面走同源 /whep 反代；本地 http 页面（30080）
+   没有 /whep 路由（server/** 只读，属基础设施限制），默认返回空让观众走 HLS。
+   本地要验 WHEP 用 ?whep_url= 覆盖（相对路径或 http://127.0.0.1:8889/...）。 */
+function defaultWhepUrl() {
+  const { protocol, hostname, origin } = window.location;
+  const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
+  if (protocol === 'https:' && !isLocal) return origin + '/whep/live/demo/whep';
+  return '';
+}
+
+/* ?whep_url= 可写绝对地址（跨域，MediaMTX 已开 CORS）或同源相对路径。
+   为空时回退 defaultWhepUrl()，并在 window.__whepUrl 暴露最终地址供验收。 */
+function liveWhepUrl() {
+  const raw = (state.route && state.route.query && state.route.query.get('whep_url')) || '';
+  let url = '';
+  if (raw) {
+    if (/^https?:\/\//i.test(raw)) url = raw;
+    else if (raw.startsWith('/')) url = window.location.origin + raw;
+  } else {
+    url = defaultWhepUrl();
+  }
+  window.__whepUrl = url;
+  return url;
+}
+
+function whepSetState(name, extra) {
+  const pc = state.liveWhepPc;
+  const snapshot = {
+    state: name,
+    pcState: pc ? pc.connectionState : 'closed',
+    ms: state.liveWhepStartedAt
+      ? Math.round(performance.now() - state.liveWhepStartedAt) : 0,
+    url: state.liveWhepUrl || '',
+  };
+  window.__whepState = Object.assign(snapshot, extra || {});
+  return window.__whepState;
+}
+
+/* 连接成功后的 UI：隐藏占位、角标改 WHEP、说明改数据源。 */
+function markWhepLive() {
+  const video = $('#livePlayer');
+  if (video) {
+    video.dataset.whepActive = '1';
+    video.muted = true;
+    video.play().catch(() => {});
+  }
+  const placeholder = $('#livePlaceholder');
+  if (placeholder) placeholder.hidden = true;
+  const badge = $('#liveState');
+  if (badge && state.liveActive) {
+    badge.textContent = 'LIVE · 主播画面（WHEP）';
+    badge.className = 'live-state';
+  }
+  const note = $('#liveHlsNote');
+  if (note) note.textContent = '数据源：WebRTC（WHEP）低延迟直连；不可用时自动回退 HLS。';
+}
+
+/* 从 WHEP 地址推导回退用的 HLS 源（MediaMTX 同机 8889→8888，同源反代→/hls/）。
+   推流 path 两边一致，避免回退后播到别的演示流；不是 /whep/<path>/whep 形状
+   或 host 无法映射时返回空串，由调用方退回页面 data-hls-src。 */
+function whepFallbackHlsSrc(whepUrl) {
+  let parsed;
+  try { parsed = new URL(whepUrl); } catch (error) { return ''; }
+  const match = /^\/whep\/(.+)\/whep$/.exec(parsed.pathname);
+  if (!match) return '';
+  const path = match[1];
+  if (parsed.origin === window.location.origin) return `/hls/${path}/index.m3u8`;
+  if (parsed.port === '8889') return `${parsed.protocol}//${parsed.hostname}:8888/${path}/index.m3u8`;
+  return '';
+}
+
+/* WHEP 失败收尾：先记 __whepState=failed，再销毁会话；只有人还在这个直播间
+   才回退 HLS（离开/结束/主播自己都不回退，避免误拉流）。 */
+function whepFallback(reason) {
+  const detail = {
+    state: 'failed',
+    pcState: state.liveWhepPc ? state.liveWhepPc.connectionState : 'closed',
+    ms: state.liveWhepStartedAt
+      ? Math.round(performance.now() - state.liveWhepStartedAt) : 0,
+    url: state.liveWhepUrl || '',
+    reason: String(reason || ''),
+  };
+  const stillHere = Boolean(state.liveWhepRequested && state.liveActive && !state.liveIsHost);
+  stopLiveWhep();
+  window.__whepState = detail;
+  if (!stillHere) return;
+  const video = $('#livePlayer');
+  const note = $('#liveHlsNote');
+  if (note) note.textContent = `WHEP 不可用（${detail.reason || detail.state}），已自动回退 HLS。`;
+  if (video) video.dataset.whepFallback = '1';  // 验收钩子：证明走了回退分支
+  // 回退源优先用 WHEP 同 path 的 HLS（live/demo 或 live/whep），失败再退回
+  // 页面默认 data-hls-src；显式来源时 HLS 失败显示「暂无画面」而不是假等待。
+  const fallbackSrc = whepFallbackHlsSrc(detail.url);
+  window.__whepFallbackSrc = fallbackSrc;  // 验收钩子：回退实际使用的 HLS 源
+  if (fallbackSrc) {
+    state.liveHlsUrl = fallbackSrc;
+    state.liveHlsExplicit = true;
+  }
+  state.liveHlsRequested = true;
+  startLiveHls();
+}
+
+async function startLiveWhep() {
+  const video = $('#livePlayer');
+  if (!video || !state.liveWhepRequested) return false;
+  const url = state.liveWhepUrl || liveWhepUrl();
+  if (!url) return false;
+  // 单飞：重复 render / 重复点击不叠加连接；stopLiveWhep 会清 requested，这里
+  // 先存 url，销毁旧会话后再恢复标记。
+  stopLiveWhep();
+  state.liveWhepRequested = true;
+  state.liveWhepUrl = url;
+  state.liveWhepStartedAt = performance.now();
+  state.liveWhepStream = null;
+  if (typeof RTCPeerConnection !== 'function') {
+    whepSetState('failed', { reason: '浏览器不支持 RTCPeerConnection' });
+    whepFallback('浏览器不支持 RTCPeerConnection');
+    return false;
+  }
+  const pc = new RTCPeerConnection({ iceServers: [] });
+  state.liveWhepPc = pc;
+  whepSetState('connecting');
+  let settled = false;
+  const finish = (ok, reason) => {
+    if (settled) return false;
+    settled = true;
+    if (state.liveWhepTimer) {
+      window.clearTimeout(state.liveWhepTimer);
+      state.liveWhepTimer = 0;
+    }
+    if (!ok) whepFallback(reason);
+    return true;
+  };
+  // 8s 内必须 connected（ICE + 信令 + DTLS）；超时销毁并回退 HLS。
+  state.liveWhepTimer = window.setTimeout(
+    () => finish(false, `连接超时 ${WHEP_CONNECT_TIMEOUT_MS / 1000}s`),
+    WHEP_CONNECT_TIMEOUT_MS);
+  pc.ontrack = (event) => {
+    if (settled || state.liveWhepPc !== pc) return;
+    const stream = (event.streams && event.streams[0])
+      ? event.streams[0] : new MediaStream([event.track]);
+    state.liveWhepStream = stream;
+    video.srcObject = stream;
+    video.muted = true;
+    video.dataset.whepActive = '1';
+    video.play().catch(() => {});
+  };
+  pc.addEventListener('connectionstatechange', () => {
+    if (settled || state.liveWhepPc !== pc) return;
+    if (pc.connectionState === 'connected') {
+      // 连上后必须撤掉 8s 超时，否则播放 8s 会被自己的超时计时器打断回退 HLS。
+      if (state.liveWhepTimer) {
+        window.clearTimeout(state.liveWhepTimer);
+        state.liveWhepTimer = 0;
+      }
+      whepSetState('connected');
+      markWhepLive();
+    } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+      finish(false, `ICE ${pc.connectionState}`);
+    }
+  });
+  // 可见性：WHEP 由浏览器自己管理连接，不可见时不断开、不 stopLoad；
+  // 恢复可见时若被浏览器暂停则继续播放。
+  state.liveWhepVisibilityHandler = () => {
+    if (state.liveWhepPc !== pc) return;
+    if (document.visibilityState !== 'visible') return;
+    if (video.paused) video.play().catch(() => {});
+  };
+  document.addEventListener('visibilitychange', state.liveWhepVisibilityHandler);
+  const controller = new AbortController();
+  state.liveWhepAbort = controller;
+  try {
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitIceGathering(pc, WHEP_ICE_TIMEOUT_MS);
+    if (settled) return state.liveWhepRequested;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/sdp' },
+      body: pc.localDescription ? pc.localDescription.sdp : offer.sdp,
+      signal: controller.signal,
+    });
+    if (!resp.ok) throw new Error(`WHEP ${resp.status}`);
+    const answer = await resp.text();
+    if (!answer || answer.indexOf('v=0') < 0) throw new Error('WHEP 未返回有效 answer');
+    await pc.setRemoteDescription({ type: 'answer', sdp: answer });
+    if (settled) return state.liveWhepRequested;
+    if (pc.connectionState === 'connected') {
+      whepSetState('connected');
+      markWhepLive();
+    }
+    return true;
+  } catch (error) {
+    if (!settled) {
+      whepSetState('failed', { reason: error.message || 'WHEP 请求失败' });
+      finish(false, error.message || 'WHEP 请求失败');
+    }
+    return false;
+  } finally {
+    if (state.liveWhepAbort === controller) state.liveWhepAbort = null;
+  }
+}
+
+function stopLiveWhep() {
+  if (state.liveWhepTimer) {
+    window.clearTimeout(state.liveWhepTimer);
+    state.liveWhepTimer = 0;
+  }
+  if (state.liveWhepAbort) {
+    try { state.liveWhepAbort.abort(); } catch (error) { /* 已结束 */ }
+    state.liveWhepAbort = null;
+  }
+  if (state.liveWhepVisibilityHandler) {
+    document.removeEventListener('visibilitychange', state.liveWhepVisibilityHandler);
+    state.liveWhepVisibilityHandler = null;
+  }
+  const pc = state.liveWhepPc;
+  state.liveWhepPc = null;
+  if (pc) {
+    try {
+      pc.ontrack = null;
+      pc.close();
+    } catch (error) { /* 已关闭 */ }
+  }
+  const stream = state.liveWhepStream;
+  state.liveWhepStream = null;
+  if (stream) stopStreamTracks(stream);
+  const video = $('#livePlayer');
+  if (video) {
+    video.dataset.whepActive = '0';
+    // 只清 WHEP 自己的 srcObject；主播本地预览（liveCamera.stream）不能被误清。
+    if (video.srcObject === stream || (!stream && !state.liveCamera)) {
+      video.srcObject = null;
+    }
+  }
+  state.liveWhepRequested = false;
+  state.liveWhepStartedAt = 0;
+  state.liveWhepUrl = '';
 }
 
 function stopLiveHls() {
@@ -4612,6 +4889,7 @@ async function render() {
   // 推流中（主播已切到其他页面）保留心跳：否则 100 分钟后房间会被误判结束。
   if (!state.liveCamera) stopLiveHeartbeat();
   stopLiveHls();
+  stopLiveWhep();
   // 2026-12-03 用户明确要求：切路由/看别的页面**不能**停止推流。
   // 只有主播点「停止共享 / 停止摄像头 / 结束直播」才停（见 live-camera /
   // live-screen / live-end 分支与 stopCameraPublish 的其它调用点）。
@@ -4679,7 +4957,8 @@ function afterRender(route) {
   // 推流中切走再回来：重新接上本地预览（WHIP 连接从未断开）。
   if (route.name === 'live' && state.liveActive && state.liveIsHost
       && state.liveCamera) restoreLivePublish();
-  if (route.name === 'live' && state.liveHlsRequested) startLiveHls();
+  if (route.name === 'live' && state.liveWhepRequested) startLiveWhep();
+  else if (route.name === 'live' && state.liveHlsRequested) startLiveHls();
   if (route.name === 'live') bindLiveComposer();
   if (route.name === 'feed') {
     setupFeedObserver();
