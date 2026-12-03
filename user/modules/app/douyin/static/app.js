@@ -138,11 +138,21 @@ const state = {
   // U13：HLS 演示（本地 ffmpeg 切片）——请求标记 / hls.js 实例 / 按需加载缓存。
   // U16：liveHlsUrl 非空时改播真实推流（MediaMTX 的 master playlist），空则回退本地切片。
   liveHlsRequested: false,
+  // H2：true 表示用户显式带 ?hls=1（技术提示保留「暂无画面」）；观众端
+  // autoHls 自动探测时用「主播还未开启画面」，不把技术失败直接甩给观众。
+  liveHlsExplicit: false,
   liveHlsUrl: '',
   liveHlsPlayer: null,
   liveHlsLoader: null,
+  // G0b：观众 HLS 失败后的 2s 重试计时器（离开/结束时要清掉，避免空转）。
+  liveHlsRetryTimer: 0,
   // U25：WHIP 推流会话（RTCPeerConnection + 本地 MediaStream），离房/结束统一停止。
   liveCamera: null,
+  // H2：WHIP 连接状态机 idle → connecting → live / failed；liveWhipTimer 是
+  // 10s 连接超时，liveWhipCancel 用于离房/结束直播时打断仍在等待的握手中。
+  livePublishState: 'idle',
+  liveWhipTimer: 0,
+  liveWhipCancel: null,
   // G0：开播动作写入一次「待自动采集」的房间 id；liveRoomPage 消费成 liveAutoPending，
   // afterRender 在短暂延时后自动 getUserMedia + WHIP。手动点按钮会抢在延时前启动，
   // 自动流程检测到 liveCamera/livePublishing 就放弃，绝不重复推流。
@@ -2439,6 +2449,7 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
   // U16：带 hls_url 时播真实推流（MediaMTX），不带则保持 U13 的本地切片。
   const customHls = showHls ? normalizeHlsUrl(hlsUrl) : '';
   state.liveHlsRequested = showHls;
+  state.liveHlsExplicit = Boolean(hlsDemo);
   state.liveHlsUrl = customHls;
   state.liveLastId = 0;
   state.liveActive = live;
@@ -2533,7 +2544,6 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
   // G0：默认 ?hls=1 只播真实摄像头 HLS，不再回退旧本地演示切片——否则主播
   // 没推流时又会看到「假画面」。demo 演示入口走 mp4，不经过这里。
   const hlsFallback = '';
-  const hlsBadge = customHls ? 'HLS 推流（MediaMTX）' : 'HLS（摄像头优先）';
   const waitText = !live
     ? '直播已结束'
     : (isHost
@@ -2548,8 +2558,8 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
     stage = `<video class="live-video" id="livePlayer" data-hls-src="${esc(hlsSrc)}"
         data-hls-fallback="${esc(hlsFallback)}" data-hls-origin="${customHls ? 'mediamtx' : 'local'}"
         autoplay muted playsinline></video>
-      <div class="live-placeholder" id="livePlaceholder"><p id="livePlaceholderText">${live ? '正在连接主播画面…' : '直播已结束'}</p></div>
-      <span class="live-state live-state-hls" id="liveState">${live ? hlsBadge : '直播已结束'}</span>`;
+      <div class="live-placeholder" id="livePlaceholder"><p id="livePlaceholderText">${live ? (autoHls && !hlsDemo ? '主播还未开启画面' : '正在连接主播画面…') : '直播已结束'}</p></div>
+      <span class="live-state live-state-hls" id="liveState">${live ? '等待主播画面' : '直播已结束'}</span>`;
   } else {
     stage = `<video class="live-video" id="livePlayer" autoplay muted playsinline></video>
       <div class="live-placeholder" id="livePlaceholder">
@@ -2686,8 +2696,96 @@ function updatePublishButtons() {
   }
 }
 
-/* F22：用户点浏览器 UI 的「停止共享」时屏幕轨道触发 ended；这里主动收尾并
-   恢复 MP4 占位，不能把已结束的共享画面或黑屏留在页面上。 */
+/* H2：连接中禁用两个推流按钮，避免连点启动第二条 getUserMedia/WHIP。 */
+function setPublishButtonsBusy(mode) {
+  const camera = $('#liveCameraBtn');
+  const screen = $('#liveScreenBtn');
+  if (camera) {
+    camera.disabled = true;
+    if (mode === 'camera') camera.textContent = '连接中…';
+  }
+  if (screen) {
+    screen.disabled = true;
+    if (mode === 'screen') screen.textContent = '选择中…';
+  }
+}
+
+/* H2：WHIP 连接超时。10s 覆盖 ICE 收集 + 信令 fetch + DTLS 建链；局域网内
+   正常 1~2s 完成，超过 10s 基本是 UDP 被拦 / 端口没转发，继续等没有意义。 */
+const WHIP_CONNECT_TIMEOUT_MS = 10000;
+
+function livePublishFailureToast(mode) {
+  return mode === 'screen'
+    ? '屏幕共享连接失败，请检查权限或改用『摄像头开播』'
+    : '摄像头连接失败，请检查权限或改用『屏幕共享开播』';
+}
+
+function clearWhipTimer() {
+  if (state.liveWhipTimer) {
+    window.clearTimeout(state.liveWhipTimer);
+    state.liveWhipTimer = 0;
+  }
+}
+
+/* H2：WHIP 失败收尾（超时 / connectionState=failed / 信令错误共用）。
+   必须释放轨道、关 peer connection、恢复两个按钮并给出下一步动作，
+   不能停在「连接中」或只报「连接中断」。 */
+function failCameraPublish(mode, message) {
+  clearWhipTimer();
+  state.livePublishState = 'failed';
+  const current = state.liveCamera;
+  state.liveCamera = null;
+  if (current) {
+    try { current.pc.close(); } catch (error) { /* 已关闭 */ }
+    stopStreamTracks(current.stream);
+  }
+  const video = $('#livePlayer');
+  if (video) {
+    video.dataset.cameraActive = '0';
+    if (!state.liveHlsRequested) video.srcObject = null;
+  }
+  const badge = $('#liveState');
+  if (badge && (state.liveIsHost || !state.liveHlsRequested)) {
+    badge.textContent = mode === 'screen' ? '屏幕共享连接失败' : '摄像头连接失败';
+    badge.className = 'live-state';
+  }
+  const placeholder = $('#livePlaceholder');
+  if (placeholder && !state.liveHlsRequested) {
+    placeholder.hidden = false;
+    const text = $('#livePlaceholderText');
+    if (text) {
+      text.textContent = mode === 'screen'
+        ? '屏幕共享连接失败，可改用「摄像头开播」'
+        : '摄像头连接失败，可改用「屏幕共享开播」';
+    }
+  }
+  updatePublishButtons();
+  toast(message || livePublishFailureToast(mode), 'err');
+}
+
+/* H2：只有 pc.connectionState === 'connected' 才算推流成功。
+   iceGatheringState 只代表本地候选收集完成（即使服务端不可达也会 complete），
+   不能当连接结果；WHIP 返回 answer 也只证明信令成功，不代表媒体通路已建立。 */
+function markWhipLive(pc, opts) {
+  if (!state.liveCamera || state.liveCamera.pc !== pc) return;
+  if (state.livePublishState === 'live') return;
+  clearWhipTimer();
+  state.livePublishState = 'live';
+  const video = $('#livePlayer');
+  if (video) video.dataset.cameraActive = '1';
+  const placeholder = $('#livePlaceholder');
+  if (placeholder) placeholder.hidden = true;
+  const badge = $('#liveState');
+  if (badge) {
+    badge.textContent = opts.liveBadge || 'LIVE · 摄像头推流中（WHIP）';
+    badge.className = 'live-state';
+  }
+  toast(opts.okToast || '推流已开始', 'ok');
+  updatePublishButtons();
+}
+
+/* F22：用户点浏览器 UI 的「停止共享」时屏幕轨道触发 ended；这里主动收尾，
+   不能把已结束的共享画面或黑屏留在页面上。 */
 function watchScreenShareEnded(pc, stream) {
   (stream.getVideoTracks ? stream.getVideoTracks() : []).forEach((track) => {
     track.addEventListener('ended', () => {
@@ -2695,14 +2793,15 @@ function watchScreenShareEnded(pc, stream) {
       if (!current || current.pc !== pc) return;
       stopCameraPublish();
       updatePublishButtons();
-      toast('屏幕共享已结束，已恢复占位画面', 'ok');
+      toast('屏幕共享已结束，已停止推流', 'ok');
     });
   });
 }
 
 /* 主播侧：MediaStream → RTCPeerConnection → POST application/sdp。
-   摄像头与屏幕共享共用同一条 WHIP/H264/只推视频链路；返回 true 仅代表 WHIP
-   已返回 answer 且本地预览就绪，失败保留 MP4 占位流并给可读 toast。 */
+   摄像头与屏幕共享共用同一条 WHIP/H264/只推视频链路。H2 起返回 true 仅代表
+   peer connection 已 connected（不是「answer 回来了」）；失败 / 10s 超时统一
+   走 failCameraPublish 收尾并恢复两个按钮。 */
 async function startWhipPublish(stream, options) {
   const opts = options || {};
   const mode = opts.mode === 'screen' ? 'screen' : 'camera';
@@ -2728,6 +2827,7 @@ async function startWhipPublish(stream, options) {
   video.play().catch(() => {});
   const pc = new RTCPeerConnection({ iceServers: [] });
   state.liveCamera = { pc, stream, mode };
+  state.livePublishState = 'connecting';
   if (mode === 'screen') watchScreenShareEnded(pc, stream);
   // MediaMTX 的 HLS muxer 不支持 VP8（日志会 skipping track VP8），必须把
   // WebRTC 视频限制为 H264；音频保留 Opus（LL-HLS 的 fMP4 支持 Opus）。
@@ -2743,37 +2843,63 @@ async function startWhipPublish(stream, options) {
   }
   // 音频暂不进 WHIP：MediaMTX 的 MPEG-TS HLS 只支持 AAC，而浏览器 WebRTC
   // 只给 Opus，带音频会让 muxer 报错并丢掉视频；先保证画面链路。
+  let settled = false;
+  let settle;
+  const settledPromise = new Promise((resolve) => { settle = resolve; });
+  const controller = new AbortController();
+  const cancel = () => finishSettled(false);
+  function finishSettled(ok) {
+    if (settled) return false;
+    settled = true;
+    clearWhipTimer();
+    if (state.liveWhipCancel === cancel) state.liveWhipCancel = null;
+    settle(ok);
+    return true;
+  }
+  state.liveWhipCancel = cancel;
+  const failOnce = () => {
+    if (!finishSettled(false)) return;
+    try { controller.abort(); } catch (error) { /* 已中止 */ }
+    failCameraPublish(mode, livePublishFailureToast(mode));
+  };
+  pc.addEventListener('connectionstatechange', () => {
+    if (settled || !state.liveCamera || state.liveCamera.pc !== pc) return;
+    if (pc.connectionState === 'connected') {
+      finishSettled(true);
+      markWhipLive(pc, opts);
+    } else if (pc.connectionState === 'failed') {
+      failOnce();
+    }
+  });
+  state.liveWhipTimer = window.setTimeout(failOnce, WHIP_CONNECT_TIMEOUT_MS);
   try {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     await waitIceGathering(pc, 3000);
+    if (settled) return state.livePublishState === 'live';
     const resp = await fetch(liveWhipUrl(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/sdp' },
       body: pc.localDescription ? pc.localDescription.sdp : offer.sdp,
+      signal: controller.signal,
     });
     if (!resp.ok) throw new Error(`WHIP ${resp.status}`);
     const answer = await resp.text();
     if (!answer || answer.indexOf('v=0') < 0) throw new Error('WHIP 未返回有效 answer');
     await pc.setRemoteDescription({ type: 'answer', sdp: answer });
-    video.dataset.cameraActive = '1';
-    const placeholder = $('#livePlaceholder');
-    if (placeholder) placeholder.hidden = true;
-    if (badge) badge.textContent = opts.liveBadge || 'LIVE · 推流中（WHIP）';
-    toast(opts.okToast || '推流已开始', 'ok');
-    updatePublishButtons();
-    pc.addEventListener('connectionstatechange', () => {
-      if (!state.liveCamera || state.liveCamera.pc !== pc) return;
-      if (pc.connectionState === 'failed') {
-        video.dataset.cameraActive = '0';
-        toast((opts.failToast || '推流失败：') + '连接中断', 'err');
-      }
-    });
-    return true;
+    if (settled) return state.livePublishState === 'live';
+    if (pc.connectionState === 'connected') {
+      finishSettled(true);
+      markWhipLive(pc, opts);
+    }
+    await settledPromise;
+    return state.livePublishState === 'live'
+      && Boolean(state.liveCamera) && state.liveCamera.pc === pc;
   } catch (error) {
-    toast((opts.failToast || '推流失败：') + (error.message || '未知错误'), 'err');
-    stopCameraPublish();
-    restoreBadge();
+    if (!settled) {
+      finishSettled(false);
+      failCameraPublish(mode, livePublishFailureToast(mode));
+    }
     return false;
   }
 }
@@ -2792,9 +2918,10 @@ async function beginPublish(mode) {
     const restoreClass = badge ? badge.className : '';
     stopCameraPublish();
     stopLiveHls();
+    setPublishButtonsBusy(mode);
     if (badge) {
-      badge.textContent = isScreen ? '等待选择共享画面…' : '摄像头连接中…（WHIP）';
-      badge.className = 'live-state live-state-camera';
+      badge.textContent = isScreen ? '等待选择共享画面…' : '摄像头连接中…';
+      badge.className = 'live-state';
     }
     let stream;
     try {
@@ -2810,7 +2937,6 @@ async function beginPublish(mode) {
       restoreClass,
       liveBadge: isScreen ? 'LIVE · 屏幕共享推流中（WHIP）' : 'LIVE · 摄像头推流中（WHIP）',
       okToast: isScreen ? '屏幕共享推流已开始' : '摄像头推流已开始',
-      failToast: isScreen ? '屏幕共享推流失败：' : '摄像头推流失败：',
     });
   } finally {
     state.livePublishing = false;
@@ -2826,27 +2952,27 @@ async function startScreenPublish(roomId) {
   return beginPublish('screen');
 }
 
-/* 停止 WHIP 会话并释放摄像头；没有 HLS 请求时恢复「等待主播画面」静态提示。 */
+/* 停止 WHIP 会话并释放摄像头；主播侧 badge 回到「等待主播画面」。 */
 function stopCameraPublish() {
+  const cancel = state.liveWhipCancel;
+  state.liveWhipCancel = null;
+  if (cancel) cancel();
+  clearWhipTimer();
+  state.livePublishState = 'idle';
   const current = state.liveCamera;
   state.liveCamera = null;
   const video = $('#livePlayer');
-  if (video) video.dataset.cameraActive = '0';
-  if (!current) return;
-  try { current.pc.close(); } catch (error) { /* 关闭失败不影响页面 */ }
-  (current.stream.getTracks() || []).forEach((track) => {
-    try { track.stop(); } catch (error) { /* 轨道已停止 */ }
-  });
-  if (video && !state.liveHlsRequested) {
-    video.srcObject = null;
-    video.removeAttribute('src');
-    // G0：不再回填占位 mp4；无真实流时由 #livePlaceholder 显示静态提示。
+  if (video) {
+    video.dataset.cameraActive = '0';
+    if (!state.liveHlsRequested) video.srcObject = null;
   }
-  // G0：停止推流后 badge 回到「等待主播画面」。保留「占位」二字是为了兼容
-  // verify_f22 的历史断言（它检查 badge 含「占位」），同时明确占位流已停用。
+  if (current) {
+    try { current.pc.close(); } catch (error) { /* 关闭失败不影响页面 */ }
+    stopStreamTracks(current.stream);
+  }
   const badge = $('#liveState');
-  if (badge && !state.liveHlsRequested) {
-    badge.textContent = '等待主播画面（占位流已停用）';
+  if (badge && (state.liveIsHost || !state.liveHlsRequested)) {
+    badge.textContent = '等待主播画面';
     badge.className = 'live-state';
   }
   const placeholder = $('#livePlaceholder');
@@ -2903,14 +3029,23 @@ function showLiveNoPicture(message) {
   }
   const placeholder = $('#livePlaceholder');
   if (placeholder) placeholder.hidden = false;
+  const autoWaiting = !state.liveHlsExplicit;
   const text = $('#livePlaceholderText');
-  if (text) text.textContent = '暂无画面';
+  if (text) {
+    text.textContent = autoWaiting
+      ? (state.liveIsHost
+        ? '主播还未开启画面，点上方「摄像头开播」或「屏幕共享开播」开始'
+        : '主播还未开启画面')
+      : '暂无画面';
+  }
   const badge = $('#liveState');
-  if (badge) badge.textContent = '暂无画面';
+  if (badge) badge.textContent = state.liveActive ? '等待主播画面' : '直播已结束';
   const note = $('#liveHlsNote');
   if (note) {
     note.hidden = false;
-    note.textContent = `HLS 播放不可用：${message}；暂无画面。`;
+    note.textContent = autoWaiting
+      ? '正在等待主播画面…'
+      : `HLS 播放不可用：${message}；暂无画面。`;
   }
 }
 
@@ -2941,6 +3076,8 @@ async function startLiveHls() {
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         const placeholder = $('#livePlaceholder');
         if (placeholder) placeholder.hidden = true;
+        const badge = $('#liveState');
+        if (badge && state.liveActive) badge.textContent = 'LIVE · 主播画面（HLS）';
         video.play().catch(() => {});
       });
       hls.on(Hls.Events.ERROR, (event, data) => {
@@ -2977,6 +3114,10 @@ async function startLiveHls() {
 }
 
 function stopLiveHls() {
+  if (state.liveHlsRetryTimer) {
+    window.clearTimeout(state.liveHlsRetryTimer);
+    state.liveHlsRetryTimer = 0;
+  }
   if (state.liveHlsPlayer) {
     try { state.liveHlsPlayer.destroy(); } catch (error) { /* 销毁失败不阻塞导航 */ }
     state.liveHlsPlayer = null;

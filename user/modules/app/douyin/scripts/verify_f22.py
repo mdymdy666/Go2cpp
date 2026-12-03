@@ -299,13 +299,13 @@ async def run(args):
                           state["badge"])
                     check("B_screen_video_width", (video.get("w") or 0) > 0,
                           f"videoWidth={video.get('w')}x{video.get('h')}")
-                    # 再点一次停止，验证按钮与占位标识能恢复。
+                    # 再点一次停止，验证按钮与等待文案能恢复。
                     await page.click("#liveScreenBtn")
                     await page.wait_for_function(
                         "() => (document.querySelector('#liveScreenBtn') || {}).textContent"
                         " === '屏幕共享开播'", timeout=8000)
                     state = await publish_state(page)
-                    check("B_screen_stop_restores_badge", "占位" in state["badge"],
+                    check("B_screen_stop_restores_badge", "等待主播画面" in state["badge"],
                           state["badge"])
                 await page.screenshot(path=str(SHOT_DIR / "f22-screen-button.png"))
 
