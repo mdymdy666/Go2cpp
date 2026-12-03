@@ -1015,3 +1015,13 @@ o-letsencrypt）、一直自签。
   4. 新增 `verify_tab_isolation.py`：双标签（A=user01、B=user02）互不影响 + A 退出 B 不受影响 + A 刷新仍登录。
 - **冲突约束**：H40（草稿箱）正在改 `app.js`/`handlers.cpp`/`store/**`；H41 开工先看 `git status`，不得覆盖 H40 未提交改动。
 - 验收：双标签 checks=N failures=0、`ui_matrix 109/0`、`e2e 0/0/0`；变异（token 存回 localStorage）红。
+
+## H40 完成（`daa7da99`）：草稿箱 + #/user 兜底；H41 解冻
+
+- 6 文件 +521/−17：`store/dao.h` +9、`store/dao_social.cpp` +30（草稿 DAO）、`server/handlers.cpp` +32（`GET /api/users/me/drafts`，仅本人）、
+  `static/app.js` +113（`#/drafts` 页面 + 个人页入口 + `#/publish?draft=ID` 找回 + 删除 + `#/user/:id` 兜底）、
+  `scripts/fuzz_user.py` +352（53 checks）、`index.html` v=**u**。
+- 验收（H40 自测）：fuzz 改前红（API 404）→ 改后 **checks=53 failures=0**；变异（去本人过滤）→ FAIL → 还原 PASS；
+  `#/user/999999` 显示「用户不存在」、有效 id 跳 `#/profile/:id`。
+- 遗留：报告 `docs/reports/fuzz-user-2026-12-03.md` 最后三项回归（fuzz_human/ui_matrix/e2e/verify_whep）单独提交，不碰 app.js。
+- **H41（`fef33234`）已解冻**：H40 提交后工作区干净，H41 开始改 `app.js`（删 `syncAuthAcrossTabs` + token→sessionStorage + 账号缓存分区 + bump v=w）。
