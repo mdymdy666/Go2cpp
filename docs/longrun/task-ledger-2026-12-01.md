@@ -510,3 +510,15 @@
   100 线程抽压 3 轮 2233/2265/2312ms errors=0；变异（ABBA 锁序）→ **TIMEOUT 60s** → 还原绿；`verify_concurrency_safety` 9/0；`verify_live_concurrency` 28/0。
 - 我复验：`.build-gmp --target douyin` 构建通过。
 - **H21（ebedc590）app/connection 批**：`src/app/connection.cpp` 23 行 A（锁内 `transport->Read/WriteAll`）；修法「发送入队 + IO owner 出队发送」或 `sync::Mutex`。
+
+## RSS 增长归因完成（H20 `ffc3a980`）→ H22 修基座泄漏（2026-12-03 17:5x）
+
+- 报告 `docs/reports/memory-growth-2026-12-03.md`（54 行）主因：**G/连接生命周期资源未回收**（不是 fd/SQLite/碎片/日志）。
+- 证据：
+  - keepalive 60s / 247,885 请求 → RSS **+6.2MB**（健康）；fresh（每请求新连接）60s / 119,546 请求 → RSS **20.9→451.4MB（+424MB，3.55KB/连接）**，VmSize **376MB→35.49GB**；
+  - `malloc_info`：79,496 连接后 in-use 2.7→241.8MB（3.04KB/连接）、free 0.8MB → **活对象泄漏**；
+  - `smaps`：4049 条 8064KB PROT_NONE + 4093 条约 128KB RW → **4049 × 8MiB ≈ 32.4GB 解释 VmSize**；
+  - 120s 内 **machines max id 7938**（worker_count=4，replacement M 补位后 join）；`fiber.cpp:374/414` TLS 栈缓存「线程退出不析构」；`scheduler.hpp:304` 每 M 缓存 128 个 G；
+  - 连接表已清（`gmp_http_server.cpp:330/351`），结束 tasks=1、fd=30、Threads=12。
+- **H22（b2baa915）**：M 退役时析构 TLS FiberBin/StackCache + replacement M 池上限 + 每 M G 缓存上限；
+  验收：同一 100 并发 fresh 60s → RSS 增幅 <100MB（原 424MB）、VmSize 增幅 <2GB（原 35GB）。
