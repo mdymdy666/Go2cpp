@@ -303,3 +303,17 @@
 - 来源：B 站公开视频（`qn=64` 720p 带 aac）；Pexels/Coverr/Mixkit 转码版全被剥离音轨，archive.org/Commons/Pixabay 均不可达。
 - **风险（如实）**：B 站素材版权归 UP 主，仅本地演示用；发布前需换授权素材。
 - 附带：H9 新二进制把常驻 30080 搞挂，已重启（`local=200 pub=200 hls_route=200`）。
+
+## 结论：MCP debug 工具与 douyin 的 GMP 现状（2026-12-03 16:2x）
+
+- MCP 侧确实有 6 个 `go2cpp_debug_*` 工具（`mcp/src/tools/go2cpp_debug_tools.cpp`），
+  `go2cpp_debug_scheduler` 对应 `GET /debug/scheduler`（P/M/worker/runqueue/metrics）。
+- 但这些工具要求目标进程**编译时 `GO2CPP_DEBUG_DUMP=ON`** 且**进程内 `Start()` 了 DebugServer**
+  （`debug_server.hpp:76`）；`.build-p204` 是 OFF，39101 一直 closed。
+- 我为此新建 `.build-gmp`（`-DGO2CPP_DEBUG_DUMP=ON`），并在 douyin 的 `main.cpp` 加
+  「设置 `GO2CPP_DEBUG_HTTP_PORT` 才 `DebugServer::Instance().Start()`」、CMake 链接 `go2cpp_debug`。
+- 实测（隔离实例 30199 + 副本 DB + `GO2CPP_DEBUG_HTTP_PORT=39111`）：`/debug/scheduler` 返回
+  `{"ok":true,"scheduler":{},"available":false,"hint":"未注册 scheduler 组件…"}`。
+- **根因**：douyin 的并发模型是 **bento HttpServer 的 accept 线程 + worker 线程池**
+  （`http_server.hpp` 的 `Blocking` 模型），**不是 go2cpp Scheduler（GMP）**，所以进程内没有
+  可注册的 scheduler 组件——GMP 总览只能看基座文档/代码，或另写一个用 Scheduler 的示例。

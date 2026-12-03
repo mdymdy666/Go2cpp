@@ -47,6 +47,11 @@ if (TARGET go2cpp_bento_http)
     list(APPEND DOUYIN_LIBS go2cpp_bento_http)
 endif()
 
+# 调试探针（GO2CPP_DEBUG_HTTP_PORT 设置时才启动；默认 OFF 构建 Start 返回 false）。
+if (TARGET go2cpp_debug)
+    list(APPEND DOUYIN_LIBS go2cpp_debug)
+endif()
+
 add_executable(douyin ${DOUYIN_SOURCES})
 target_include_directories(douyin PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}

@@ -34,6 +34,10 @@
 #include "store/database.h"
 #include "store/database_pool.h"
 
+// mcp go2cpp_debug_scheduler 等工具的数据源：DebugServer 的 /debug/* 探针。
+#include "go2cpp/debug/debug_server.hpp"
+#include <cstdlib>
+
 namespace {
 
 struct Config {
@@ -164,6 +168,11 @@ int main(int argc, char** argv) {
     // 无 core、无日志）。bento 的 send 已用 MSG_NOSIGNAL，其他写路径仍可能触发；
     // 进程级忽略，让写失败返回 EPIPE 由连接层处理。
     std::signal(SIGPIPE, SIG_IGN);
+
+    // 仅当显式设置 GO2CPP_DEBUG_HTTP_PORT 时启动调试探针（默认 39101；0=禁用）。
+    if (std::getenv("GO2CPP_DEBUG_HTTP_PORT") != nullptr) {
+        go2cpp::debug::DebugServer::Instance().Start();
+    }
     std::string config_path = "config.ini";
     std::string data_override;
     bool check_only = false;
