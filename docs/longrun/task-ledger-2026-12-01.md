@@ -926,3 +926,14 @@
 - 已确认修复：**P2 多标签换号互踢**（`storage` 事件同步登录态 + toast）；`handlers.cpp` 的 57 行改动待报告说明。
 - 报告 `fuzz-user-2026-12-03.md` 仍为 44 行（H39 未追加本轮章节）。
 - 说明：H39 本轮耗时较长（多场景 + 回归），下一轮验收其提交。
+
+## H39 第二轮提交（`7e1b50cf`）：越权修复 + 多标签同步 + 裸 HTML 归因
+
+- 4 文件 +569/−36：`handlers.cpp` +57（**草稿/私密视频越权修复**）、`app.js` +29（多标签退出登录态同步）、
+  `fuzz_user.py` +517（全量 45 checks）、`index.html` v=**t**。
+- 回归（H39 自测）：`ui_matrix 109/0/0`（含最新前端）、`e2e 0/0/0`（BASE=30198）、fuzz_user consistency 组 11/0。
+- **裸 HTML 事件归因（用户实报）**：服务端三方核对——`/static/styles.css` 200/44269B/`text/css`、
+  服务端 index.html 与工作区 **md5 完全一致**（`6ad72ed9...`）、headless 渲染 topbar computed style 正常（flex/sticky/深色/59px）、
+  console 0 错误 → **服务端正常，用户侧命中了非原子写入窗口或浏览器缓存**；建议 Ctrl+F5 强刷。
+- 遗留改进（H39 承诺）：后续静态改动先在 `/var/tmp` 快照验证再落回工作区，避免「改一半被线上读到」。
+- H39 仍在收尾：`fuzz_human` 10 轮、`verify_whep` 18 项、fuzz_user 全量 45 checks、报告追加。
