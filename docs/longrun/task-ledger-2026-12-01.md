@@ -446,3 +446,20 @@
 
 - **完成条件复核**：A=0、B=0、C 全部有豁免注释、`grep` 命中行与报告一致、全项目编译通过 → 停定时任务。
 - **线 1 状态**：H13 的 GMP soak 实例（pid 382818，30199）仍在跑；main.cpp 未提交；待并发专项完成后恢复。
+
+## 范围修正：并发修复只限「网络/易 park 且不构成循环依赖」的模块（2026-12-03 17:3x，用户指令）
+
+> 用户原话：「不是所有的模块都要这样，比如 log 模块、config 模块这些基础被 concurrency 引用，如果改了，就是循环依赖，无法编译。主要还是网络相关的，容易被 park 的」。
+
+**依赖方向实测**（`grep` `src/concurrency` 与 `include/go2cpp/concurrency` 的 include）：
+`concurrency` 依赖 → `concurrency(26) / debug(12) / core(11) / platform(9) / config(3) / error(3) / detail(2) / logging(2) / hash(1) / scheduler(1)`。
+
+因此：
+- **必须豁免（保留 std 原语）**：`src/logging/**`、`src/log/**`、`src/config/**`、`src/hash/**`、`src/platform/**`、`src/error/**`、`src/core/**`、`src/debug/**`
+  —— 改它们会形成 `concurrency → X → concurrency` 循环依赖，**无法编译**。报告里标「豁免：依赖方向」。
+- **可改（网络/易 park，不构成反向依赖）**：`src/storage/**`（依赖 platform/logging/cache/tools/reflect，不依赖 concurrency）、
+  `src/app/**`、`src/os/**`、`src/network/**`、`src/bento/**`、`mcp/**`、`user/**`。
+- **修法优先级**：① 锁只入队、IO/flush 移出锁（不引入依赖）；② 确需同步原语时用 `go2cpp::sync::Mutex`（仅可改模块）。
+- **H17 报告 A 类的重新归类**：`src/logging` 17 行、`src/log` 2 行、`src/config` 0 行、`src/debug` 0 行 → 豁免；
+  `src/storage` 21 行、`src/app/connection` 23 行、`src/os/pool` 1、`mcp` 4、`user/chat` 1 → 仍需修/可修。
+- **批次计划调整**：H19 改为只修 `src/storage`（db.cpp 11 + leveldb_kv 4 + queue 6）；H20 修 `src/app/connection` 23 + `src/os/pool`；logging/log 移入豁免清单。
