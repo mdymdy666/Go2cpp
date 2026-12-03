@@ -47,6 +47,16 @@ if (TARGET go2cpp_bento_http)
     list(APPEND DOUYIN_LIBS go2cpp_bento_http)
 endif()
 
+# GMP 连接层（Stage 1 PoC）：--gmp / DOUYIN_GMP=1 时用 Scheduler + hook 承载
+# accept 与每连接。go2cpp_network 已 PUBLIC 依赖 io/scheduler/context/sync；
+# go2cpp_runtime 额外带上 go2cpp_hook 与 `--no-as-needed`，保证 recv/send 的
+# libc 拦截符号不被链接器丢弃（否则 hook 加载了也不会生效）。
+if (TARGET go2cpp_network AND TARGET go2cpp_runtime)
+    list(APPEND DOUYIN_SOURCES server/gmp_http_server.cpp)
+    list(APPEND DOUYIN_LIBS go2cpp_runtime)
+    set(DOUYIN_HAVE_GMP_HTTP TRUE)
+endif()
+
 # 调试探针（GO2CPP_DEBUG_HTTP_PORT 设置时才启动；默认 OFF 构建 Start 返回 false）。
 if (TARGET go2cpp_debug)
     list(APPEND DOUYIN_LIBS go2cpp_debug)
@@ -65,4 +75,11 @@ if (TARGET go2cpp_bento_http)
     message(STATUS "douyin: HTTP 接线已启用（go2cpp_bento_http，默认 127.0.0.1:30080）")
 else()
     message(STATUS "douyin: bento http 未启用，跳过")
+endif()
+
+if (DOUYIN_HAVE_GMP_HTTP)
+    target_compile_definitions(douyin PRIVATE DOUYIN_HAVE_GMP_HTTP=1)
+    message(STATUS "douyin: GMP HTTP 连接层已启用（--gmp / DOUYIN_GMP=1）")
+else()
+    message(STATUS "douyin: GMP HTTP 连接层跳过（go2cpp_network/go2cpp_runtime 不可用）")
 endif()

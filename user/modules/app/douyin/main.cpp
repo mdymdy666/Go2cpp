@@ -6,11 +6,14 @@
 //   3. 注册 server/ 的 13 条 API 路由并打印清单；
 //   4. --check 做数据验收（30 用户 / 60 视频 / 全部有声 / 1-5 标签）；
 //   5. --serve 启动 go2cpp::bento::HttpServer（默认 127.0.0.1:30080），
-//      把 Router 与 static/、data/media/ 一起挂出去；未启用 bento 的构建只提示跳过。
+//      把 Router 与 static/、data/media/ 一起挂出去；未启用 bento 的构建只提示跳过；
+//   6. --gmp（或 DOUYIN_GMP=1）改走 GmpHttpServer：accept 与每连接都是受管 G，
+//      由 Scheduler + hook 承载；bento 仍是默认路径（不改现有行为）。
 #include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -28,6 +31,8 @@
 #include "media/transcode_queue.h"
 #include "server/auth.h"
 #include "server/bento_adapter.h"
+// GMP 连接层（Stage 1 PoC）：--gmp 时替代 bento::HttpServer。
+#include "server/gmp_http_server.h"
 #include "server/handlers.h"
 #include "server/router.h"
 #include "store/dao.h"
@@ -36,7 +41,6 @@
 
 // mcp go2cpp_debug_scheduler 等工具的数据源：DebugServer 的 /debug/* 探针。
 #include "go2cpp/debug/debug_server.hpp"
-#include <cstdlib>
 
 namespace {
 
@@ -104,11 +108,13 @@ Config LoadConfig(const std::string& path) {
 }
 
 void PrintUsage() {
-    std::cout << "用法: douyin [--config <path>] [--data-dir <dir>] [--check] [--serve]\n"
+    std::cout << "用法: douyin [--config <path>] [--data-dir <dir>] [--check] [--serve] [--gmp]\n"
                  "  --config     INI 配置（默认 config.ini）\n"
                  "  --data-dir   覆盖 data 目录\n"
                  "  --check      只做数据验收（SQL 计数 + 音轨标记），不启动服务\n"
-                 "  --serve      启动 HTTP 服务（127.0.0.1:30080，Ctrl-C/SIGTERM 退出）\n";
+                 "  --serve      启动 HTTP 服务（127.0.0.1:30080，Ctrl-C/SIGTERM 退出）\n"
+                 "  --gmp        连接层改走 GMP（Scheduler + hook）；需同时 --serve，\n"
+                 "               也可用环境变量 DOUYIN_GMP=1 开启\n";
 }
 
 bool CheckData(douyin::Database& db) {
@@ -177,6 +183,11 @@ int main(int argc, char** argv) {
     std::string data_override;
     bool check_only = false;
     bool serve = false;
+    bool use_gmp = false;
+    if (const char* env = std::getenv("DOUYIN_GMP")) {
+        const std::string value = env;
+        use_gmp = value == "1" || value == "true" || value == "TRUE";
+    }
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
@@ -191,12 +202,22 @@ int main(int argc, char** argv) {
             check_only = true;
         } else if (arg == "--serve") {
             serve = true;
+        } else if (arg == "--gmp") {
+            use_gmp = true;
         } else {
             std::cerr << "未知参数: " << arg << '\n';
             PrintUsage();
             return 2;
         }
     }
+
+#if !defined(DOUYIN_HAVE_GMP_HTTP)
+    if (use_gmp) {
+        std::cerr << "本构建未启用 GMP HTTP 连接层（需要 go2cpp_network / go2cpp_io / "
+                     "go2cpp_scheduler）\n";
+        return 2;
+    }
+#endif
 
     Config config = LoadConfig(config_path);
     if (!data_override.empty()) {
@@ -312,7 +333,7 @@ int main(int argc, char** argv) {
         return ok ? 0 : 1;
     }
 
-#if defined(DOUYIN_HAVE_BENTO_HTTP)
+#if defined(DOUYIN_HAVE_BENTO_HTTP) || defined(DOUYIN_HAVE_GMP_HTTP)
     if (serve) {
         douyin::ServerConfig server_config;
         server_config.host = config.host;
@@ -324,7 +345,32 @@ int main(int argc, char** argv) {
                                            : 8;
         server_config.pool = pool.get();
         std::string serve_error;
-        const int code = douyin::Serve(server_config, router, &serve_error);
+        int code = 0;
+#if defined(DOUYIN_HAVE_GMP_HTTP)
+        if (use_gmp) {
+            douyin::GmpHttpServer gmp_server(server_config, router);
+            code = gmp_server.Serve(&serve_error);
+            if (transcode_queue) {
+                transcode_queue->Stop();
+            }
+            if (code != 0) {
+                std::cerr << "GMP HTTP 启动失败: " << serve_error << '\n';
+            }
+            return code;
+        }
+#else
+        if (use_gmp) {
+            std::cerr << "本构建未启用 GMP HTTP 连接层\n";
+            return 1;
+        }
+#endif
+#if defined(DOUYIN_HAVE_BENTO_HTTP)
+        code = douyin::Serve(server_config, router, &serve_error);
+#else
+        std::cerr << "本构建未启用 go2cpp_bento_http：请用顶层 "
+                     "-DGO2CPP_WITH_BENTO=ON 重新构建（见 README「构建与启动」）\n";
+        code = 1;
+#endif
         if (transcode_queue) {
             transcode_queue->Stop();
         }
@@ -335,8 +381,7 @@ int main(int argc, char** argv) {
     }
 #else
     if (serve) {
-        std::cerr << "本构建未启用 go2cpp_bento_http：请用顶层 "
-                     "-DGO2CPP_WITH_BENTO=ON 重新构建（见 README「构建与启动」）\n";
+        std::cerr << "本构建未启用 HTTP（需要 -DGO2CPP_WITH_BENTO=ON 或 go2cpp_network）\n";
         return 1;
     }
 #endif
