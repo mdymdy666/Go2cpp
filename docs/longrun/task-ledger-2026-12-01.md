@@ -1079,3 +1079,14 @@ o-letsencrypt）、一直自签。
   badge 显示 n/3 进度；恢复成功 toast「推流已自动恢复」。
 - **观众端**：未改，既有 WHEP failed→HLS 回退 + HLS 2s 重试；实测推流恢复后新观众 WHEP connected（178ms）。
 - 服务栈冒烟：`STACK OK`（18 项全过），30080/MediaMTX 未重启。
+
+## H43 派单：刷新后推流恢复 + 慢网深挖（2026-12-04 00:5x，用户态第 4 轮）
+
+- 背景：H42 只解决**页面内**断流（ICE restart），**刷新页面仍必然断流**，且刷新后主播看到「摄像头未开启」不知道已断——用户明确抱怨过。
+- **任务**：
+  1. `beforeunload/pagehide` 记录 `{mode, sessionId}` 到 `sessionStorage['douyin_was_publishing']`；加载后若是主播+live：
+     **camera 自动恢复**（已授权站点可无手势 getUserMedia）；**screen 必须手势** → 醒目 banner + 按钮高亮提示；
+  2. 慢网（Slow 3G）/离线 10s 再上线的首屏、详情、直播列表：无白屏、错误可读、可重试；
+  3. 上传转码中切页/刷新 → 草稿箱找回（验证 H40 的 API 前端闭环）。
+- 隔离：30196 + `/var/tmp/douyin-h43` + `live/h43`；不动 30080/MediaMTX/隧道。
+- 验收：刷新恢复脚本 + 五套回归（ui 109/0、iso 26/0、recovery 23/0、e2e 0/0/0、whep 18/0）；变异（去掉 was_publishing 写入）红。
