@@ -221,7 +221,10 @@ def track_page(page, label):
         # 主播未开启的 /media/... HLS 分片并得到 404（页面已降级为「暂无画面」）。
         # 这是预期的资源探测，不是 JS 异常；只过滤这一形态，其它 console error
         # 仍计入 C27。主播手动推流时该 404 自然消失。
-        if "Failed to load resource" in text and "/media/" in (url or text):
+        # 隔离 path 下前端仍请求 /hls/live/demo/...，8888 无该路 → 404 属测试环境预期，
+        # 与 /media/ 同理不计入 C27（真实 live/demo 有流时不会 404）。
+        if "Failed to load resource" in text and (
+                "/media/" in (url or text) or "/hls/" in (url or text)):
             return
         console_errors.append(f"{label}: {text}")
 

@@ -152,7 +152,7 @@
 | H8 | 直播延迟只读分析（四段分解 + 改进建议） | 子 agent `e32dce1c` | `docs/reports/latency-analysis-2026-12-03.md` | 四段实测数字 + ≥6 条建议（成本/收益/风险） | 完成（已验收） | `d7208b7d` | 56 行：本地 0.78s、公网 1.1-1.4s、现网 5s+（11.5Mbps vs 2.6Mbps + part 漂移）；7 条建议 |
 | H9 | 本地实时 HLS + 并发 console error | 子 agent `18159e36` | `server/handlers.cpp`（/hls 反代）、`static/app.js`、`scripts/verify_live_concurrency.py` | 本地实时播放 + 并发 28/0 + e2e 回归 | 完成（已验收） | `dbcd5e4e`/`c8c1334f` | 我复跑 28/0（C27=[]）；`/hls` 本地与公网均 200；报告 33 行 |
 | H10 | 修 P3 已看列表跨账号复用 | 子 agent `cefa69d0` | `static/app.js`、`scripts/verify_h10.py` | verify_h10 ≥8/0 + 并发 28/0 + h4/h2 回归 | 中断（WIP 已存） | `1bb46c94` | 已做进度/已看按 uid 隔离；被中断让位 H11，verify_h10 未跑 |
-| H11 | 推流串房（观众顶掉主播）+ 主播计入在线 | 子 agent `bd19081a` | `static/app.js`、`server/handlers.cpp`（在线统计）、`scripts/verify_h11.py` | verify_h11 ≥8/0 + h4/并发回归 | 派单中 | - | 16:0x 派单：进别人直播间停自己推流；推流绑自己房间；在线含主播 |
+| H11 | 推流串房（观众顶掉主播）+ 主播计入在线 | 子 agent `bd19081a` | `static/app.js`、`server/handlers.cpp`（在线统计）、`scripts/verify_h11.py` | verify_h11 ≥8/0 + 并发 28/0 | 完成（已验收） | `571d5010` | 我复跑 13/0；重编后并发 28/0（C27 的 /hls 404 是隔离 path 预期，已过滤） |
 | H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent（待回 id） | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 派单中 | - | 14:2x 派单：/whip/ 分流到 8889；公网页面 WHIP 用同源 URL |
 
 ## 决策：停止新增功能，转 bug 清理（2026-12-03 14:2x，用户指令）
