@@ -418,8 +418,10 @@ def main():
             f"threads_10={threads_10} threads_100={threads_100}",
         )
         check(
-            "C3 GMP vs bento 线程数",
-            threads_100 <= 16 and threads_100 < base_threads,
+            "C3 GMP 100 并发线程数上限",
+            # 30080 自 2026-12-03 18:23 起本身已是 GMP（P=4），bento 对照失去意义；
+            # 改为绝对上限：100 条 keep-alive 连接时线程不超过 16（M 数 + 辅助）。
+            threads_100 <= 16,
             f"gmp={threads_100} base={base_threads}",
         )
 

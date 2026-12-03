@@ -642,3 +642,21 @@
 - **B 类进度：179 / 462**（storage 97 + base 82）。
 - **H25（960bc069）B 类 mcp 批**：`mcp/` 约 130-139 行（plugin_loader/document_store/tool_retriever/server 等）→ `sync::Mutex`；
   验收：`.build-h18-mcp` 编译 + mcp ctest + 20 并发 + safety/gmp 回归。
+
+## B 类 mcp 批完成（H25 `c5e48e59`）+ H26 user 批（2026-12-03 18:4x）
+
+- 提交 `c5e48e59`（19 文件）：`mcp/` 的 plugin_loader/retrieval/document_store/tool_retriever/server/registry/socket_*/http_transport/embedding 等 B 类锁换 `go2cpp::sync::Mutex`；
+  报告 `concurrency-b-mcp-2026-12-03.md`（37 行）。
+- **B 类进度：318 / 462**（storage 97 + base 82 + mcp 139）。
+- **H26（bb6aea15）B 类 user 批**：`user/` 约 47 行；逐 app 独立编译（douyin 用 `.build-gmp`），保留 cv/thread/atomic；
+  验收：编译 + `verify_concurrency_safety 9/0` + `verify_live_concurrency 28/0`。
+
+## H25 完成 + tunnel/C3 修复（2026-12-03 18:5x）
+
+- **H25（`c5e48e59`）mcp B 类完成**：19 文件、118 处换 `go2cpp::sync::Mutex`；mcp 测试 **17/17**、`--workers 4` 20 并发 **20/20（11–13ms）**、safety 9/0；
+  变异 `document_store` → grep 0→14→0、`test_retrieval 144/0`。1 处 B 实为 A（`socket_registry.cpp:1002 Close` 锁内 ProbeFd/审计 IO）按 A 处理。
+- **H25 发现的两个遗留（我已修）**：
+  1. `cmake/Go2CppTunnel.cmake`：`metrics.cpp` 编入 `go2cpp_tunnel` 但 H24 后未链 `go2cpp_sync` → 补 `if (TARGET go2cpp_sync) target_link_libraries(go2cpp_tunnel PUBLIC go2cpp_sync)`；`go2cpp_tunnel` 编译通过；
+  2. `scripts/verify_gmp.py` C3：30080 自 18:23 已是 GMP，`threads_100 < base_threads` 对照失效（gmp=14/base=12）→ 改为绝对上限 `threads_100 <= 16` 并注释原因。
+- **我复跑 `verify_gmp.py` → 19/0**（`gmp_100=13`、`gmp_peak=13`、tasks=101、P99 54.5ms）。
+- **B 类进度：318 / 462**（storage 97 + base 82 + mcp 139）。

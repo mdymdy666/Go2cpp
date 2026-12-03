@@ -81,6 +81,10 @@ endif()
 target_link_libraries(go2cpp_tunnel
     PUBLIC go2cpp_frame go2cpp_relay_pipe go2cpp_hash go2cpp_error go2cpp_log go2cpp_platform
            Threads::Threads)
+# metrics.cpp 编入本目标且其锁已换 go2cpp::sync::Mutex（H24）→ 必须链 go2cpp_sync。
+if (TARGET go2cpp_sync)
+    target_link_libraries(go2cpp_tunnel PUBLIC go2cpp_sync)
+endif()
 
 set_target_properties(go2cpp_tunnel PROPERTIES
     EXPORT_NAME tunnel
