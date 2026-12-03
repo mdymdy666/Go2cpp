@@ -1065,3 +1065,17 @@ o-letsencrypt）、一直自签。
 - 因此 H42 的重连**首选 ICE restart**（同一 WHIP resource 重协商，不触发 override）；
   若 MediaMTX 不支持，需要在**用户不直播的窗口**把 overridePublisher 改为 yes 并重启 MediaMTX，前端才能用「重建 WHIP」兜底。
 - 当前 MediaMTX 上**正有用户直播**（session b395d52a publishing live/demo，00:44 起），本轮**不得重启 MediaMTX**。
+
+## H42 完成（`cfa880a0`）：推流断流检测 + ICE restart 自动恢复
+
+- 4 文件 +905/−54：`static/app.js` +417（恢复状态机 + 10s 心跳 + 明确降级）、新 `scripts/verify_publish_recovery.py`（452 行）、
+  报告 `publish-recovery-2026-12-04.md`（88 行）、`index.html` v=**x**。
+- **关键实测（推翻我上一轮的判断）**：MediaMTX **支持同一 publisher 的 ICE restart POST**（返回 **201 + connected**）——
+  **不需要改 `overridePublisher`，不需要重启 MediaMTX**；`pc.close()` 后新 PC POST 也 201（129ms connected），作为兜底。
+- **验收**（H42 @ `cfa880a0`）：`verify_publish_recovery.py` → **checks=23 failures=0**（**断流恢复实测 1.24s**、心跳兜底、断网 3 次降级、观众 WHEP）；
+  变异（删 failed/closed/disconnected 分支）→ **23/1**（6s 事件驱动红，7.08s 仅靠心跳）→ 还原 **23/0**；
+  `ui_matrix 109/0`、`verify_tab_isolation 26/0`、`e2e 0/0/0@30198`、`verify_whep 18/0`（pair_delta=2031ms）。
+- **行为**：断流 → 宽限 3s → ICE restart（最多 3 次，1/2/4s 退避）→ 失败则重建 PC → 全失败提示「推流已断开，请重新点击开播」+ badge 变红；
+  badge 显示 n/3 进度；恢复成功 toast「推流已自动恢复」。
+- **观众端**：未改，既有 WHEP failed→HLS 回退 + HLS 2s 重试；实测推流恢复后新观众 WHEP connected（178ms）。
+- 服务栈冒烟：`STACK OK`（18 项全过），30080/MediaMTX 未重启。
