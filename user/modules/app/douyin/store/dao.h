@@ -88,6 +88,8 @@ struct LiveSession {
     std::int64_t ended_at = 0;
     std::int64_t viewer_count = 0;
     std::int64_t message_count = 0;
+    /// @brief H1 心跳：主播房间页最近一次心跳（秒级时间戳）；0 = 历史行。
+    std::int64_t last_heartbeat = 0;
     /// @brief G1 回放：结束直播后生成的 videos.id；0 = 无回放。
     std::int64_t replay_video_id = 0;
 };
@@ -264,11 +266,22 @@ public:
     /// @brief L6：幂等补齐 hidden_live_messages（下架弹幕隐藏表）。
     /// @note schema.sql 已含该表；此方法兜住「旧 schema 文件 + 旧库」的启动/查询路径。
     bool EnsureLiveHideSchema(std::string* error);
+    /// @brief 开播：同主播已有 live 时复用该房间（不再新建第二场）。
+    /// @note 新建行写入 last_heartbeat = now，避免刚开播就被惰性清理。
     std::optional<LiveSession> CreateLiveSession(std::int64_t host_id,
                                                  const std::string& title,
                                                  std::string* error);
     bool EndLiveSession(std::int64_t session_id, std::int64_t host_id,
                         std::string* error);
+    /// @brief H1 主播心跳：仅本场主播且在直播中时可刷新 last_heartbeat。
+    bool HeartbeatLiveSession(std::int64_t session_id, std::int64_t host_id,
+                              std::string* error);
+    /// @brief H1 惰性清理：把「live 但最后心跳（缺省用 started_at）超过
+    ///        stale_seconds」的场次标记为 ended；返回被结束的行数。
+    /// @note 阈值 100 分钟（6000s）：只有主播点「结束直播」或长时间无任何动静
+    ///       才结束；刷新/关页/断网不能结束直播（用户明确要求）。
+    /// @note 查询直播列表/详情/开播前调用，保证僵尸房不会一直占着直播 tab。
+    std::int64_t SweepStaleLiveSessions(int stale_seconds = 6000);
     /// @brief G1：记录某场直播生成的回放视频（幂等，重复调用保留首次映射）。
     bool LinkLiveReplay(std::int64_t session_id, std::int64_t video_id,
                         std::string* error);

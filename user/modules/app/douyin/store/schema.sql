@@ -129,17 +129,25 @@ CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_r
 
 -- schema 版本（S7.4 迁移用）
 -- 直播 MVP（L1）：房间与弹幕；EnsureLiveSchema 亦幂等补齐。
+-- last_heartbeat（H1 幽灵房修复）：主播房间页每 10s 上报一次；查询时把
+-- status='live' 且 last_heartbeat 超过 100 分钟（6000s）的场次惰性标记 ended。
+-- 刷新/关页/断网不结束直播；只有主播显式结束或超时才结束。
+-- 新列带 default 0，旧库由 EnsureLiveSchema 幂等 ALTER 补齐（向后兼容）。
 CREATE TABLE IF NOT EXISTS live_sessions (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    host_id      INTEGER NOT NULL REFERENCES users(id),
-    title        TEXT    NOT NULL DEFAULT '',
-    status       TEXT    NOT NULL DEFAULT 'live' CHECK (status IN ('live', 'ended')),
-    started_at   INTEGER NOT NULL,
-    ended_at     INTEGER NOT NULL DEFAULT 0,
-    viewer_count INTEGER NOT NULL DEFAULT 0
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    host_id        INTEGER NOT NULL REFERENCES users(id),
+    title          TEXT    NOT NULL DEFAULT '',
+    status         TEXT    NOT NULL DEFAULT 'live' CHECK (status IN ('live', 'ended')),
+    started_at     INTEGER NOT NULL,
+    ended_at       INTEGER NOT NULL DEFAULT 0,
+    viewer_count   INTEGER NOT NULL DEFAULT 0,
+    last_heartbeat INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_live_status ON live_sessions(status, started_at);
+-- 注意：last_heartbeat 的索引不在 schema.sql 建——旧库 live_sessions 已存在时
+-- CREATE TABLE IF NOT EXISTS 不会补列，索引会因「no such column」导致启动失败。
+-- 该索引由 store/dao.cpp 的 EnsureLiveSchema 在幂等 ALTER 之后创建。
 
 CREATE TABLE IF NOT EXISTS live_messages (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

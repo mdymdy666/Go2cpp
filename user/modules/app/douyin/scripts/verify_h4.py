@@ -372,7 +372,9 @@ async def main():
                       f"hlsSrc={va['hlsSrc']!r}")
                 await viewer_a.screenshot(path=str(SHOT_DIR / "h4-viewer-enter.png"))
 
-                # ---------- B：开播页点「开始直播」→ 采集 1 次 → 建房 → 推流 ----------
+                # ---------- B：开播不采集（0 次）→ 手动点摄像头才采集 1 次 ----------
+                # 2026-12-03 需求变更：点「开始直播」只建房进房，全程不请求摄像头；
+                # 进房后由主播手动点「摄像头开播」才 getUserMedia + WHIP。
                 host_ctx, host = await new_page(browser)
                 await do_login(host, "user01")
                 await host.goto(BASE + "/#/live", wait_until="domcontentloaded")
@@ -392,13 +394,30 @@ async def main():
                 check("B_room_created", room_b > 0, f"room={room_b}")
                 try:
                     await host.wait_for_function(
+                        "() => { const t = document.querySelector('#livePlaceholderText');"
+                        " return t && t.textContent.includes('摄像头未开启'); }",
+                        timeout=15000)
+                except Exception as exc:
+                    print("B_ENTER_TIMEOUT_HINT", exc)
+                b0 = await live_state(host)
+                check("B_start_no_gum", b0["gumCalls"] == 0,
+                      f"before={gum_before} after={b0['gumCalls']}")
+                check("B_camera_off_hint", "摄像头未开启" in b0["placeholderText"],
+                      f"text={b0['placeholderText']!r}")
+                check("B_camera_manual_button", b0["cameraBtn"] == "摄像头开播",
+                      f"button={b0['cameraBtn']!r}")
+                await host.screenshot(path=str(SHOT_DIR / "h4-host-enter-no-camera.png"))
+
+                await host.click("#liveCameraBtn")
+                try:
+                    await host.wait_for_function(
                         "() => { const s = document.querySelector('#liveState');"
                         " return s && s.textContent.includes('摄像头推流中'); }",
                         timeout=20000)
                 except Exception as exc:
                     print("B_WHIP_TIMEOUT", exc)
                 b = await live_state(host)
-                check("B_gum_once", b["gumCalls"] == 1,
+                check("B_manual_gum_once", b["gumCalls"] == 1,
                       f"before={gum_before} after={b['gumCalls']}")
                 check("B_badge_publishing", "摄像头推流中" in b["badge"],
                       f"badge={b['badge']!r}")
@@ -434,7 +453,9 @@ async def main():
                 check("D_viewer_no_gum", d["gumCalls"] == 0, f"calls={d['gumCalls']}")
                 await viewer_b.screenshot(path=str(SHOT_DIR / "h4-viewer-hls.png"))
 
-                # ---------- C：getUserMedia 拒绝 → 提示 + 留在开播页 + 不建房 ----------
+                # ---------- C：手动点摄像头被拒绝 → 提示 + 留在房间 + 不推流 ----------
+                # 新语义下开播不请求摄像头，所以 __h4DenyGum 拦的是进房后的手动采集：
+                # 期望 toast 提示摄像头错误、仍留在直播间、badge 不出现「推流中」。
                 nocam_ctx, nocam = await new_page(browser)
                 await nocam_ctx.add_init_script("window.__h4DenyGum = true;")
                 await do_login(nocam, "user01")
@@ -445,27 +466,35 @@ async def main():
                 await nocam.click("[data-action='live-start']")
                 try:
                     await nocam.wait_for_function(
+                        "() => /#\\/live\\/\\d+/.test(location.hash)", timeout=15000)
+                except Exception as exc:
+                    print("C_ENTER_TIMEOUT", exc)
+                with contextlib.suppress(Exception):
+                    await nocam.wait_for_selector("#liveCameraBtn", timeout=10000)
+                c0 = await live_state(nocam)
+                check("C_start_no_gum", c0["gumCalls"] == 0,
+                      f"calls={c0['gumCalls']}")
+                check("C_entered_room", c0["hash"].startswith("#/live/"),
+                      f"hash={c0['hash']!r}")
+                await nocam.click("#liveCameraBtn")
+                try:
+                    await nocam.wait_for_function(
                         "() => { const t = document.querySelector('#toast');"
                         " return t && t.textContent.includes('摄像头'); }",
                         timeout=12000)
                 except Exception as exc:
                     print("C_TOAST_TIMEOUT", exc)
-                with contextlib.suppress(Exception):
-                    await nocam.wait_for_function(
-                        """() => { const b = document.querySelector(
-                          '[data-action="live-start"]');
-                          return b && !b.disabled; }""", timeout=5000)
                 c = await live_state(nocam)
                 after_live = live_count(token)
                 check("C_toast_mentions_camera", "摄像头" in c["toast"],
                       f"toast={c['toast']!r}")
-                check("C_stays_on_start_page",
-                      re.fullmatch(r"#/live/?", c["hash"]) is not None
-                      and c["hasStartBtn"],
-                      f"hash={c['hash']!r} start={c['hasStartBtn']}")
-                check("C_no_live_player", not c["hasPlayer"],
-                      f"hasPlayer={c['hasPlayer']}")
-                check("C_no_room_created", after_live == before_live,
+                check("C_stays_in_room", c["hash"].startswith("#/live/"),
+                      f"hash={c['hash']!r}")
+                check("C_no_publishing", "摄像头推流中" not in c["badge"],
+                      f"badge={c['badge']!r}")
+                check("C_retry_button", c["cameraBtn"] == "摄像头开播",
+                      f"button={c['cameraBtn']!r}")
+                check("C_room_alive_without_camera", after_live >= before_live,
                       f"before={before_live} after={after_live}")
                 await nocam.screenshot(path=str(SHOT_DIR / "h4-nocam.png"))
 

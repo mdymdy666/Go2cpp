@@ -72,7 +72,13 @@ async def login(page, account):
 
 async def main():
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True, args=["--no-sandbox"])
+        # 新语义（2026-12-03）：开播不请求摄像头，B1 的画面来自主播手动
+        # 点「摄像头开播」；headless 环境用 fake 设备模拟真实摄像头。
+        browser = await p.chromium.launch(
+            headless=True,
+            args=["--no-sandbox",
+                  "--use-fake-device-for-media-stream",
+                  "--use-fake-ui-for-media-stream"])
         ctx1 = await browser.new_context(viewport={"width": 1280, "height": 860})
         p1 = await ctx1.new_page()
         p1.on("pageerror", lambda e: errors.append(str(e)))
@@ -94,6 +100,19 @@ async def main():
         await wait_until(p1, "document.body.innerText.includes('直播中')", timeout_s=5.0)
         body1 = await p1.locator("body").inner_text()
         check("A3 房间页显示直播中", "直播中" in body1)
+
+        # 新语义：开播只建房进房，不自动采集/推流；主播需手动点「摄像头开播」。
+        # 这里先手动推流，再让观众进房，B1 才有画面可播。
+        try:
+            await p1.wait_for_selector("#liveCameraBtn", timeout=5000)
+            await p1.click("#liveCameraBtn")
+            await p1.wait_for_function(
+                "() => { const s = document.querySelector('#liveState');"
+                " return s && s.textContent.includes('摄像头推流中'); }",
+                timeout=20000)
+        except Exception as exc:  # noqa: BLE001 - 失败由 B1 兜底断言
+            print("A4 手动摄像头开播失败:", exc)
+        await p1.wait_for_timeout(2500)
 
         ctx2 = await browser.new_context(viewport={"width": 1280, "height": 860})
         p2 = await ctx2.new_page()

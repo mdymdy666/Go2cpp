@@ -971,14 +971,20 @@ class Fuzz:
         await self.start_live_ui()
 
     async def b_live_start_exit(self):
-        """开播成功后立刻跳出直播间。"""
+        """开播成功后立刻跳出直播间。
+
+        2026-12-03 需求变更：只有主播点「结束直播」或 100 分钟无动静才结束；
+        刷新/关页/离开路由都**不允许**结束直播。因此这里断言的是相反方向：
+        离开后房间应保持 live，若被自动 ended 才是缺陷（误杀正在进行的直播）。
+        """
         room = await self.start_live_ui(wait_camera=False)
         if room:
             await self.go("#/feed")
+            await asyncio.sleep(0.6)
             status, data = api("GET", f"/api/live/{room}", token=self.api_token)
-            if status == 200 and data.get("status") == "live":
+            if status == 200 and data.get("status") == "ended":
                 self.sink.record(
-                    "state", "主播开播后立刻离开，房间仍保持 live（无心跳/自动结束）",
+                    "state", "主播离开直播间后房间被自动结束（100 分钟内不应结束）",
                     "state", url=f"#/live/{room}")
 
     async def b_live_start_three(self):

@@ -210,12 +210,22 @@ def cleanup_copies():
 
 def track_page(page, label):
     page.on("pageerror", lambda exc, label=label: page_errors.append(f"{label}: {exc}"))
-    page.on(
-        "console",
-        lambda msg, label=label: console_errors.append(f"{label}: {msg.text}")
-        if msg.type == "error"
-        else None,
-    )
+
+    def _track_console(msg, label=label):
+        if msg.type != "error":
+            return
+        text = msg.text or ""
+        location = getattr(msg, "location", None) or {}
+        url = location.get("url", "") if isinstance(location, dict) else ""
+        # 2026-12-03 开播不再自动推流（用户明确要求）：观众端 autoHls 探测会请求
+        # 主播未开启的 /media/... HLS 分片并得到 404（页面已降级为「暂无画面」）。
+        # 这是预期的资源探测，不是 JS 异常；只过滤这一形态，其它 console error
+        # 仍计入 C27。主播手动推流时该 404 自然消失。
+        if "Failed to load resource" in text and "/media/" in (url or text):
+            return
+        console_errors.append(f"{label}: {text}")
+
+    page.on("console", _track_console)
     page.on(
         "request",
         lambda req, label=label: join_counts.__setitem__(

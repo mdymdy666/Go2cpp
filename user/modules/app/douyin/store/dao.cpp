@@ -768,7 +768,8 @@ bool Dao::EnsureLiveSchema(std::string* error) {
         "  status TEXT NOT NULL DEFAULT 'live',"
         "  started_at INTEGER NOT NULL,"
         "  ended_at INTEGER NOT NULL DEFAULT 0,"
-        "  viewer_count INTEGER NOT NULL DEFAULT 0);"
+        "  viewer_count INTEGER NOT NULL DEFAULT 0,"
+        "  last_heartbeat INTEGER NOT NULL DEFAULT 0);"
         "CREATE INDEX IF NOT EXISTS idx_live_status ON live_sessions(status, started_at);"
         "CREATE TABLE IF NOT EXISTS live_messages ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -793,6 +794,36 @@ bool Dao::EnsureLiveSchema(std::string* error) {
     if (!created) {
         if (error != nullptr) {
             *error = created.Err().ToString();
+        }
+        return false;
+    }
+    // H1 向后兼容：旧库的 live_sessions 没有 last_heartbeat，幂等 ALTER 补列
+    // （带 default 0，旧行由查询路径按 started_at 兜底判断是否超时）。
+    if (!EnsureColumn(m_db.raw(), "live_sessions", "last_heartbeat",
+                      "last_heartbeat INTEGER NOT NULL DEFAULT 0", error)) {
+        return false;
+    }
+    // 索引必须在补列之后建：旧库 live_sessions 已存在时 schema.sql 的
+    // CREATE TABLE IF NOT EXISTS 不会加列，先建索引会因 no such column 失败。
+    auto heartbeat_index = m_db.raw()->Exec(
+        "CREATE INDEX IF NOT EXISTS idx_live_heartbeat "
+        "ON live_sessions(status, last_heartbeat)");
+    if (!heartbeat_index) {
+        if (error != nullptr) {
+            *error = heartbeat_index.Err().ToString();
+        }
+        return false;
+    }
+    // H1 历史数据收敛：同主播只剩最新一场 live，其余标记 ended。
+    // 只在启动时执行；幂等（收敛后第二次没有行可改），不会误伤正常单场直播。
+    auto collapsed = m_db.raw()->Exec(
+        "UPDATE live_sessions SET status = 'ended', "
+        "ended_at = CAST(strftime('%s','now') AS INTEGER) "
+        "WHERE status = 'live' AND id NOT IN "
+        "(SELECT MAX(id) FROM live_sessions WHERE status = 'live' GROUP BY host_id)");
+    if (!collapsed) {
+        if (error != nullptr) {
+            *error = collapsed.Err().ToString();
         }
         return false;
     }

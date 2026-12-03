@@ -6,6 +6,7 @@
 //   * 幂等：收藏 INSERT OR IGNORE、评论 60 s 去重、上传幂等键表；
 //   * SQL 全部参数化，禁止拼接用户输入（S9.3）。
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -2396,6 +2397,101 @@ bool Dao::RemoveCommentLike(std::int64_t user_id, std::int64_t comment_id, bool*
 }
 
 
+namespace {
+
+// H1（幽灵直播间）：清理节流。
+// 读请求走连接池并发执行，而惰性清理是一条 UPDATE（WAL 单写者）；1s 内只让
+// 一个连接尝试清理，避免每个 2s 轮询都去抢写锁。写入失败（BUSY）静默忽略，
+// 下次查询会重试，不影响读结果。
+std::mutex g_live_sweep_mutex;
+std::int64_t g_live_sweep_last_ms = 0;
+
+}  // namespace
+
+std::int64_t Dao::SweepStaleLiveSessions(int stale_seconds) {
+    // H1：默认 100 分钟（6000s）。刷新/关页/断网都不结束直播，只有主播
+    // 主动结束或心跳中断超过该阈值才由查询路径惰性标记 ended。
+    if (stale_seconds <= 0) stale_seconds = 6000;
+    std::lock_guard<std::mutex> lock(g_live_sweep_mutex);
+    const std::int64_t now_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    if (now_ms - g_live_sweep_last_ms < 1000) {
+        return 0;
+    }
+    g_live_sweep_last_ms = now_ms;
+    // 历史行没有心跳（列默认 0）：用 started_at 兜底，保证升级后旧幽灵房也能收口。
+    auto result = m_db.raw()->Exec(
+        "UPDATE live_sessions "
+        "SET status = 'ended', ended_at = CAST(strftime('%s','now') AS INTEGER) "
+        "WHERE status = 'live' AND "
+        "COALESCE(NULLIF(last_heartbeat, 0), started_at) < "
+        "CAST(strftime('%s','now') AS INTEGER) - ?",
+        stale_seconds);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return 0;
+    }
+    const std::int64_t changes = static_cast<std::int64_t>(result.Value().changes);
+    if (changes > 0) {
+        // 幽灵房被结束：清掉在线观众行，和显式 end 的行为保持一致。
+        auto cleared = m_db.raw()->Exec(
+            "DELETE FROM live_viewers WHERE session_id IN "
+            "(SELECT id FROM live_sessions WHERE status = 'ended' AND "
+            "ended_at >= CAST(strftime('%s','now') AS INTEGER) - 2)");
+        if (!cleared) {
+            m_last_error = cleared.Err().ToString();
+        }
+    }
+    return changes;
+}
+
+bool Dao::HeartbeatLiveSession(std::int64_t session_id, std::int64_t host_id,
+                               std::string* error) {
+    auto result =
+        m_db.raw()->Query("SELECT host_id, status FROM live_sessions WHERE id = ?",
+                          session_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        if (error != nullptr) {
+            *error = "session_not_found";
+        }
+        return false;
+    }
+    if (rows.Int64(0) != host_id) {
+        if (error != nullptr) {
+            *error = "not_host";
+        }
+        return false;
+    }
+    if (rows.Text(1) != "live") {
+        if (error != nullptr) {
+            *error = "live_ended";
+        }
+        return false;
+    }
+    auto updated = m_db.raw()->Exec(
+        "UPDATE live_sessions SET last_heartbeat = "
+        "CAST(strftime('%s','now') AS INTEGER) WHERE id = ? AND status = 'live'",
+        session_id);
+    if (!updated) {
+        m_last_error = updated.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    return true;
+}
+
 std::optional<LiveSession> Dao::CreateLiveSession(std::int64_t host_id,
                                                   const std::string& title,
                                                   std::string* error) {
@@ -2414,18 +2510,46 @@ std::optional<LiveSession> Dao::CreateLiveSession(std::int64_t host_id,
         }
         return std::nullopt;
     }
-    auto inserted = m_db.raw()->Exec(
-        "INSERT INTO live_sessions(host_id, title, status, started_at) "
-        "VALUES(?, ?, 'live', strftime('%s','now'))",
-        host_id, std::string(title));
-    if (!inserted) {
-        m_last_error = inserted.Err().ToString();
-        if (error != nullptr) {
-            *error = m_last_error;
+    // H1：先收口心跳超时的幽灵房，再判断该主播是否已有 live。
+    // 写请求在 HTTP 适配层已按 GlobalDbMutex 串行，这里无需额外事务；
+    // 若未来放开并发写，SELECT + INSERT 需要 BEGIN IMMEDIATE 保护。
+    SweepStaleLiveSessions();
+    std::int64_t session_id = 0;
+    {
+        auto existing = m_db.raw()->Query(
+            "SELECT id FROM live_sessions WHERE host_id = ? AND status = 'live' "
+            "ORDER BY id DESC LIMIT 1",
+            host_id);
+        if (!existing) {
+            m_last_error = existing.Err().ToString();
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return std::nullopt;
         }
-        return std::nullopt;
+        auto existing_rows = std::move(existing).Value();
+        if (existing_rows.Next()) {
+            // 复用已有直播间：连开/双击不会产生同名多场（P2）。
+            session_id = existing_rows.Int64(0);
+        }
     }
-    return GetLiveSession(m_db.raw()->LastInsertRowId());
+    if (session_id == 0) {
+        auto inserted = m_db.raw()->Exec(
+            "INSERT INTO live_sessions(host_id, title, status, started_at, "
+            "last_heartbeat) VALUES(?, ?, 'live', "
+            "CAST(strftime('%s','now') AS INTEGER), "
+            "CAST(strftime('%s','now') AS INTEGER))",
+            host_id, std::string(title));
+        if (!inserted) {
+            m_last_error = inserted.Err().ToString();
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return std::nullopt;
+        }
+        session_id = m_db.raw()->LastInsertRowId();
+    }
+    return GetLiveSession(session_id);
 }
 
 bool Dao::EndLiveSession(std::int64_t session_id, std::int64_t host_id,
@@ -2586,6 +2710,8 @@ std::vector<LiveViewer> Dao::ListLiveViewers(std::int64_t session_id,
 
 std::vector<LiveSession> Dao::ListLiveRooms(int limit) {
     std::vector<LiveSession> rooms;
+    // H1 惰性清理：查询前先把心跳超时的场次标记 ended，幽灵房不再占直播 tab。
+    SweepStaleLiveSessions();
     auto result = m_db.raw()->Query(
         "SELECT s.id, s.host_id, s.title, s.status, s.started_at, s.ended_at, "
         "(SELECT COUNT(*) FROM live_viewers v WHERE v.session_id = s.id AND "
@@ -2593,7 +2719,8 @@ std::vector<LiveSession> Dao::ListLiveRooms(int limit) {
         "u.nickname, u.avatar_path, "
         "(SELECT COUNT(*) FROM live_messages m WHERE m.session_id = s.id), "
         "COALESCE((SELECT r.video_id FROM live_replays r "
-        "WHERE r.session_id = s.id), 0) "
+        "WHERE r.session_id = s.id), 0), "
+        "s.last_heartbeat "
         "FROM live_sessions s JOIN users u ON u.id = s.host_id "
         "WHERE s.status = 'live' ORDER BY s.started_at DESC LIMIT ?",
         limit);
@@ -2615,12 +2742,15 @@ std::vector<LiveSession> Dao::ListLiveRooms(int limit) {
         room.host_avatar = rows.Text(8);
         room.message_count = rows.Int64(9);
         room.replay_video_id = rows.Int64(10);
+        room.last_heartbeat = rows.Int64(11);
         rooms.push_back(std::move(room));
     }
     return rooms;
 }
 
 std::optional<LiveSession> Dao::GetLiveSession(std::int64_t session_id) {
+    // H1 惰性清理：深链/轮询详情同样先收口超时场次（1s 节流，见 Sweep）。
+    SweepStaleLiveSessions();
     auto result = m_db.raw()->Query(
         "SELECT s.id, s.host_id, s.title, s.status, s.started_at, s.ended_at, "
         "(SELECT COUNT(*) FROM live_viewers v WHERE v.session_id = s.id AND "
@@ -2628,7 +2758,8 @@ std::optional<LiveSession> Dao::GetLiveSession(std::int64_t session_id) {
         "u.nickname, u.avatar_path, "
         "(SELECT COUNT(*) FROM live_messages m WHERE m.session_id = s.id), "
         "COALESCE((SELECT r.video_id FROM live_replays r "
-        "WHERE r.session_id = s.id), 0) "
+        "WHERE r.session_id = s.id), 0), "
+        "s.last_heartbeat "
         "FROM live_sessions s JOIN users u ON u.id = s.host_id WHERE s.id = ?",
         session_id);
     if (!result) {
@@ -2651,6 +2782,7 @@ std::optional<LiveSession> Dao::GetLiveSession(std::int64_t session_id) {
     room.host_avatar = rows.Text(8);
     room.message_count = rows.Int64(9);
     room.replay_video_id = rows.Int64(10);
+    room.last_heartbeat = rows.Int64(11);
     return room;
 }
 

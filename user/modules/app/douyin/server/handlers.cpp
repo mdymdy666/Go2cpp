@@ -3892,6 +3892,34 @@ void Api::Register(Router& router) {
                                               : std::string("null")) + "}");
                });
 
+    // 主播心跳（H1 幽灵直播间）：房间页每 10s 上报一次，后端记录 last_heartbeat；
+    // 查询/列表时把超过 100 分钟（6000s）没有心跳的 live 场次惰性标记为 ended。
+    // 注意：刷新/关页/断网不结束直播，只有主播主动 end 或超时才结束。
+    // 只有本场主播可以刷新：非主播 403、房间不存在 404、已结束 409。
+    router.Add(http::Method::Post, "/api/live/:id/heartbeat",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t session_id = ParamInt(params, "id");
+                   std::string error;
+                   if (!dao().HeartbeatLiveSession(session_id, auth->user_id,
+                                                   &error)) {
+                       const http::Status status =
+                           error == "session_not_found"
+                               ? http::Status::NotFound
+                               : (error == "live_ended" ? http::Status::Conflict
+                                                        : http::Status::Forbidden);
+                       return ErrorJson(status,
+                                        error.empty() ? "heartbeat_failed" : error,
+                                        error == "live_ended" ? "直播已结束"
+                                                              : "心跳失败");
+                   }
+                   return Json(http::Status::Ok, "{\"ok\":true}");
+               });
+
     // 观众心跳（L2）：同用户重复 join 只刷新 last_seen，不增计数。
     router.Add(http::Method::Post, "/api/live/:id/join",
                [this](const http::Request& request, const PathParams& params) {

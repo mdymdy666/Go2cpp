@@ -153,12 +153,11 @@ const state = {
   livePublishState: 'idle',
   liveWhipTimer: 0,
   liveWhipCancel: null,
-  // H4：开播页点「开始直播」时已经拿到的流，进直播间后由 afterRender 消费并立即
-  // WHIP 推流。进直播间本身（主播/观众）绝不调用 getUserMedia；为给手动按钮留
-  // 优先权，自动推流延后 400ms，手动流程一旦启动就丢弃这条待用流。
-  liveStartStream: null,
+  // 开播/进房都不持有待用流：摄像头只在主播手动点「摄像头开播」时才采集。
   livePublishing: false,
   liveIsHost: false,
+  // H1（幽灵直播间）：主播心跳计时器（10s）；后端 100 分钟无心跳才判 ended。
+  liveHeartbeatTimer: 0,
   editVideoId: 0,
   // 应用内 hash 跳转计数：详情页「返回」据此判断能否 history.back()。
   internalNav: 0,
@@ -559,7 +558,7 @@ async function feedPage() {
   if (cached) {
     const subtitle = tab === 'following'
       ? '关注作者的最新作品 · 时间倒序'
-      : '热度 × 48h 时效衰减 · 新作者加权';
+      : '为你推荐';
     return teenBannerHtml() +
       pageHead(tab === 'following' ? '关注' : '推荐', subtitle, `共 ${state.feed.total} 条`) +
       feedTabsHtml(tab) +
@@ -596,7 +595,7 @@ async function feedPage() {
   state.feed.degraded = Boolean(feed.degraded);
   const subtitle = tab === 'following'
     ? '关注作者的最新作品 · 时间倒序'
-    : '热度 × 48h 时效衰减 · 新作者加权';
+    : '为你推荐';
   const note = state.feed.degraded
     ? '<p class="hint" style="padding:0 16px 8px">推荐服务降级：已回退时间序</p>'
     : '';
@@ -2414,7 +2413,7 @@ async function liveListPage() {
         <p class="hint">点「开始直播」时才请求摄像头权限并开始推流；没有摄像头或需要分享屏幕时，进房间点「摄像头开播」/「屏幕共享开播」手动重试。只看直播不会请求摄像头。房间地址加 <code>?hls=1</code> 可观看主播的 HLS 画面；<code>?demo=1</code> 是占位视频演示入口（默认不加载）。</p>
       </section>`
     : loginPrompt('登录后可开播');
-  return `<div class="page-head"><div><h1>直播</h1><p>真实直播（摄像头 / 屏幕共享）</p></div>
+  return `<div class="page-head"><div><h1>直播</h1></div>
       <span class="count">${rooms.length} 个直播间</span></div>
     ${start}
     <div class="live-list">${cards}</div>`;
@@ -2436,8 +2435,8 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
   // G0b: viewers auto-probe the host HLS stream (no ?hls=1 needed).
   const autoHls = Boolean(!isHost && live);
   const showHls = Boolean(hlsDemo && live) || autoHls;
-  // H4：进直播间只读房间状态，绝不自动 getUserMedia（主播/观众都一样）。
-  // 开播时的那条流由 live-start 先采集，经 state.liveStartStream 交给 afterRender。
+  // 进直播间只读房间状态，绝不自动 getUserMedia（主播/观众都一样）。
+  // 开播也不采集：进房后由主播手动点「摄像头开播/屏幕共享开播」才 getUserMedia。
   state.liveIsHost = Boolean(isHost);
   // U16：带 hls_url 时播真实推流（MediaMTX），不带则保持 U13 的本地切片。
   const customHls = showHls ? normalizeHlsUrl(hlsUrl) : '';
@@ -2678,8 +2677,13 @@ async function acquireCameraStream() {
       || !navigator.mediaDevices.getUserMedia) {
     throw new Error('当前页面是 HTTP，浏览器禁止摄像头；请用 https:// 或 http://127.0.0.1 访问');
   }
+  // 2026-12-03：按抖音默认档位——720p30（不请求 2K/60fps，避免编码/网络延迟）。
   return navigator.mediaDevices.getUserMedia({
-    video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+    video: {
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      frameRate: { ideal: 30, max: 30 },
+    },
     audio: true,
   });
 }
@@ -2690,7 +2694,10 @@ async function acquireDisplayStream() {
     throw new Error('当前浏览器不支持屏幕共享，请改用摄像头开播');
   }
   // 只取视频：屏幕共享通常没有音频可采，音频本来也不进 WHIP。
-  return navigator.mediaDevices.getDisplayMedia({ video: true });
+  // 2026-12-03：与摄像头一致限 30fps，避免高帧率屏幕内容拖高编码延迟。
+  return navigator.mediaDevices.getDisplayMedia({
+    video: { frameRate: { ideal: 30, max: 30 } },
+  });
 }
 
 /* 按钮文案随推流状态切换；停止 / 共享结束 / 失败时调用，避免「已停止但仍显示
@@ -2839,7 +2846,9 @@ async function startWhipPublish(stream, options) {
   video.dataset.cameraActive = '0';
   video.play().catch(() => {});
   const pc = new RTCPeerConnection({ iceServers: [] });
-  state.liveCamera = { pc, stream, mode };
+  // sessionId：主播切到其他路由时心跳仍要打在这个房间上（见 startLiveHeartbeat）。
+  state.liveCamera = { pc, stream, mode,
+    sessionId: Number(state.route && state.route.id) || 0 };
   state.livePublishState = 'connecting';
   if (mode === 'screen') watchScreenShareEnded(pc, stream);
   // MediaMTX 的 HLS muxer 不支持 VP8（日志会 skipping track VP8），必须把
@@ -2957,17 +2966,11 @@ async function beginPublish(mode) {
   }
 }
 
-/* H4：抖音式开播——先在开播页拿摄像头（这是唯一请求权限的时机），成功后才
-   创建房间并进直播间，最后把流交给 afterRender 立即 WHIP。任何一步失败都不留
-   房间；采集失败沿用 F22 的错误分类提示，用户仍留在开播页。 */
+/* 开播：**不请求摄像头**（2026-12-03 用户明确要求，优先级高于旧 H4 行为）。
+   点「开始直播」只 POST 建房并进直播间，全程不调用 getUserMedia、不弹权限；
+   进房后显示「摄像头未开启」，由主播手动点「摄像头开播 / 屏幕共享开播」才采集
+   并 WHIP 推流（见 beginPublish）。建房失败时留在开播页可重试。 */
 async function startLiveFlow(title) {
-  let stream;
-  try {
-    stream = await acquireCameraStream();
-  } catch (error) {
-    toast(cameraErrorMessage(error), 'err');
-    return false;
-  }
   let data;
   try {
     data = await api('/api/live/rooms', {
@@ -2975,17 +2978,14 @@ async function startLiveFlow(title) {
       body: JSON.stringify({ title }),
     });
   } catch (error) {
-    stopStreamTracks(stream);
     toast('开播失败：' + error.message, 'err');
     return false;
   }
   const id = Number(data && data.session && data.session.id) || 0;
   if (!id) {
-    stopStreamTracks(stream);
     toast('开播失败：房间信息缺失', 'err');
     return false;
   }
-  state.liveStartStream = stream;
   toast('已开播', 'ok');
   location.hash = `#/live/${id}`;
   return true;
@@ -3109,15 +3109,14 @@ async function startLiveHls() {
       showLiveNoPicture('当前浏览器不支持 MSE');
       return;
     }
-    // U21：hls_url 指向 MediaMTX 的 LL-HLS，开低延迟模式把 hls.js 自报
-    // latency 从 ~2.2s 压到 ~1s；本地/摄像头切片的 mpegts 分支保持 hls.js 默认。
+    // 2026-12-03：hls.js 用默认配置（用户拍板「按默认来」）。不再自定义
+    // lowLatencyMode / liveSyncDurationCount / maxLiveSyncPlaybackRate，
+    // 避免 LL-HLS 花活带来的抖动；直播延迟由 MediaMTX 分段时长决定。
     const useLowLatency = Boolean(state.liveHlsUrl);
-    const hlsConfig = useLowLatency
-      ? { lowLatencyMode: true, liveSyncDurationCount: 1, maxLiveSyncPlaybackRate: 1.5 }
-      : { lowLatencyMode: false, liveSyncDurationCount: 2 };
+    const hlsConfig = {};
     const begin = (source, allowFallback) => {
       const hls = new Hls(hlsConfig);
-      video.dataset.hlsLatencyMode = useLowLatency ? 'll' : 'default';
+      video.dataset.hlsLatencyMode = 'default';
       state.liveHlsPlayer = hls;
       video.dataset.hlsActive = '1';
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -3173,6 +3172,59 @@ function stopLiveHls() {
   state.liveHlsUrl = '';
   const video = $('#livePlayer');
   if (video) delete video.dataset.hlsFallbackActive;
+}
+
+function stopLiveHeartbeat() {
+  if (state.liveHeartbeatTimer) {
+    window.clearInterval(state.liveHeartbeatTimer);
+    state.liveHeartbeatTimer = 0;
+  }
+}
+
+/* H1 主播心跳：进房立即打一次，此后每 10s 一次；后端 100 分钟（6000s）无心跳
+   才判为 ended。刷新/关页/断网都不结束直播，只有主播主动结束或超时才结束。
+   推流中（state.liveCamera 非空）主播切到别的路由也继续贴这个房间打心跳，
+   保证「切页面不停播」时房间不会因无人心跳被惰性结束。
+   观众不发心跳（join 已覆盖在线统计），避免无谓写请求。 */
+function startLiveHeartbeat(id) {
+  stopLiveHeartbeat();
+  if (!AUTH.token) return;
+  const roomId = Number(id) || 0;
+  const beat = () => {
+    const camera = state.liveCamera;
+    const target = camera && camera.sessionId
+      ? Number(camera.sessionId) : roomId;
+    if (!target) return;
+    const inRoom = state.route && state.route.name === 'live'
+      && Number(state.route.id) === target;
+    if (!camera && !(inRoom && state.liveActive && state.liveIsHost)) return;
+    api(`/api/live/${target}/heartbeat`, { method: 'POST' }).catch(() => {});
+  };
+  beat();
+  state.liveHeartbeatTimer = window.setInterval(beat, 10000);
+}
+
+/* 主播切走再回直播间：WHIP 推流仍在（不因路由切换停止），把本地预览接回来，
+   并恢复角标与「停止共享/停止摄像头」按钮。 */
+function restoreLivePublish() {
+  const current = state.liveCamera;
+  if (!current) return;
+  const video = $('#livePlayer');
+  if (video && video.srcObject !== current.stream) {
+    video.srcObject = current.stream;
+    video.muted = true;
+    video.dataset.cameraActive = '1';
+    video.play().catch(() => {});
+  }
+  const placeholder = $('#livePlaceholder');
+  if (placeholder) placeholder.hidden = true;
+  const badge = $('#liveState');
+  if (badge) {
+    badge.textContent = current.mode === 'screen'
+      ? 'LIVE · 屏幕共享推流中（WHIP）' : 'LIVE · 摄像头推流中（WHIP）';
+    badge.className = 'live-state';
+  }
+  updatePublishButtons();
 }
 
 /* L3：复用 2s 弹幕轮询的同一 tick 刷新房间详情，在线数与弹幕同步更新；
@@ -4384,13 +4436,12 @@ async function render() {
   stopDmPolling();
   stopMessagesPolling();
   stopLivePolling();
+  // 推流中（主播已切到其他页面）保留心跳：否则 100 分钟后房间会被误判结束。
+  if (!state.liveCamera) stopLiveHeartbeat();
   stopLiveHls();
-  stopCameraPublish();
-  // H4：开播页拿到的待用流只服务紧接着的直播间；导航到别处立即释放摄像头。
-  if (route.name !== 'live' && state.liveStartStream) {
-    stopStreamTracks(state.liveStartStream);
-    state.liveStartStream = null;
-  }
+  // 2026-12-03 用户明确要求：切路由/看别的页面**不能**停止推流。
+  // 只有主播点「停止共享 / 停止摄像头 / 结束直播」才停（见 live-camera /
+  // live-screen / live-end 分支与 stopCameraPublish 的其它调用点）。
   state.liveActive = false;
   state.liveIsHost = false;
   state.liveSending = false;
@@ -4446,64 +4497,16 @@ function bindLiveComposer() {
   });
 }
 
-/* H4：点「开始直播」时已在开播页拿到流，进房后不再 getUserMedia，直接把这条流
-   送上 WHIP。延时 400ms 给「进房立刻手动点摄像头开播」留优先权：手动流程一旦
-   启动（liveCamera/livePublishing 非空），自动流程丢弃待用流，避免双推流。
-   没有 state.liveStartStream 时这里什么都不做——进房本身绝不触发采集。 */
-function scheduleStartPublish(id) {
-  const stream = state.liveStartStream;
-  if (!stream) return;
-  state.liveStartStream = null;
-  if (!state.liveActive || !state.liveIsHost) {
-    stopStreamTracks(stream);
-    return;
-  }
-  window.setTimeout(() => {
-    if (!state.route || state.route.name !== 'live'
-        || Number(state.route.id) !== Number(id)
-        || !state.liveActive || !state.liveIsHost
-        || state.liveCamera || state.livePublishing) {
-      stopStreamTracks(stream);
-      return;
-    }
-    publishStartStream(stream);
-  }, 400);
-}
-
-/* H4：把开播页已拿到的流直接送上 WHIP，全程不再请求摄像头权限。 */
-async function publishStartStream(stream) {
-  if (state.livePublishing || state.liveCamera) {
-    stopStreamTracks(stream);
-    return false;
-  }
-  state.livePublishing = true;
-  try {
-    const badge = $('#liveState');
-    const restoreText = badge ? badge.textContent : '';
-    const restoreClass = badge ? badge.className : '';
-    setPublishButtonsBusy('camera');
-    if (badge) {
-      badge.textContent = '摄像头连接中…';
-      badge.className = 'live-state';
-    }
-    return await startWhipPublish(stream, {
-      mode: 'camera',
-      restoreText,
-      restoreClass,
-      liveBadge: 'LIVE · 摄像头推流中（WHIP）',
-      okToast: '摄像头推流已开始',
-    });
-  } finally {
-    state.livePublishing = false;
-    updatePublishButtons();
-  }
-}
-
 function afterRender(route) {
   if (route.name === 'live' && Number(route.id) > 0 && state.liveActive) startLivePolling(Number(route.id));
+  // H1：只有主播本人需要心跳（观众 join 已覆盖在线统计）。
+  if (route.name === 'live' && Number(route.id) > 0 && state.liveActive
+      && state.liveIsHost) startLiveHeartbeat(Number(route.id));
+  // 推流中切走再回来：重新接上本地预览（WHIP 连接从未断开）。
+  if (route.name === 'live' && state.liveActive && state.liveIsHost
+      && state.liveCamera) restoreLivePublish();
   if (route.name === 'live' && state.liveHlsRequested) startLiveHls();
   if (route.name === 'live') bindLiveComposer();
-  if (route.name === 'live') scheduleStartPublish(Number(route.id));
   if (route.name === 'feed') {
     setupFeedObserver();
     if (state.feedRestore) {
