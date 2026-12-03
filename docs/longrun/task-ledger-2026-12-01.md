@@ -898,3 +898,16 @@
   前端关注按钮状态在跨页/刷新后可能不一致（一致性类 bug）。
   改动：`handlers.cpp` +51/−?（`VideoJson` 增参 + `FollowingLookup` 查询）、`app.js`、`index.html`（bump）。
 - 待 H38 提交并出报告（含 P0/P1/P2 清单与回归数字）。
+
+## H38 完成（`bc2338d9`）：用户态首轮，修 4 项（含 1 个 P1）
+
+- 交付：`scripts/fuzz_user.py`（1479 行，33 checks：多标签/刷新深链接/误操作/断网慢网/一致性）、`docs/reports/fuzz-user-2026-12-03.md`（44 行）、3 文件修复。
+- **基线**：`fuzz_human` 10 轮/1000 行为 hard=0 **state_issues=0** soft=217；`ui_matrix 109/0`；`e2e 0/0/0`；`verify_whep 18/0`。
+- **修复（改前红→改后绿，同一脚本同一数据）**：
+  1. **P1 feed 已关注作者刷新后按钮回「关注」**（`/api/feed` 缺 `author_following`）——最严重，用户会以为没关注成功反复点；
+  2. P2 游客点关注后登录丢上下文（`#/feed` → `#/profile/27`）；
+  3. P2 点赞后返回列表数字不更新（card 0→0 vs server 1 → card 1→1）；
+  4. `index.html` `#view` 首屏「加载中…」占位（防御性）。
+- **未修（如实）**：P2 多标签换号互踢（tab2 退出吊销共享 token → tab1 刷新变游客，需改 token 模型）；P2 `#/user/:id` 静默回落 feed（非产品路由）。
+- 版本：`app.js?v=20261203q` → **r**（`f2f1746d`，H38 改了 app.js 但没 bump，父 agent 补）。
+- **H39（f505156e）第 2 轮**：多标签 token 模型（修/不修 + 最小修法）、慢网断网复核、权限边界、跨页状态、直播观看。
