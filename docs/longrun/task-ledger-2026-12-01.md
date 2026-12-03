@@ -531,3 +531,12 @@
 - **决策**：授权改断言为不依赖失败次数的断连语义（`attempted > 0` + `attempted - completed > 0`，保留 `completed <= ok_sends`），
   要求改后 3 次连跑稳定 0 failures，报告写明「原断言是时序假设」。
 - 理由：测试不应固化实现速度；`failed_sends > 0` 不是产品语义。
+
+## 并发修复：H21/H22 工作区状态（2026-12-03 18:0x）
+
+- **H21（app/connection）**工作区：`include/go2cpp/app/connection.hpp`、`src/app/connection.cpp`、`tests/app/app_test_a2.cpp`
+  ——锁内只入队 + IO owner 锁外 DrainTxQueue；`app_test_connection 208/0`；`app_test_a2` 断言按授权改中。
+- **H22（内存泄漏）**工作区：`include/go2cpp/concurrency/scheduler/scheduler.hpp`、`src/concurrency/fiber.cpp`、`src/concurrency/scheduler.cpp`、
+  新增 `src/concurrency/fiber_thread_cache.hpp`（44 行，设计正确：fiber.cpp 的 TLS 缓存是「平凡指针 + 惰性分配」以规避 MinGW emutls 析构顺序问题，
+  代价是线程退出不析构 → 新增显式释放入口，只在 `scheduler.cpp` 的 worker_loop 尾部调用；M 退役时还回 FiberBin/StackCache）。
+- 待提交；本轮无新 commit（两 agent 均在改代码）。
