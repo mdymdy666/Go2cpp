@@ -153,11 +153,10 @@ const state = {
   livePublishState: 'idle',
   liveWhipTimer: 0,
   liveWhipCancel: null,
-  // G0：开播动作写入一次「待自动采集」的房间 id；liveRoomPage 消费成 liveAutoPending，
-  // afterRender 在短暂延时后自动 getUserMedia + WHIP。手动点按钮会抢在延时前启动，
-  // 自动流程检测到 liveCamera/livePublishing 就放弃，绝不重复推流。
-  liveAutoPublish: 0,
-  liveAutoPending: false,
+  // H4：开播页点「开始直播」时已经拿到的流，进直播间后由 afterRender 消费并立即
+  // WHIP 推流。进直播间本身（主播/观众）绝不调用 getUserMedia；为给手动按钮留
+  // 优先权，自动推流延后 400ms，手动流程一旦启动就丢弃这条待用流。
+  liveStartStream: null,
   livePublishing: false,
   liveIsHost: false,
   editVideoId: 0,
@@ -2412,7 +2411,7 @@ async function liveListPage() {
         <h2 style="font-size:15px;margin:0 0 8px">开播</h2>
         <input id="liveTitle" maxlength="30" placeholder="直播标题（1-30 字）" />
         <div class="form-actions"><button class="primary-btn" type="button" data-action="live-start">开始直播</button></div>
-        <p class="hint">开播后自动开启摄像头并推流到直播间，无需再点第二个按钮；没有摄像头或需要分享屏幕时，进房间点「摄像头开播」/「屏幕共享开播」手动重试。房间地址加 <code>?hls=1</code> 可观看主播的 HLS 画面；<code>?demo=1</code> 是占位视频演示入口（默认不加载）。</p>
+        <p class="hint">点「开始直播」时才请求摄像头权限并开始推流；没有摄像头或需要分享屏幕时，进房间点「摄像头开播」/「屏幕共享开播」手动重试。只看直播不会请求摄像头。房间地址加 <code>?hls=1</code> 可观看主播的 HLS 画面；<code>?demo=1</code> 是占位视频演示入口（默认不加载）。</p>
       </section>`
     : loginPrompt('登录后可开播');
   return `<div class="page-head"><div><h1>直播</h1><p>真实直播（摄像头 / 屏幕共享）</p></div>
@@ -2437,15 +2436,9 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
   // G0b: viewers auto-probe the host HLS stream (no ?hls=1 needed).
   const autoHls = Boolean(!isHost && live);
   const showHls = Boolean(hlsDemo && live) || autoHls;
-  // G0b: host auto-resume publish on room enter (survives refresh); try once per room.
+  // H4：进直播间只读房间状态，绝不自动 getUserMedia（主播/观众都一样）。
+  // 开播时的那条流由 live-start 先采集，经 state.liveStartStream 交给 afterRender。
   state.liveIsHost = Boolean(isHost);
-  if (!state.liveAutoTried) state.liveAutoTried = {};
-  const liveAutoKey = String(room.id);
-  const liveAutoWanted = Boolean(
-    isHost && live && !state.liveCamera && !state.liveAutoTried[liveAutoKey]);
-  if (liveAutoWanted) state.liveAutoTried[liveAutoKey] = true;
-  state.liveAutoPending = liveAutoWanted;
-  state.liveAutoPublish = 0;
   // U16：带 hls_url 时播真实推流（MediaMTX），不带则保持 U13 的本地切片。
   const customHls = showHls ? normalizeHlsUrl(hlsUrl) : '';
   state.liveHlsRequested = showHls;
@@ -2547,7 +2540,7 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
   const waitText = !live
     ? '直播已结束'
     : (isHost
-      ? '主播还未开启画面，点上方「摄像头开播」或「屏幕共享开播」开始'
+      ? '摄像头未开启（点上方「摄像头开播」）'
       : '主播还未开启画面');
   let stage;
   if (demoMode) {
@@ -2957,6 +2950,40 @@ async function beginPublish(mode) {
   }
 }
 
+/* H4：抖音式开播——先在开播页拿摄像头（这是唯一请求权限的时机），成功后才
+   创建房间并进直播间，最后把流交给 afterRender 立即 WHIP。任何一步失败都不留
+   房间；采集失败沿用 F22 的错误分类提示，用户仍留在开播页。 */
+async function startLiveFlow(title) {
+  let stream;
+  try {
+    stream = await acquireCameraStream();
+  } catch (error) {
+    toast(cameraErrorMessage(error), 'err');
+    return false;
+  }
+  let data;
+  try {
+    data = await api('/api/live/rooms', {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    });
+  } catch (error) {
+    stopStreamTracks(stream);
+    toast('开播失败：' + error.message, 'err');
+    return false;
+  }
+  const id = Number(data && data.session && data.session.id) || 0;
+  if (!id) {
+    stopStreamTracks(stream);
+    toast('开播失败：房间信息缺失', 'err');
+    return false;
+  }
+  state.liveStartStream = stream;
+  toast('已开播', 'ok');
+  location.hash = `#/live/${id}`;
+  return true;
+}
+
 async function startCameraPublish(roomId) {
   return beginPublish('camera');
 }
@@ -2994,7 +3021,7 @@ function stopCameraPublish() {
     const text = $('#livePlaceholderText');
     if (text) {
       text.textContent = state.liveIsHost
-        ? '主播还未开启画面，点上方「摄像头开播」或「屏幕共享开播」开始'
+        ? '摄像头未开启（点上方「摄像头开播」）'
         : '主播还未开启画面';
     }
   }
@@ -3047,7 +3074,7 @@ function showLiveNoPicture(message) {
   if (text) {
     text.textContent = autoWaiting
       ? (state.liveIsHost
-        ? '主播还未开启画面，点上方「摄像头开播」或「屏幕共享开播」开始'
+        ? '摄像头未开启（点上方「摄像头开播」）'
         : '主播还未开启画面')
       : '暂无画面';
   }
@@ -4352,9 +4379,13 @@ async function render() {
   stopLivePolling();
   stopLiveHls();
   stopCameraPublish();
+  // H4：开播页拿到的待用流只服务紧接着的直播间；导航到别处立即释放摄像头。
+  if (route.name !== 'live' && state.liveStartStream) {
+    stopStreamTracks(state.liveStartStream);
+    state.liveStartStream = null;
+  }
   state.liveActive = false;
   state.liveIsHost = false;
-  state.liveAutoPending = false;
   state.liveSending = false;
   state.liveViewers = [];
   state.liveViewerCount = 0;
@@ -4408,25 +4439,64 @@ function bindLiveComposer() {
   });
 }
 
-/* G0：开播即自动采集。延时 1.5s 再启动，给「进房间后立刻手动点按钮」留出优先权：
-   手动推流一旦开始（liveCamera/livePublishing 非空），自动流程直接放弃，避免双推流。
-   自动流程仍走 F22 的 getUserMedia 错误分类与 WHIP 链路。 */
-function scheduleAutoPublish(id) {
-  state.liveAutoPending = false;
+/* H4：点「开始直播」时已在开播页拿到流，进房后不再 getUserMedia，直接把这条流
+   送上 WHIP。延时 400ms 给「进房立刻手动点摄像头开播」留优先权：手动流程一旦
+   启动（liveCamera/livePublishing 非空），自动流程丢弃待用流，避免双推流。
+   没有 state.liveStartStream 时这里什么都不做——进房本身绝不触发采集。 */
+function scheduleStartPublish(id) {
+  const stream = state.liveStartStream;
+  if (!stream) return;
+  state.liveStartStream = null;
+  if (!state.liveActive || !state.liveIsHost) {
+    stopStreamTracks(stream);
+    return;
+  }
   window.setTimeout(() => {
     if (!state.route || state.route.name !== 'live'
-        || Number(state.route.id) !== Number(id)) return;
-    if (!state.liveActive || !state.liveIsHost) return;
-    if (state.liveCamera || state.livePublishing) return;
-    beginPublish('camera');
-  }, 1500);
+        || Number(state.route.id) !== Number(id)
+        || !state.liveActive || !state.liveIsHost
+        || state.liveCamera || state.livePublishing) {
+      stopStreamTracks(stream);
+      return;
+    }
+    publishStartStream(stream);
+  }, 400);
+}
+
+/* H4：把开播页已拿到的流直接送上 WHIP，全程不再请求摄像头权限。 */
+async function publishStartStream(stream) {
+  if (state.livePublishing || state.liveCamera) {
+    stopStreamTracks(stream);
+    return false;
+  }
+  state.livePublishing = true;
+  try {
+    const badge = $('#liveState');
+    const restoreText = badge ? badge.textContent : '';
+    const restoreClass = badge ? badge.className : '';
+    setPublishButtonsBusy('camera');
+    if (badge) {
+      badge.textContent = '摄像头连接中…';
+      badge.className = 'live-state';
+    }
+    return await startWhipPublish(stream, {
+      mode: 'camera',
+      restoreText,
+      restoreClass,
+      liveBadge: 'LIVE · 摄像头推流中（WHIP）',
+      okToast: '摄像头推流已开始',
+    });
+  } finally {
+    state.livePublishing = false;
+    updatePublishButtons();
+  }
 }
 
 function afterRender(route) {
   if (route.name === 'live' && Number(route.id) > 0 && state.liveActive) startLivePolling(Number(route.id));
   if (route.name === 'live' && state.liveHlsRequested) startLiveHls();
   if (route.name === 'live') bindLiveComposer();
-  if (route.name === 'live' && state.liveAutoPending) scheduleAutoPublish(Number(route.id));
+  if (route.name === 'live') scheduleStartPublish(Number(route.id));
   if (route.name === 'feed') {
     setupFeedObserver();
     if (state.feedRestore) {
@@ -4797,14 +4867,13 @@ document.addEventListener('click', (event) => {
       const input = $('#liveTitle');
       const title = input ? input.value.trim() : '';
       if (!title) { toast('请填写直播标题', 'err'); break; }
-      api('/api/live/rooms', { method: 'POST', body: JSON.stringify({ title }) })
-        .then((data) => {
-          // G0：记录「开播动作」，进房间后由 afterRender 自动 getUserMedia + WHIP。
-          state.liveAutoPublish = Number(data.session && data.session.id) || 0;
-          toast('已开播', 'ok');
-          location.hash = `#/live/${data.session.id}`;
-        })
-        .catch((error) => toast('开播失败：' + error.message, 'err'));
+      // H4（抖音三段式）：点「开始直播」才请求摄像头；拿不到流就留在开播页，
+      // 不创建房间，避免一场没有主播画面的空直播。
+      trigger.disabled = true;
+      startLiveFlow(title).finally(() => {
+        // 失败时留在开播页可重试；成功已跳走，按钮随页面销毁。
+        if (trigger.isConnected) trigger.disabled = false;
+      });
       break;
     }
     case 'live-camera': {

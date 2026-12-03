@@ -5,8 +5,8 @@
 A 主播点「开始直播」后不再点摄像头按钮 → 6s 内出现「LIVE · 摄像头推流中（WHIP）」；
 B 新无痕观众进同一房间 → 「主播还未开启画面」，不出现「占位流（演示）」badge，
   不加载占位 mp4；带 ?hls=1 且没有真实流时显示「暂无画面」而非黑屏/旧切片；
-C 注入 NotFoundError 的 getUserMedia → 开播后显示「主播还未开启画面」+ 两个手动按钮
-  + 分类错误提示（含「屏幕共享」引导）；
+C 注入 NotFoundError 的 getUserMedia → 点「开始直播」后停留在开播页，分类错误提示
+  （含「屏幕共享」引导），且不创建房间（H4 起：先采集成功才建房间，避免空直播）；
 D 无页面 JS 异常（pageerror）；
 E 结束直播 → 显示「直播已结束」。
 
@@ -353,8 +353,11 @@ async def main():
                       f"text={b['placeholderText']!r}")
                 check("B_viewer_no_demo_badge", "占位流（演示）" not in b["body"],
                       "body 无「占位流（演示）」")
+                # H4：观众自动 HLS（G0b 保留）会先把 video.src 换成 blob:（MSE），
+                # 「src 为空」不再是稳定条件；断言语义仍是「不加载占位 mp4」。
                 check("B_viewer_no_mp4_src",
-                      not b["srcAttr"] and "v001.mp4" not in b["src"],
+                      "v001.mp4" not in (b["srcAttr"] or "")
+                      and "v001.mp4" not in b["src"],
                       f"srcAttr={b['srcAttr']!r} src={b['src']!r}")
                 await viewer.screenshot(path=str(SHOT_DIR / "g0-viewer-wait.png"))
 
@@ -383,6 +386,8 @@ async def main():
                 await viewer.screenshot(path=str(SHOT_DIR / "g0-viewer-hls.png"))
 
                 # ---------- C：无摄像头（getUserMedia NotFoundError） ----------
+                # H4：点「开始直播」先 getUserMedia，失败就留在开播页且不建房间，
+                # 因此这里不再等待进入直播间，而是验证「提示 + 留在原页 + 房间数不变」。
                 nocam_ctx = await browser.new_context(
                     viewport={"width": 390, "height": 844},
                     permissions=["camera", "microphone"],
@@ -395,7 +400,13 @@ async def main():
                 nocam = await nocam_ctx.new_page()
                 attach(nocam)
                 await do_login(nocam, "user01")
-                room_c, _ = await start_live(nocam, "G0 无摄像头验收")
+                _, before_rooms = api("GET", "/api/live/rooms", token=token)
+                before_live = len([r for r in before_rooms.get("items", [])
+                                   if r.get("status") == "live"])
+                await nocam.goto(BASE + "/#/live", wait_until="domcontentloaded")
+                await nocam.wait_for_selector("#liveTitle", timeout=15000)
+                await nocam.fill("#liveTitle", "G0 无摄像头验收")
+                await nocam.click("[data-action='live-start']")
                 try:
                     await nocam.wait_for_function(
                         "() => { const t = document.querySelector('#toast');"
@@ -403,18 +414,37 @@ async def main():
                         timeout=12000)
                 except Exception as exc:
                     print("C_TOAST_TIMEOUT", exc)
-                c = await live_state(nocam)
-                check("C_wait_text", "主播还未开启画面" in c["placeholderText"],
-                      f"text={c['placeholderText']!r}")
-                check("C_two_manual_buttons",
-                      "摄像头开播" in c["cameraBtn"] and "屏幕共享开播" in c["screenBtn"],
-                      f"camera={c['cameraBtn']!r} screen={c['screenBtn']!r}")
-                check("C_badge_waiting", "等待主播画面" in c["badge"],
-                      f"badge={c['badge']!r}")
+                with contextlib.suppress(Exception):
+                    await nocam.wait_for_function(
+                        """() => { const b = document.querySelector(
+                          '[data-action=\"live-start\"]');
+                          return b && !b.disabled; }""", timeout=5000)
+                c = await nocam.evaluate(
+                    """() => {
+                      const t = document.querySelector('#toast');
+                      const b = document.querySelector('[data-action=\"live-start\"]');
+                      return {
+                        hash: location.hash,
+                        hasTitle: Boolean(document.querySelector('#liveTitle')),
+                        hasPlayer: Boolean(document.querySelector('#livePlayer')),
+                        startDisabled: Boolean(b && b.disabled),
+                        toast: t ? t.textContent.trim() : '',
+                      };
+                    }""")
+                _, after_rooms = api("GET", "/api/live/rooms", token=token)
+                after_live = len([r for r in after_rooms.get("items", [])
+                                  if r.get("status") == "live"])
                 check("C_toast_notfound", "未检测到摄像头" in c["toast"], repr(c["toast"]))
                 check("C_toast_mentions_screen", "屏幕共享" in c["toast"], repr(c["toast"]))
-                check("C_no_demo_badge", "占位流（演示）" not in c["body"],
-                      "body 无「占位流（演示）」")
+                check("C_stays_on_start_page",
+                      c["hash"] in ("#/live", "#/live/") and c["hasTitle"],
+                      f"hash={c['hash']!r} hasTitle={c['hasTitle']}")
+                check("C_no_live_player", not c["hasPlayer"],
+                      f"hasPlayer={c['hasPlayer']}")
+                check("C_no_room_created", after_live == before_live,
+                      f"before={before_live} after={after_live}")
+                check("C_start_button_reenabled", not c["startDisabled"],
+                      f"disabled={c['startDisabled']}")
                 await nocam.screenshot(path=str(SHOT_DIR / "g0-nocam.png"))
 
                 # ---------- D：无页面 JS 异常 ----------
@@ -436,9 +466,6 @@ async def main():
                 check("E_ended_no_camera_button", not e["cameraBtn"],
                       f"button={e['cameraBtn']!r}")
                 await host.screenshot(path=str(SHOT_DIR / "g0-ended.png"))
-
-                # 清理 C 房间，避免下次遗留。
-                api("POST", f"/api/live/{room_c}/end", token=token, xff="10.70.0.1")
 
                 await host_ctx.close()
                 await viewer_ctx.close()

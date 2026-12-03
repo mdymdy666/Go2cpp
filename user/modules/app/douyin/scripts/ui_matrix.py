@@ -1494,7 +1494,15 @@ async def main():
     try:
         async with async_playwright() as p:
             browser = await p.chromium.launch(
-                headless=True, args=["--no-sandbox", "--hide-scrollbars"])
+                headless=True,
+                args=[
+                    "--no-sandbox",
+                    "--hide-scrollbars",
+                    # H4：开播改为「点开始直播才采集」，直播链路用例必须有假摄像头；
+                    # headless 默认无设备时开播会停在开播页（环境问题，不是产品缺陷）。
+                    "--use-fake-device-for-media-stream",
+                    "--use-fake-ui-for-media-stream",
+                ])
             global BROWSER
             BROWSER = browser
             try:
