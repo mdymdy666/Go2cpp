@@ -2596,16 +2596,29 @@ async function livePage(route) {
     route.query.get('hls_url') || '', route.query.get('demo') === '1');
 }
 
-/* U25：摄像头开播。默认 WHIP 信令地址面向本机演示（MediaMTX 8889 只监听
-   127.0.0.1）；公网页面必须用 ?whip_url=http://<公网IP>:<端口>/live/demo/whip
-   覆盖，并配合 TURN 或公网 UDP 端口映射，否则只完成本地预览、推流必然失败。 */
+/* U25：摄像头开播。默认 WHIP 信令地址：本机演示直连 MediaMTX 8889（只监听
+   127.0.0.1）；H3 起 https 公网页面改走同源 /whip 代理，避免 https 页面里
+   127.0.0.1 指向访问者自己的机器（手机必失败）以及混合内容拦截。
+   仍可用 ?whip_url= 覆盖（跨域时由 MediaMTX / 代理返回 CORS 头）。 */
 const CAMERA_HLS_SRC = 'media/live/live/demo/index.m3u8';
 const DEFAULT_WHIP_URL = 'http://127.0.0.1:8889/live/demo/whip';
+const WHIP_PROXY_PATH = '/whip/live/demo/whip';
+
+function defaultWhipUrl() {
+  const { protocol, hostname, origin } = window.location;
+  const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
+  if (protocol === 'https:' && !isLocal) return origin + WHIP_PROXY_PATH;
+  return DEFAULT_WHIP_URL;
+}
 
 function liveWhipUrl() {
   const raw = (state.route && state.route.query && state.route.query.get('whip_url')) || '';
-  if (!raw) return DEFAULT_WHIP_URL;
-  return /^https?:\/\//i.test(raw) ? raw : '';
+  const url = raw
+    ? (/^https?:\/\//i.test(raw) ? raw : '')
+    : defaultWhipUrl();
+  // 验收钩子：verify_h3.py 读取前端最终采用的 WHIP 地址。
+  window.__whipUrl = url;
+  return url;
 }
 
 /* WHIP 是非 trickle 协议：必须等 ICE 收集完成再把 SDP 交给 MediaMTX，
