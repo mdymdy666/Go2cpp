@@ -31,6 +31,8 @@ inline constexpr bool kWin32Unsupported = true;
 #include <atomic>
 #include <cerrno>
 #include <condition_variable>
+
+#include "go2cpp/sync.hpp"
 #include <deque>
 #include <map>
 #include <mutex>
@@ -43,8 +45,11 @@ namespace go2cpp::os {
 namespace {
 
 struct Slot final {
-    std::mutex mutex;
-    std::condition_variable cv;
+    // A 类（H17 审计）：SubmitAndWait 可能被受管 G 调用；std::condition_variable
+    // 的 wait 会直接阻塞 M（不是 park），因此 Slot 用基座同步原语——G 等待时
+    // park，worker 线程（native）仍走原生等待，双方共享同一等待队列。
+    go2cpp::sync::Mutex mutex;
+    go2cpp::sync::ConditionVariable cv;
     bool ready{false};
     PoolTaskResult result;
 };
@@ -192,10 +197,11 @@ void ProcessPool::Impl::CompleteSlot(const std::shared_ptr<Slot>& slot,
     if (!slot) {
         return;
     }
-    std::lock_guard<std::mutex> lock(slot->mutex);
+    slot->mutex.Lock();
     slot->result = std::move(result);
     slot->ready = true;
-    slot->cv.notify_all();
+    slot->mutex.Unlock();
+    slot->cv.NotifyAll();
 }
 
 void ProcessPool::Impl::Execute(QueuedTask& queued) {
@@ -329,18 +335,23 @@ Result<PoolTaskResult> ProcessPool::Impl::SubmitAndWait(
     if (!id.ok()) {
         return id.error();
     }
-    std::unique_lock<std::mutex> lock(slot->mutex);
+    slot->mutex.Lock();
     if (timeout.count() < 0) {
-        slot->cv.wait(lock, [&slot] { return slot->ready; });
+        while (!slot->ready) {
+            slot->cv.Wait(slot->mutex);
+        }
     } else if (timeout.count() == 0) {
         if (!slot->ready) {
+            slot->mutex.Unlock();
             return MakeError(ProcErrorCode::kTimeout, ETIMEDOUT, "等待任务完成超时",
                              "ProcessPool::SubmitAndWait");
         }
-    } else if (!slot->cv.wait_for(lock, timeout, [&slot] { return slot->ready; })) {
+    } else if (!slot->cv.WaitFor(slot->mutex, timeout) || !slot->ready) {
+        slot->mutex.Unlock();
         return MakeError(ProcErrorCode::kTimeout, ETIMEDOUT, "等待任务完成超时",
                          "ProcessPool::SubmitAndWait");
     }
+    slot->mutex.Unlock();
     return slot->result;
 }
 
