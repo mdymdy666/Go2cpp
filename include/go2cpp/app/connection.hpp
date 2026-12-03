@@ -86,6 +86,7 @@
 #include "go2cpp/app/resource.hpp"
 #include "go2cpp/app/stream_table.hpp"
 #include "go2cpp/app/transport.hpp"
+#include "go2cpp/sync.hpp"
 
 namespace go2cpp::app {
 
@@ -403,8 +404,8 @@ class Connection {
     std::function<void(const Event&)> m_event_handler;
 
     mutable std::recursive_mutex m_io_mutex;  ///< 串行化流表/发送（允许事件回调重入）。
-    mutable std::mutex m_event_mutex;         ///< 事件队列。
-    std::condition_variable m_event_cv;       ///< 事件等待。
+    mutable go2cpp::sync::Mutex m_event_mutex;  ///< 事件队列（B 类：纯内存，等待者可 park）。
+    std::condition_variable m_event_cv;       ///< 事件等待（仅 notify_all，无 wait，不与互斥量绑定）。
     std::deque<Event> m_events;               ///< 事件队列。
     std::deque<Event> m_pending_dispatch;     ///< 帧处理中产生、待帧结束后派发的事件。
     std::size_t m_event_limit = 65536;        ///< 队列上限（防止无界增长）。

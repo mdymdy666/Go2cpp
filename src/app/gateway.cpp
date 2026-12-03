@@ -16,6 +16,8 @@
 
 #include "go2cpp/app/gateway.hpp"
 
+#include "go2cpp/concurrency/rwmutex.hpp"
+
 #include "go2cpp/platform/net_types.hpp"
 
 #include "go2cpp/logging/log.hpp"
@@ -36,7 +38,6 @@
 #include <memory>
 #include <mutex>
 #include <set>
-#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -46,6 +47,39 @@
 
 namespace go2cpp::app::gateway {
 namespace {
+
+/// @brief `go2cpp::sync::RWMutex` 读锁 RAII 守卫（替代标准库共享锁 `shared_lock`）。
+/// @details 受管 G 等待时 park 而非钉住 M；守卫保证所有提前 return 路径解锁。
+class RwReadGuard final {
+public:
+    explicit RwReadGuard(go2cpp::sync::RWMutex& mutex) : m_mutex(mutex) {
+        m_mutex.RLock();
+    }
+    ~RwReadGuard() { m_mutex.RUnlock(); }
+    RwReadGuard(const RwReadGuard&) = delete;
+    RwReadGuard& operator=(const RwReadGuard&) = delete;
+    RwReadGuard(RwReadGuard&&) = delete;
+    RwReadGuard& operator=(RwReadGuard&&) = delete;
+
+private:
+    go2cpp::sync::RWMutex& m_mutex;
+};
+
+/// @brief `go2cpp::sync::RWMutex` 写锁 RAII 守卫（替代标准库共享锁的独占加锁）。
+class RwWriteGuard final {
+public:
+    explicit RwWriteGuard(go2cpp::sync::RWMutex& mutex) : m_mutex(mutex) {
+        m_mutex.Lock();
+    }
+    ~RwWriteGuard() { m_mutex.Unlock(); }
+    RwWriteGuard(const RwWriteGuard&) = delete;
+    RwWriteGuard& operator=(const RwWriteGuard&) = delete;
+    RwWriteGuard(RwWriteGuard&&) = delete;
+    RwWriteGuard& operator=(RwWriteGuard&&) = delete;
+
+private:
+    go2cpp::sync::RWMutex& m_mutex;
+};
 
 /// @brief 内部鉴权标记头：客户端传入的同名头在入口处清除，防止伪造。
 constexpr const char* kAuthHeader = "X-Go2Cpp-Gateway-Auth";
@@ -886,7 +920,7 @@ struct Gateway::Impl {
             });
 
         {
-            std::unique_lock<std::shared_mutex> lock(routes_mutex);
+            RwWriteGuard lock(routes_mutex);
             for (auto& existing : routes) {
                 if (existing->kind != Kind::Custom && existing->kind == entry->kind &&
                     existing->pattern == entry->pattern &&
@@ -917,7 +951,7 @@ struct Gateway::Impl {
         entry->matcher = std::move(matcher);
         entry->handler = std::move(handler);
         entry->timeout = std::chrono::milliseconds(500);
-        std::unique_lock<std::shared_mutex> lock(routes_mutex);
+        RwWriteGuard lock(routes_mutex);
         entry->order = next_order++;
         routes.push_back(std::move(entry));
         RebuildIndexLocked();
@@ -928,12 +962,12 @@ struct Gateway::Impl {
         if (!middleware) {
             return;
         }
-        std::unique_lock<std::shared_mutex> lock(routes_mutex);
+        RwWriteGuard lock(routes_mutex);
         middlewares.push_back(std::move(middleware));
     }
 
     void SetResolver(Resolver value) {
-        std::unique_lock<std::shared_mutex> lock(routes_mutex);
+        RwWriteGuard lock(routes_mutex);
         resolver = std::move(value);
     }
 
@@ -945,7 +979,7 @@ struct Gateway::Impl {
     /// - 静态桶命中直接返回 `front()`，不构造 PathParams（空 map 不分配节点）。
     bool Match(const Request& request, RouteMatch* match) const {
         const std::size_t slot = MethodSlot(request.method);
-        std::shared_lock<std::shared_mutex> lock(routes_mutex);
+        RwReadGuard lock(routes_mutex);
         const MethodIndex& index = index_[slot];
         // 1) 自定义 Matcher：业务显式接管，优先级最高。
         for (const auto& route : index.customs) {
@@ -1091,7 +1125,7 @@ struct Gateway::Impl {
     }
 
     std::vector<Middleware> SnapshotMiddlewares() const {
-        std::shared_lock<std::shared_mutex> lock(routes_mutex);
+        RwReadGuard lock(routes_mutex);
         return middlewares;
     }
 
@@ -1134,7 +1168,7 @@ struct Gateway::Impl {
         Upstream upstream = route.upstream;
         Resolver resolver_snapshot;
         {
-            std::shared_lock<std::shared_mutex> lock(routes_mutex);
+            RwReadGuard lock(routes_mutex);
             resolver_snapshot = resolver;
         }
         if (resolver_snapshot) {
@@ -1254,7 +1288,7 @@ struct Gateway::Impl {
         // step1: 读锁下收集去重后的 upstream 文本，锁外再做网络探测。
         std::vector<std::string> upstreams;
         {
-            std::shared_lock<std::shared_mutex> lock(routes_mutex);
+            RwReadGuard lock(routes_mutex);
             std::set<std::string> seen;
             for (const auto& route : routes) {
                 if (route->kind == Kind::Custom || route->upstream_text.empty()) {
@@ -1548,7 +1582,7 @@ struct Gateway::Impl {
     Config config;
     net::Socket::Ptr listener;
 
-    mutable std::shared_mutex routes_mutex;
+    mutable go2cpp::sync::RWMutex routes_mutex;  ///< 路由表/索引（B 类：纯内存，等待者可 park）。
     std::vector<std::shared_ptr<RouteEntry>> routes;
     /// 每方法一份的预建索引；与 `routes` 同锁维护（写锁内重建，读锁查）。
     std::array<MethodIndex, kMethodSlots> index_{};
@@ -1559,6 +1593,8 @@ struct Gateway::Impl {
     std::vector<std::thread> workers;
     std::deque<net::Socket::Ptr> queue;
     std::unordered_map<net::Socket*, net::Socket::Ptr> active;
+    /// 与 queue_cv 绑定（`condition_variable::wait` 只接受
+    /// `unique_lock<std::mutex>&`），按 B 类规则保留 std::mutex。
     std::mutex queue_mutex;
     std::condition_variable queue_cv;
     bool queue_closed{false};

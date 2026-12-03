@@ -276,7 +276,7 @@ void Connection::SetEventHandler(std::function<void(const Event&)> handler) {
  */
 void Connection::Publish(Event event) {
     {
-        std::lock_guard<std::mutex> lock(m_event_mutex);
+        std::lock_guard<go2cpp::sync::Mutex> lock(m_event_mutex);
         if (m_events.size() >= m_event_limit) {
             m_events.pop_front();
         }
@@ -751,7 +751,7 @@ bool Connection::ReadEvent(Event* out, std::uint32_t timeout_ms) {
     const std::uint64_t start = NowMs();
     while (true) {
         {
-            std::lock_guard<std::mutex> lock(m_event_mutex);
+            std::lock_guard<go2cpp::sync::Mutex> lock(m_event_mutex);
             if (!m_events.empty()) {
                 *out = std::move(m_events.front());
                 m_events.pop_front();
@@ -759,7 +759,7 @@ bool Connection::ReadEvent(Event* out, std::uint32_t timeout_ms) {
             }
         }
         if (closed()) {
-            std::lock_guard<std::mutex> lock(m_event_mutex);
+            std::lock_guard<go2cpp::sync::Mutex> lock(m_event_mutex);
             if (!m_events.empty()) {
                 *out = std::move(m_events.front());
                 m_events.pop_front();
@@ -772,7 +772,7 @@ bool Connection::ReadEvent(Event* out, std::uint32_t timeout_ms) {
             // 最后做一次非阻塞推进，避免刚到达的数据被漏掉。
             if (timeout_ms == 0) {
                 Step(0);
-                std::lock_guard<std::mutex> lock(m_event_mutex);
+                std::lock_guard<go2cpp::sync::Mutex> lock(m_event_mutex);
                 if (!m_events.empty()) {
                     *out = std::move(m_events.front());
                     m_events.pop_front();
@@ -786,7 +786,7 @@ bool Connection::ReadEvent(Event* out, std::uint32_t timeout_ms) {
         const std::uint32_t wait = std::min<std::uint32_t>(remaining, 20);
         Step(wait);
         if (closed()) {
-            std::lock_guard<std::mutex> lock(m_event_mutex);
+            std::lock_guard<go2cpp::sync::Mutex> lock(m_event_mutex);
             if (!m_events.empty()) {
                 *out = std::move(m_events.front());
                 m_events.pop_front();
