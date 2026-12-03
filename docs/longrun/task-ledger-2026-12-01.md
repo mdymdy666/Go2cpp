@@ -463,3 +463,10 @@
 - **H17 报告 A 类的重新归类**：`src/logging` 17 行、`src/log` 2 行、`src/config` 0 行、`src/debug` 0 行 → 豁免；
   `src/storage` 21 行、`src/app/connection` 23 行、`src/os/pool` 1、`mcp` 4、`user/chat` 1 → 仍需修/可修。
 - **批次计划调整**：H19 改为只修 `src/storage`（db.cpp 11 + leveldb_kv 4 + queue 6）；H20 修 `src/app/connection` 23 + `src/os/pool`；logging/log 移入豁免清单。
+
+## 并发批次：H18 进展 + H19 派单（2026-12-03 17:3x）
+
+- H18（`f909f9bc`）已提交 `a6be61bb`（`verify_concurrency_safety.py` +49/−29，加 scheduler liveness 断言）；mcp 5 文件 + chat logger 改动在工作区（未提交），mcp 独立构建 `.build-h18-mcp` 已配。
+- **H19（`047d5925`）storage 批**：`src/storage/db.cpp` 11 + `leveldb_kv.cpp` 4 + `queue.cpp` 6（H17 A 类）；
+  修法「锁只包句柄/元数据，IO 移出锁」或 `go2cpp::sync::Mutex`（storage 不被 concurrency 依赖，已要求先 grep 验证）；
+  验收：编译 + storage 测试 + 100 并发抽压 + `verify_concurrency_safety 9/0` + `verify_live_concurrency 28/0`。
