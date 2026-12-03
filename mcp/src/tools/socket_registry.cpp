@@ -470,14 +470,22 @@ bool FileSocketAuditSink::Append(const json& record, std::string* error) {
     }
     line.push_back('\n');
 
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_path.empty()) {
-        if (error != nullptr) {
-            *error = "审计路径为空";
+    // 锁内只做「路径快照 + 空检查」（纯内存）；open/write/close 全部移到
+    // 锁外。原实现持 m_mutex 做审计文件 IO：socket_close 在 G 上调用，
+    // 磁盘写入一慢，等待该锁的 G 就钉死 M。整行写入的串行性由调用方
+    // （SocketRegistry::Close 持 registry 锁）保证。
+    std::string audit_path;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_path.empty()) {
+            if (error != nullptr) {
+                *error = "审计路径为空";
+            }
+            return false;
         }
-        return false;
+        audit_path = m_path;
     }
-    const std::filesystem::path path(m_path);
+    const std::filesystem::path path(audit_path);
     if (path.has_parent_path()) {
         std::error_code directory_error;
         std::filesystem::create_directories(path.parent_path(), directory_error);
@@ -488,10 +496,10 @@ bool FileSocketAuditSink::Append(const json& record, std::string* error) {
             return false;
         }
     }
-    const int fd = ::open(m_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+    const int fd = ::open(audit_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
     if (fd < 0) {
         if (error != nullptr) {
-            *error = "打开审计文件失败: " + ErrnoText(errno) + "（" + m_path +
+            *error = "打开审计文件失败: " + ErrnoText(errno) + "（" + audit_path +
                      "）";
         }
         return false;

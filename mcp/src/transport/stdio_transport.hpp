@@ -11,10 +11,13 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #include "mcp/transport/transport.hpp"
 
@@ -22,6 +25,9 @@ namespace go2cpp::mcp {
 
 class StdioTransport final : public ITransport {
 public:
+    StdioTransport() = default;
+    ~StdioTransport() override;
+
     bool Start() override;
     void Stop() override;
     std::optional<std::string> ReadMessage() override;
@@ -29,8 +35,17 @@ public:
     std::string Name() const override { return "stdio"; }
 
 private:
+    /// 唯一的 native 写线程：G 只把帧放进队列，fwrite/fflush 全部由它完成。
+    /// stdio 进程没有 IOManager 驱动 epoll，G 直接写 FIFO 会被 hook park 后
+    /// 无法唤醒（写者永久挂起）；native 线程走 BlockingRegion，不会 park。
+    void WriterLoop();
+
     std::atomic<bool> m_stopped{false};
+    std::atomic<bool> m_write_failed{false};
     std::mutex m_write_mutex;
+    std::condition_variable m_write_cv;
+    std::deque<std::string> m_write_queue;
+    std::thread m_writer;
 };
 
 }  // namespace go2cpp::mcp

@@ -65,9 +65,10 @@ struct ServerOptions {
  * @brief MCP 服务端。
  *
  * 线程模型：`Serve()` 在读循环线程处理请求；`workers > 1` 时把每条消息投进
- * Go2Cpp Fiber。插件可以在自己的线程调用 `SendNotification`，因此通知出口用
- * 互斥量串行写传输，传输指针本身是 atomic（`Serve` 退出时置空，避免插件线程
- * 在服务停止后拿到悬空指针）。
+ * Go2Cpp Fiber。插件可以在自己的线程调用 `SendNotification`，通知与响应都
+ * 交给传输层写（`ITransport::WriteMessage` 内部串行化），服务端不持锁等 IO；
+ * 传输指针本身是 atomic（`Serve` 退出时置空，避免插件线程在服务停止后拿到
+ * 悬空指针）。
  */
 class Server {
 public:
@@ -149,7 +150,9 @@ private:
     std::atomic<bool> m_stopping{false};
     /// 传输指针只在 `Serve` 期间非空；插件线程可能并发读，所以用 atomic。
     std::atomic<ITransport*> m_transport{nullptr};
-    std::mutex m_write_mutex;  ///< 串行化对传输的写
+    /// 写传输不再加服务端锁：`ITransport::WriteMessage` 契约要求实现自身
+    /// 串行化（stdio 侧锁内只入队、锁外写）。持锁写 IO 会让等待的 Fiber
+    /// 钉死 M。
     std::mutex m_sink_mutex;
     std::function<void(const std::string&)> m_notification_sink;
     std::function<void(const std::string&)> m_broadcast_sink;

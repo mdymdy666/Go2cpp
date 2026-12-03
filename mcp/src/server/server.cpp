@@ -102,7 +102,11 @@ void Server::ProcessMessage(const std::string& raw) {
     if (m_options.verbose) {
         std::fprintf(stderr, "[mcp] -> %s\n", response->c_str());
     }
-    std::lock_guard<std::mutex> lock(m_write_mutex);
+    // 服务端不再额外持写锁：`ITransport::WriteMessage` 的契约是「可被多线程
+    // 调用，实现内部串行化」（见 transport.hpp）。原实现在这里持 std::mutex
+    // 调 WriteMessage，workers>1 时多个 Fiber 并发写；stdout 管道一满
+    // （客户端读得慢）持锁 G 就被 hook park，其余 G 卡在 std::mutex 上钉死
+    // M，调度器整体停摆。串行化交给传输层（stdio 侧锁内只入队）。
     ITransport* transport = m_transport.load(std::memory_order_acquire);
     if (transport != nullptr) {
         transport->WriteMessage(*response);
@@ -199,7 +203,7 @@ void Server::EmitDirectedNotification(const std::string& payload) {
         m_notifications_dropped.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    std::lock_guard<std::mutex> lock(m_write_mutex);
+    // 同 ProcessMessage：通知写也走传输层内部串行化，服务端不持锁等 IO。
     if (!transport->WriteMessage(payload)) {
         m_notifications_dropped.fetch_add(1, std::memory_order_relaxed);
     }

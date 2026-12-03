@@ -12,9 +12,11 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <thread>
 
 namespace chat {
 namespace {
@@ -23,6 +25,23 @@ std::mutex g_log_mutex;
 std::ofstream g_log_file;
 std::atomic<LogLevel> g_min_level{LogLevel::kInfo};
 bool g_file_ready = false;
+/// 待写队列：LogMessage 锁内只入队（纯内存），cout/文件写由唯一的写者
+/// 在锁外完成。G 心跳（PingLoop→LogInfo）在 stdout 管道写满时不再持锁
+/// 阻塞，等待日志的 G 也不会被钉死 M。
+std::deque<std::string> g_pending;
+bool g_writing = false;
+bool g_shutdown = false;
+
+/// 等待当前写者退出：Init/Shutdown 要独占 g_log_file，必须先确认没有
+/// 锁外写者。只在启动/退出路径调用（此时无并发日志洪峰）。
+void WaitForWriterIdle() {
+    std::unique_lock<std::mutex> lock(g_log_mutex);
+    while (g_writing) {
+        lock.unlock();
+        std::this_thread::yield();
+        lock.lock();
+    }
+}
 
 LogLevel ParseLevel(const std::string& text) {
     if (text == "debug") return LogLevel::kDebug;
@@ -62,7 +81,9 @@ std::string NowStamp() {
 }  // namespace
 
 bool InitLogger(const std::string& file_path, const std::string& level_text, std::string* error) {
+    WaitForWriterIdle();
     std::lock_guard<std::mutex> lock(g_log_mutex);
+    g_shutdown = false;
     g_min_level.store(ParseLevel(level_text), std::memory_order_release);
     g_log_file.close();
     g_log_file.open(file_path, std::ios::out | std::ios::app);
@@ -75,7 +96,13 @@ bool InitLogger(const std::string& file_path, const std::string& level_text, std
 }
 
 void ShutdownLogger() {
+    {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        g_shutdown = true;
+    }
+    WaitForWriterIdle();
     std::lock_guard<std::mutex> lock(g_log_mutex);
+    g_pending.clear();
     if (g_file_ready) {
         g_log_file.flush();
         g_log_file.close();
@@ -88,9 +115,40 @@ void LogMessage(LogLevel level, const std::string& message) {
         return;
     }
     const std::string line = "[" + NowStamp() + "] [" + LevelName(level) + "] " + message + "\n";
-    std::lock_guard<std::mutex> lock(g_log_mutex);
-    std::cout << line << std::flush;
-    if (g_file_ready && g_log_file.is_open()) g_log_file << line << std::flush;
+
+    // 锁内只入队（纯内存）；若已有写者，本条由它按 FIFO 一并写出。
+    {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        if (g_shutdown) {
+            return;
+        }
+        g_pending.push_back(line);
+        if (g_writing) {
+            return;
+        }
+        g_writing = true;
+    }
+
+    // 锁外：唯一写者，按 FIFO 写完全部积压（含其他线程刚入队的）。
+    // cout flush 阻塞时只 park 当前写者，不持有 g_log_mutex。
+    for (;;) {
+        std::string next;
+        bool write_file = false;
+        {
+            std::lock_guard<std::mutex> lock(g_log_mutex);
+            if (g_pending.empty() || g_shutdown) {
+                g_writing = false;
+                break;
+            }
+            next = std::move(g_pending.front());
+            g_pending.pop_front();
+            write_file = g_file_ready;
+        }
+        std::cout << next << std::flush;
+        if (write_file && g_log_file.is_open()) {
+            g_log_file << next << std::flush;
+        }
+    }
 }
 
 void LogDebug(const std::string& message) { LogMessage(LogLevel::kDebug, message); }
