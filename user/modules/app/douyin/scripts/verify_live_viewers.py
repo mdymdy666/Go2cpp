@@ -122,8 +122,10 @@ def main():
 
     status, data = req("POST", f"/api/live/{session_id}/join", {}, token2)
     status, info = req("GET", f"/api/live/{session_id}")
-    check("A6 重复 join 不重复计数（=2）",
-          data.get("viewer_count") == 2 and info.get("viewer_count") == 2,
+    # H11 起在线人数 = 60s 活跃观众 + 主播本人（LiveOnlineCount，四出口一致）：
+    # 本场景 user02/user03 两个观众 + 主播 user01 = 3；重复 join 仍是 3。
+    check("A6 重复 join 不重复计数（=3，含主播）",
+          data.get("viewer_count") == 3 and info.get("viewer_count") == 3,
           f"join={data.get('viewer_count')} detail={info.get('viewer_count')}")
 
     status, rooms = req("GET", "/api/live/rooms")
@@ -137,11 +139,12 @@ def main():
         try:
             aged = age_last_seen(session_id, user2, 120)
             status, info = req("GET", f"/api/live/{session_id}")
-            check("A8 超过 60s 的观众不计数（=1）",
-                  aged == 1 and status == 200 and info.get("viewer_count") == 1,
+            # user02 过期后只剩 user03 一个活跃观众 + 主播 = 2（H11 主播 +1 口径）。
+            check("A8 超过 60s 的观众不计数（=2，含主播）",
+                  aged == 1 and status == 200 and info.get("viewer_count") == 2,
                   f"aged={aged} count={info.get('viewer_count')}")
         except Exception as exc:  # noqa: BLE001
-            check("A8 超过 60s 的观众不计数（=1）", False, f"DB 夹具失败: {exc}")
+            check("A8 超过 60s 的观众不计数（=2，含主播）", False, f"DB 夹具失败: {exc}")
     else:
         print(f"SKIP A8 60s 窗口：DB 不可用（{DB}）")
 
