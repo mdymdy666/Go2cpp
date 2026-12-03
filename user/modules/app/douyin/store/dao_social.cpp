@@ -2408,7 +2408,8 @@ namespace {
 // 下次查询会重试，不影响读结果。
 // G 内调用：用基座 sync::Mutex，等待时 park 而非阻塞 M。
 go2cpp::sync::Mutex g_live_sweep_mutex;
-std::int64_t g_live_sweep_last_ms = 0;
+// H35：改为 atomic，供无锁快路径读取（见 SweepStaleLiveSessions）。
+std::atomic<std::int64_t> g_live_sweep_last_ms{0};
 
 }  // namespace
 
@@ -2416,15 +2417,21 @@ std::int64_t Dao::SweepStaleLiveSessions(int stale_seconds) {
     // H1：默认 100 分钟（6000s）。刷新/关页/断网都不结束直播，只有主播
     // 主动结束或心跳中断超过该阈值才由查询路径惰性标记 ended。
     if (stale_seconds <= 0) stale_seconds = 6000;
-    std::lock_guard<go2cpp::sync::Mutex> lock(g_live_sweep_mutex);
     const std::int64_t now_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch())
             .count();
-    if (now_ms - g_live_sweep_last_ms < 1000) {
+    // 无锁快路径：1s 节流窗口内直接返回，不抢全局锁。/api/live/rooms 在并发
+    // 观众场景（50 观众 ≈ 75 req/s）每次都调这里，抢锁会成为 P99 瓶颈。
+    if (now_ms - g_live_sweep_last_ms.load(std::memory_order_relaxed) < 1000) {
         return 0;
     }
-    g_live_sweep_last_ms = now_ms;
+    std::lock_guard<go2cpp::sync::Mutex> lock(g_live_sweep_mutex);
+    // 双检：拿到锁后可能已被其他请求推进过窗口。
+    if (now_ms - g_live_sweep_last_ms.load(std::memory_order_relaxed) < 1000) {
+        return 0;
+    }
+    g_live_sweep_last_ms.store(now_ms, std::memory_order_relaxed);
     // 历史行没有心跳（列默认 0）：用 started_at 兜底，保证升级后旧幽灵房也能收口。
     auto result = m_db.raw()->Exec(
         "UPDATE live_sessions "
