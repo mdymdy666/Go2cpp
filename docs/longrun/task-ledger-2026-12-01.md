@@ -669,3 +669,11 @@
 - **复核结论**：user 里**没有** B 实为 A（0 处）；`web_server_full/router` 实际调用面是 bento worker（native），偏 C 但按 H17 B 口径换了。
 - **B 类进度：356 / 462**（storage 97 + base 82 + mcp 139 + user 38）。
 - **H28（7a02c637）app 剩余批**：`src/app/connection.cpp:279/601/609/622/636`（`m_event_mutex` 纯内存事件队列）+ `src/app/gateway.cpp` 12 行（routes/queue 纯内存）；换 sync::Mutex。
+
+## B 类 app 批完成（H28 `cdb9bac9`）+ H29 C 类豁免收尾（2026-12-03 19:1x）
+
+- 提交 `cdb9bac9`（4 文件）：`src/app/connection.cpp` 5 处（`m_event_mutex` 纯内存事件队列）+ `gateway.cpp` 8 处（`routes_mutex` 原 `shared_mutex`→`sync::RWMutex` + 自写 RAII 守卫）；4 行 `queue_mutex` 与 `cv.wait` 绑定保留；报告 40 行。
+- 验收（H28 自测）：`.build-h21-app` 编译 0 error/0 warning；`app_test_connection 208/0`、`app_test_a2 214597/0`、`app_test_gateway 85/0`、`h21_stress PASS`；
+  `verify_concurrency_safety` 9/0；`verify_live_concurrency` 28/0（30080 未触碰）；变异 grep 0→1→0 + 编译报错红。
+- **B 类进度：369 / 462**（可改模块清零；剩 93 行在豁免模块：logging 47+17、log 10、config 18 等）。
+- **H29（34e8dd93）C 类豁免收尾**：让 C 类 2366 行每处有归属——更新审计报告「C 类豁免明细 + A/B 处理状态 + 覆盖核对」+ 12 个关键目录/文件头加「并发豁免（C 类）」注释 + AGENTS.md 6.2 补一条；验收 2929/2929 覆盖 + 编译通过。
