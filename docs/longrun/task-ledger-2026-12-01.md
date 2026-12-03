@@ -937,3 +937,19 @@
   console 0 错误 → **服务端正常，用户侧命中了非原子写入窗口或浏览器缓存**；建议 Ctrl+F5 强刷。
 - 遗留改进（H39 承诺）：后续静态改动先在 `/var/tmp` 快照验证再落回工作区，避免「改一半被线上读到」。
 - H39 仍在收尾：`fuzz_human` 10 轮、`verify_whep` 18 项、fuzz_user 全量 45 checks、报告追加。
+
+## 生产卡死事故 + 修复（2026-12-03 23:5x）
+
+- **现象**：用户报「服务是不是停了，无法访问」。检查：douyin 进程在（pid 103098）、**10 线程**、RSS 16MB，
+  但 `healthz` / `/debug/scheduler` 全部 **000**（连接建立但不响应）；TLS 代理、隧道、MediaMTX 均正常。
+- **根因**：**H37（`1c0a1b68`）新增的 `/api/live/rooms` 短 TTL 缓存用了 `std::mutex`**。
+  该接口是高频 G 路径（观众每 2s 拉一次），G 竞争 `std::mutex` 时**阻塞 M 而非 park** → 几个 M 被钉死后
+  整个服务无 M 可用 → 所有端口无响应。**这段代码在并发专项 A 类清零之后新增，未过 A 类审计**。
+- **修复（`fix(douyin-live): use park-capable mutex in the live rooms cache`）**：`LiveRoomsCache` 的锁换
+  `go2cpp::sync::Mutex`（3 处 guard + 成员 + include），锁粒度/语义不变。
+- **验证**：`.build-gmp` 编译通过；重启（pid 154970）后 healthz/rooms/debug **全 200**；
+  **50 并发 30s 压 rooms：n=56877 errors=0 P50 24.72ms P99 50.11ms，压测后 healthz 200**（修复前同场景卡死）。
+- **教训（写进规程）**：任何新增的 G 路径锁都必须走 A 类审计（`std::mutex` 一律禁止），
+  这条要加进 MCP/审查 checklist，不能只靠「专项已收尾」。
+- **附带清理**：H39 的 fuzz 曾借软链写穿生产 `data/media`，12 个孤儿文件（DB 未引用）已删除；
+  H39 已修隔离（`2d667383`，软链→硬链接）。
