@@ -123,6 +123,13 @@
 - **切换路由（首页/消息/搜索）不得停推流**——现行 `render()` 里的 `stopCameraPublish()` 要去掉，回到直播间要能接回 `video.srcObject`。
 - 浏览器 UI 停止共享（track ended）属浏览器行为，保留并提示。
 - 刷新会断流（浏览器限制），但直播不结束；回来手动重新开。
+
+## 决策：按抖音默认参数（2026-12-03 15:2x，用户「就按照默认的来」）
+
+- 摄像头采集：`1280x720 @ 30fps`（`width/height/frameRate` ideal+max）；屏幕共享 `frameRate ideal/max 30`。
+- hls.js：默认配置（`lowLatencyMode: false`，`liveSyncDurationCount` 默认 2），不做 LL 花活。
+- 不做 WHEP（长远再议）。
+- 依据：H7 观测到用户真实推流是 2560x1600@60fps，是延迟大头；抖音默认 720p/30fps。
 | D5 | 真实视频数据 60 条（不生成） | 协调者 + H6 | `data/media/videos/**`、`data/douyin.db` | 60 条不同真实视频、时长 ≥10s、带音频 | 进行中（28/60） | - | 已识别 60 条 v0XX 为合成彩条并换掉；现 28 条真实拍摄（10-40s）；H6 下载补 32 条 |
 | H6 | 下载真实素材补足 60 条 | 子 agent `91fd3986` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-60-2026-12-03.md` | published=60、≥10s、画面去重 | 完成（已验收） | `59b221a7` | 我复验：60/60 ≥10s、60 首帧直方图两两 0 重复；有音轨 5（基线）、55 条 Mixkit 静音如实 |
 | H6b | 有声真实素材替换 55 条静音 | 子 agent `8b490cb7` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-audio-*` | with_audio ≥50、画面 dups=0、≥10s | 派单中 | - | 15:1x 派单：Pexels CDN/Coverr/archive.org/Pixabay 多源找带音轨素材 |
