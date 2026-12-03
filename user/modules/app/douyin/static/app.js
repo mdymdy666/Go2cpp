@@ -2424,12 +2424,18 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
   const room = await api(`/api/live/${id}`);
   const isHost = AUTH.user && Number(room.host_id) === Number(AUTH.user.id);
   const live = room.status === 'live';
-  const showHls = Boolean(hlsDemo && live);
-  // G0：只消费「开播动作」写下的标记；普通进入他人/自己的直播间不自动开摄像头。
+  // G0b: viewers auto-probe the host HLS stream (no ?hls=1 needed).
+  const autoHls = Boolean(!isHost && live);
+  const showHls = Boolean(hlsDemo && live) || autoHls;
+  // G0b: host auto-resume publish on room enter (survives refresh); try once per room.
   state.liveIsHost = Boolean(isHost);
-  state.liveAutoPending = Boolean(
-    isHost && live && Number(state.liveAutoPublish) === Number(room.id));
-  if (state.liveAutoPending) state.liveAutoPublish = 0;
+  if (!state.liveAutoTried) state.liveAutoTried = {};
+  const liveAutoKey = String(room.id);
+  const liveAutoWanted = Boolean(
+    isHost && live && !state.liveCamera && !state.liveAutoTried[liveAutoKey]);
+  if (liveAutoWanted) state.liveAutoTried[liveAutoKey] = true;
+  state.liveAutoPending = liveAutoWanted;
+  state.liveAutoPublish = 0;
   // U16：带 hls_url 时播真实推流（MediaMTX），不带则保持 U13 的本地切片。
   const customHls = showHls ? normalizeHlsUrl(hlsUrl) : '';
   state.liveHlsRequested = showHls;
@@ -2557,11 +2563,18 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
         ? '数据源：MediaMTX 真实推流（RTMP/WHIP→HLS）；仅本机演示地址，失败显示「暂无画面」。'
         : '数据源：主播摄像头 → WHIP → MediaMTX → douyin 静态 HLS；没有真实流时显示「暂无画面」。'}</p>`
     : '';
+  // G1：已结束且本场生成过回放时，结束页给出「看回放」入口（跳 #/video/<id>）。
+  const replayId = Number(room.replay_video_id) || 0;
+  const replayEntry = !live && replayId > 0
+    ? `<div class="live-replay-entry"><a class="primary-btn" id="liveReplayLink"
+        href="#/video/${replayId}">看回放</a></div>`
+    : '';
   return `<div class="page-head"><div><h1>${esc(room.title)}</h1>
       <p>@${esc(room.host)} · ${live ? '直播中' : '直播已结束'} · 弹幕 <span id="liveMsgCount">${state.liveMessageCount}</span></p></div>
       <div class="live-head-actions">${viewers}${cameraBtn}${reportLiveBtn}${endBtn}</div></div>
     <div class="live-stage">${stage}</div>
     ${hlsNote}
+    ${replayEntry}
     <div class="live-chat" id="liveChat">${liveMessagesHtml(items)}</div>
     ${input}`;
 }
@@ -2943,6 +2956,16 @@ async function startLiveHls() {
           return;
         }
         showLiveNoPicture(data.details || data.type || '未知错误');
+        // G0b: viewers retry every 2s while the room is still live.
+        if (state.liveActive && !state.liveIsHost && !state.liveHlsRetryTimer) {
+          state.liveHlsRetryTimer = window.setTimeout(() => {
+            state.liveHlsRetryTimer = 0;
+            if (!state.liveActive || state.liveIsHost) return;
+            try { if (state.liveHlsPlayer) state.liveHlsPlayer.destroy(); } catch (error) { /* destroyed */ }
+            state.liveHlsPlayer = null;
+            startLiveHls();
+          }, 2000);
+        }
       });
       hls.loadSource(source);
       hls.attachMedia(video);
@@ -4666,9 +4689,18 @@ document.addEventListener('click', (event) => {
     case 'live-end': {
       const id = Number(trigger.dataset.id) || 0;
       if (!id) break;
-      api(`/api/live/${id}/end`, { method: 'POST' })
-        .then(() => { toast('直播已结束', 'ok'); render(); })
-        .catch((error) => toast('结束失败：' + error.message, 'err'));
+      // G1：先停 WHIP 推流并留 400ms 让 MediaMTX 结束录制、把最后一段 fmp4
+      // 落盘，再请求结束直播——服务端在 live-end 里同步把录像转成回放。
+      stopCameraPublish();
+      trigger.disabled = true;
+      window.setTimeout(() => {
+        api(`/api/live/${id}/end`, { method: 'POST' })
+          .then(() => { toast('直播已结束', 'ok'); render(); })
+          .catch((error) => {
+            trigger.disabled = false;
+            toast('结束失败：' + error.message, 'err');
+          });
+      }, 400);
       break;
     }
     case 'live-send': {
