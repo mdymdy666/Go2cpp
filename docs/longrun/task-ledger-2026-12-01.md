@@ -489,3 +489,14 @@
   chat logger 200 并发 LogInfo → 修复版 **0ms**，HEAD 旧版 **TIMEOUT（2s）**；`verify_concurrency_safety --skip-soak` 9/0；`verify_live_concurrency` 28/0。
 - 变异：worker M 钉死 `4/4`（修复前）vs `0/4`（修复后）——证明「锁内 fflush」是真死锁源。
 - Follow-up：`SocketRegistry::Close` 仍在 registry 锁内调 `Append`；stdio 写队列无界；mcp 退出路径既有 `stack smashing`（HEAD 原版同 SIGABRT，非本批）。
+
+## RSS 增长：H20 压测实例现场采样（2026-12-03 17:4x）
+
+| 实例 | pid | RSS | Threads | fds |
+|---|---|---|---|---|
+| `douyin-h20`（30197） | 556071 | **451,660 kB** | 12 | 30 |
+| `douyin-h20b`（30198） | 570168 | **310,240 kB** | 13 | 30 |
+
+- **关键**：压测中 RSS 已到 310–451MB，但 **fd 稳定 30、Threads 12–13**——排除「fd 泄漏 / 线程泄漏」；
+  增长集中在 heap（SQLite page cache / G 栈 / hook buffer / arena 碎片之一），H20 正在按曲线归因。
+- 该采样与 H16 的 2.7GB 现象同源（同为 GMP + 100 并发压测），H20 报告将给出主因与最小修复建议。
