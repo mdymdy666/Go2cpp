@@ -767,3 +767,17 @@
 
 - 结论：**指标 4（直播接口 P99 <50ms）已达标**（实测 <1ms，余量 50 倍）——GMP + SQLite WAL + 连接池的效果；
   后端无需优化，剩余优化空间在**传输链路**（HLS → WHEP）与**前端缓冲**。
+
+## 直播性能基线（H32 `f6bc5be7`，checks=321 failures=0）+ H34 WHIP A/B
+
+- `scripts/bench_live.py`（834 行，H32 新）+ `docs/reports/live-perf-baseline-2026-12-03.md`（47 行）。
+- **五项基线（RTMP 入站，720p@30）**：
+  - A 采集→显示 **2143ms**（`hls.latency` 2102ms，编码+分段仅 ~40ms）；
+  - B 首帧 **214ms**（目标 <1.5s **达标**）；
+  - C 并发：N=10 10/10 P50 1459ms；N=50 50/50 P50 2965ms；并发期 `/api/live/rooms` P99 **194–199ms**（贴近 200ms 边界）；
+  - D 接口：rooms **0.5/1.0ms**、live/64 **0.5/1.0ms**、messages **0.5/0.9ms**（各 50 次，**达标**）；
+  - E 弹幕 100/100、本地回显 2608ms、观众 `#liveChat` **101 节点**。
+- **H32 判断**：延迟主因是 `hls.latency`（播放缓冲/边缘），不是编码；RTMP 入站使 MediaMTX playlist 前补 `EXT-X-GAP`，
+  比 H8 的 WHIP 0.775s 高 ~1.3s（待 A/B 定论）。并发瓶颈 = 2s×3 接口轮询（1.5N req/s）+ `/hls` 反代每请求新建 TCP +
+  `GET /api/live/rooms` 的 `SweepStaleLiveSessions` 写锁。
+- **H34（37720cf7）**：给 `bench_live.py` 加 `--ingest rtmp|whip|both`，同窗口 A/B，抓 `EXT-X-GAP` 证据，定论 1.3s 差异来源。
