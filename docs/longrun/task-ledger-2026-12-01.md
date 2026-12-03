@@ -138,6 +138,13 @@
 - 方案：**标签级登录**——token 优先读 `sessionStorage`（标签级），回退 `localStorage`（默认账号）；登录写两者；退出清两者。
 - 效果：标签 A 登录 user02 不影响标签 B 的 user01；新标签默认沿用 localStorage 账号；刷新不丢（sessionStorage 同标签保留）。
 - 排期：等 H5 提交 app.js 后立即改（避免冲突）。
+
+## 修复：MediaMTX 禁止覆盖发布者（2026-12-03 15:4x）
+
+- 现象：用户主播正在直播，观众端「等待主播画面」、HLS 404。MediaMTX 日志 15:38:34 新会话建立 → 旧会话 `terminated`（被覆盖）→ 新会话 2s 后关闭 → 无流。
+- 根因：MediaMTX 默认 `overridePublisher: yes`，任何后推的发布者会踢掉正在直播的人（测试脚本/另一个标签页都能踢）。
+- 修复：`/tmp/mediamtx/mediamtx.yml` 的 `all_others` 加 `overridePublisher: no`；重启（15:41:36 正常）。
+- 影响：后推者被拒绝（日志报错），不再影响正在直播的主播。
 | D5 | 真实视频数据 60 条（不生成） | 协调者 + H6 | `data/media/videos/**`、`data/douyin.db` | 60 条不同真实视频、时长 ≥10s、带音频 | 进行中（28/60） | - | 已识别 60 条 v0XX 为合成彩条并换掉；现 28 条真实拍摄（10-40s）；H6 下载补 32 条 |
 | H6 | 下载真实素材补足 60 条 | 子 agent `91fd3986` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-60-2026-12-03.md` | published=60、≥10s、画面去重 | 完成（已验收） | `59b221a7` | 我复验：60/60 ≥10s、60 首帧直方图两两 0 重复；有音轨 5（基线）、55 条 Mixkit 静音如实 |
 | H6b | 有声真实素材替换 55 条静音 | 子 agent `8b490cb7` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-audio-*` | with_audio ≥50、画面 dups=0、≥10s | 派单中 | - | 15:1x 派单：Pexels CDN/Coverr/archive.org/Pixabay 多源找带音轨素材 |
