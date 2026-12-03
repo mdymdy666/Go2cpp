@@ -79,6 +79,22 @@
 | D2 | 公网 HTTPS（同端口 TLS 探测）+ WebRTC | 协调者 | `docs/plans/douyin-live-camera-2026-12-02.md` | http=200 / https=200；8889 WHIP 405 | 完成（含证书信任） | - | 18:2x：30001 同端口双协议；`douyin-live.cer` 已装 Windows 用户「受信任根」（certutil rc=0），Edge 重启后不再 ERR_CERT_AUTHORITY_INVALID |
 | D3 | 服务恢复（12-03 12:3x，WSL 重启后） | 协调者 | `.dsh_tmp/restore_all.sh`（临时） | local/https/http=200、WHIP 405、m3u8 200 | 完成 | - | douyin/MediaMTX(WebRTC)/ffmpeg/TLS 代理/隧道 全部重建；Windows→WSL 8889/30080 可达 |
 | F22 | 屏幕共享 fallback + 摄像头错误分类提示 | 子 agent `30ece0f6` | `static/app.js`、`scripts/verify_f22.py` | verify_f22 ≥6/0 + verify_camera 10/0 + e2e | 完成（已验收） | `95ebf94d` | 我复跑 12/0；公网 app.js 已含 getDisplayMedia（22 处）；MediaMTX 补 hlsDirectory |
+| G1 | 直播回放（录制→结束生成回放→可看） | 子 agent `9f24ec1b` | `server/handlers.cpp`、`store/**`、`static/app.js`、`scripts/verify_g1.py`、`/tmp/mediamtx/mediamtx.yml` | verify_g1 ≥6/0 + e2e + U8 回归 | 派单中 | - | 12-03 13:2x 派单；补「接近完整应用」的 P0 功能 |
+
+## 决策：向「接近完整应用」补齐（2026-12-03 13:2x）
+
+用户要求「接近一个完整的应用」。盘点当前与真实抖音的差距，按优先级排功能包（**串行**执行，因 `static/app.js` 与 `server/handlers.cpp` 均单文件，并行会覆盖）：
+
+| 优先级 | 功能 | 现状 | 包 |
+|---|---|---|---|
+| P0 | 直播回放（录制+结束生成+可看） | 缺失 | G1 |
+| P0 | 评论点赞 + 回复 | 只有发评论 | G2 |
+| P0 | 观看历史页 | 有 /api/history，无页面 | G3 |
+| P1 | feed 分类（推荐/关注/朋友） | 单一 feed | G4 |
+| P1 | 直播礼物/打赏 | 缺失 | G5 |
+| P2 | @用户/话题、视频编辑、连麦、多码率 | 缺失 | 后续 |
+
+纪律：每个包一个 agent，持有 `app.js` + `handlers.cpp` 写权；完成后我验收（跑脚本 + 抽查），再派下一个。
 
 ## 记录：MediaMTX hlsDirectory 补齐（12-03 12:5x）
 
