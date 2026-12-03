@@ -617,3 +617,18 @@
 - `douyin-h22`（pid 687759，`--gmp` + 副本，正在跑 fresh 连接压测）：**RSS 100,436 kB**、Threads 16、fds 109。
 - 对照 H20 基线：同负载原版 60s 到 **451MB / VmSize 35GB**；当前 100MB（Q 采样时刻）+ 线程 16（含压测客户端线程）——正在修复验证窗口内，最终以 H22 的 60s 曲线为准。
 - 同时 H24（B 类基础库批）在改 `metrics/os/reflect/json` 头与实现、`cmake/Go2CppModules.cmake`。
+
+## 里程碑：30080 已切换到 GMP（2026-12-03 18:23）
+
+- **前置**：H22 内存泄漏修复 `189a9ddb` 验收通过（fresh 60s：RSS **+20.9MB**（原 +424）、VmSize **+1082MB**（原 +32.4GB）、M 创建 **9177→217**、吞吐 1911 vs 1991 rps）；
+  H13 `efcbbf57` 默认 GMP；H24 `1bd1dedf` 基础库 B 类。
+- **切换步骤**（我执行）：
+  1. `cmake --build .build-gmp --target douyin`（含 H22/H24，18:22）；
+  2. 备份旧二进制 → `/var/tmp/douyin-backup-20261203T182337`；
+  3. SIGTERM 旧 pid 336256 → 确认退出；
+  4. 启动 `.build-gmp/.../douyin --serve --config /tmp/douyin-pub.ini`（`GO2CPP_DEBUG_HTTP_PORT=39115`），新 pid 714037。
+- **切换后验证**：`local_healthz 200`、`local_feed 200`、`pub_healthz 200`、`pub_feed 200`、`pub_index 200`；
+  `/debug/scheduler` available=true（P=4）；日志 `HTTP 连接层: GMP（Scheduler + hook）`、`GMP HTTP 服务已启动: http://127.0.0.1:30080（API 108 条，P=4）`。
+- `local_hls 404` 属预期（当前无直播，MediaMTX 无 `live/demo` 流）。
+- **回滚**：`kill 714037` 后起 `/var/tmp/douyin-backup-20261203T182337 --serve --config /tmp/douyin-pub.ini`。
+- **意义**：douyin 主服务现在**真正跑在基座 GMP + hook 上**（不再是 bento 线程池），这是「用基座重构 douyin」的第一个生产实例。
