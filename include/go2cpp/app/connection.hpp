@@ -19,15 +19,21 @@
  *
  * ## 并发模型
  *
- *          - `Step()` / `ReadEvent()` 是 IO 驱动入口，**必须由单一 IO 线程/
- *            Fiber 调用**（二者也会互斥）；
- *          - `SendKv*` / `SendResource*` / `SendBytes` / `ResetStream` 等发送
- *            API 可以在任意线程调用（内部用一把 IO 锁串行化）；
+ *          - `Step()` / `ReadEvent()` 是 IO 驱动入口，**只能由一个 IO 线程/
+ *            Fiber 调用**；并发 `Step` 会被直接拒绝（返回 0），不阻塞等待。
+ *          - **唯一** 执行 `ITransport::Read/WriteAll` 的是 IO owner：发送 API
+ *            （`SendKv*` / `SendData` / `ResetStream` / `Ping` 等）只在锁内把
+ *            帧追加到发送队列，由 IO owner 在 `Step()` 内**锁外**
+ *            `DrainTxQueue()` 按 FIFO 写出。任意线程都不会持锁做可能 park 的
+ *            socket IO，因此等待 IO 锁的 G 不会被钉死。
+ *          - 事件回调在 `Step` 线程同步执行，可以**重入发送 API**（同一线程
+ *            递归锁，只入队）；回调内不会发生 transport 写。
  *          - `ReadEvent()` 从事件队列取事件；事件队列有独立锁，等待时释放
- *            IO 锁，因此另一个线程的发送调用不会被阻塞。
+ *            IO 锁。
  *
- *          这是「单驱动者接收 + 多线程发送」的折中：HTTP/2 库（如 Go 的
+ *          这是「单驱动者收发 + 多线程入队」模型：HTTP/2 库（如 Go 的
  *          `x/net/http2`）也采用同一模型。**不要**让两个线程同时 `Step`。
+ *          `Step()` 返回前会把本轮入队的帧写出（transport 写失败即关连接）。
  *
  * ## 发送模型与背压
  *
@@ -330,7 +336,9 @@ class Connection {
     void InvokeHandler(const Event& event);
     void DispatchPendingEvents();
     void FailConnection(ErrorCode code, std::string message);
-    bool WriteFrame(const Frame& frame);
+    bool QueueFrame(Frame frame);
+    void DrainTxQueue();
+    bool DrainFramesLocked(int* processed);
     void HandleFrame(const Frame& frame);
     void HandleHeaders(const Frame& frame);
     void HandleData(const Frame& frame);
@@ -361,7 +369,7 @@ class Connection {
     StreamTable m_table;                      ///< 流表。
     FrameDecoder m_decoder;                   ///< 帧解码器。
     std::vector<std::uint8_t> m_read_buffer;  ///< 读缓冲。
-    std::vector<std::uint8_t> m_write_buffer; ///< 发送编码缓冲（复用，稳态零分配）。
+    std::vector<std::uint8_t> m_write_buffer; ///< 编码缓冲（仅 IO owner 锁外使用）。
     std::vector<std::uint8_t> m_rx_pending;   ///< preface 之前的暂存。
     bool m_in_handle = false;                 ///< 正在处理帧（禁止解码器重入）。
     bool m_dispatching = false;               ///< 正在派发事件回调（禁止 Step 重入）。
@@ -370,6 +378,8 @@ class Connection {
     bool m_settings_received = false;         ///< 是否收到对端 SETTINGS。
     bool m_started = false;                   ///< 是否已 Start。
     std::atomic<bool> m_closed{false};        ///< 是否已关闭（closed() 无锁读）。
+    std::atomic<bool> m_stepping{false};      ///< Step 单 IO owner 标记（并发 Step 拒绝）。
+    bool m_preface_pending = false;           ///< preface 已入队、待 IO owner 写出。
     bool m_goaway_received = false;           ///< 是否收到 GOAWAY。
     bool m_goaway_sent = false;               ///< 是否发送 GOAWAY。
     ErrorCode m_close_error = ErrorCode::kNoError;  ///< 关闭错误码。
@@ -387,7 +397,7 @@ class Connection {
     std::map<std::uint32_t, std::unique_ptr<ResourceReceiver>> m_receivers;     ///< 资源接收。
     std::map<std::uint32_t, std::uint32_t> m_pending_window_updates;            ///< 流级窗口更新。
     std::uint32_t m_pending_conn_window_update = 0;                             ///< 连接级窗口更新。
-    std::deque<Frame> m_control_queue;        ///< 待发控制帧（ACK 等）。
+    std::deque<Frame> m_control_queue;        ///< 待发帧 FIFO（锁内入队，IO owner 锁外写）。
 
     std::function<std::unique_ptr<ResourceSink>(const ResourceMeta&)> m_sink_factory;
     std::function<void(const Event&)> m_event_handler;

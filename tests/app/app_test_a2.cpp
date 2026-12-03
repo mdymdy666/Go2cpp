@@ -475,8 +475,12 @@ void RunMixed() {
     // 断连发生在发送线程仍在跑动时：没有把 4 × 5000 条全部发完。
     APP_CHECK(attempted_count < kMixedSenders * kMixedPerSender);
     APP_CHECK(ok_sends.load() > 0);      // 部分成功
-    APP_CHECK(failed_sends.load() > 0);  // 部分失败
     APP_CHECK(completed.load() > 0);
+    // 断连期间必须有「未完成」的发送：要么调用失败（failed_sends），要么已
+    // 成功入队但服务端来不及处理（在途丢失）。不再断言 failed_sends>0：那是
+    // 「旧实现 SendKv 持锁写 socket、比断连传播慢」的时序假设；现在发送路径
+    // 只入队、由单 IO owner 锁外写出，SendKv 在断连窗口内可能全部成功入队。
+    APP_CHECK(attempted_count - static_cast<int>(completed.load()) > 0);
     APP_CHECK(completed.load() <= static_cast<std::uint64_t>(ok_sends.load()));
     // 断连时仍在途（已入队但服务端未处理）的流必须有一部分永远完不成。
     APP_CHECK(completed.load() < static_cast<std::uint64_t>(ok_sends.load()));

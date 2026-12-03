@@ -411,21 +411,164 @@ void Connection::FailConnection(ErrorCode code, std::string message) {
     CloseInternal(code, std::move(message), false);
 }
 
-bool Connection::WriteFrame(const Frame& frame) {
+/**
+ * @brief 锁内把一帧追加到发送队列（**不碰 transport**）。
+ *
+ * @param frame [in] 待发送帧；按值接收，局部帧可直接 move 入队。
+ *
+ * @return 入队成功返回 true；连接已关闭/transport 为空返回 false。
+ *
+ * ## 定位
+ * 所有发送路径（发送 API / 帧处理响应 / Flush / PING）的唯一入队点。
+ * 真正的 `WriteAll` 只发生在 `DrainTxQueue()`，且只由 IO owner 在锁外调用。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：必须持有 `m_io_mutex`。
+ * - 原子性：队列由 `m_io_mutex` 串行化；写出顺序等于入队顺序（全局 FIFO）。
+ * - 失败语义：本函数不做 IO，不会 park；写失败推迟到 `DrainTxQueue()` 关连接。
+ * - 不变量：入队帧的载荷必须「拥有」；借用视图在这里复制成拥有，避免
+ *   解码器缓冲复用后队列里的字节悬空。
+ */
+bool Connection::QueueFrame(Frame frame) {
     if (m_closed || m_transport == nullptr) {
         return false;
     }
-    // 复用成员缓冲：稳态下这里 0 分配（原来每帧一次 EncodeFrame 分配 + 拷贝）。
-    m_write_buffer.clear();
-    if (!AppendEncodedFrame(frame, &m_write_buffer)) {
-        return false;
+    if (frame.is_view()) {
+        frame.payload.assign(frame.view, frame.view + frame.view_bytes);
+        frame.view = nullptr;
+        frame.view_bytes = 0;
     }
-    if (!m_transport->WriteAll(m_write_buffer.data(), m_write_buffer.size())) {
-        FailConnection(ErrorCode::kInternalError, "transport write failed");
-        return false;
+    m_control_queue.push_back(std::move(frame));
+    return true;
+}
+
+/**
+ * @brief IO owner 在**锁外**把发送队列按 FIFO 写入 transport。
+ *
+ * @return 无。
+ *
+ * ## 定位
+ * 唯一的 transport 写出点。发送 API / 帧处理只入队，因此任意线程都不会
+ * 持 `m_io_mutex` 做可能 park 的 socket 写；写失败时再短暂拿锁关连接。
+ *
+ * ## 步骤
+ * step1. 锁内：已关闭则返回；取出 preface 待写标志并 swap 出队列快照。
+ * step2. 锁外：先写 preface（若有），再逐帧编码 + `WriteAll`。
+ * step3. 锁内：累计发送统计；任一步失败则 `FailConnection`。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：只允许 IO owner（`Step`/`ReadEvent` 的调用线程/Fiber）调用。
+ * - 原子性：只 swap 一次快照；写期间新入队的帧留到下一次 Step，保证帧序
+ *   仍是全局 FIFO（不会插队到快照之前）。
+ * - 失败语义：`WriteAll` 失败不重试，关连接并丢弃剩余帧。
+ * - 不变量：preface 永远先于任何帧写出。
+ */
+void Connection::DrainTxQueue() {
+    if (m_transport == nullptr) {
+        return;
     }
-    ++m_stats.frames_sent;
-    m_stats.bytes_sent += frame.Size();
+    std::deque<Frame> batch;
+    bool write_preface = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_io_mutex);
+        if (m_closed) {
+            return;
+        }
+        write_preface = m_preface_pending;
+        m_preface_pending = false;
+        batch.swap(m_control_queue);
+    }
+    if (write_preface) {
+        if (!m_transport->WriteAll(kPreface, kPrefaceBytes)) {
+            std::lock_guard<std::recursive_mutex> lock(m_io_mutex);
+            FailConnection(ErrorCode::kInternalError, "failed to write preface");
+            return;
+        }
+    }
+    if (batch.empty()) {
+        return;
+    }
+    std::size_t frames_sent = 0;
+    std::size_t bytes_sent = 0;
+    bool failed = false;
+    for (const Frame& frame : batch) {
+        // 编码缓冲只在 IO owner 使用：旧实现由 m_io_mutex 保护（任意线程都可
+        // 能写 socket），现在写只发生在锁外，可以无锁复用这块缓冲。
+        m_write_buffer.clear();
+        if (!AppendEncodedFrame(frame, &m_write_buffer) ||
+            !m_transport->WriteAll(m_write_buffer.data(), m_write_buffer.size())) {
+            failed = true;
+            break;
+        }
+        ++frames_sent;
+        bytes_sent += frame.Size();
+    }
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_io_mutex);
+        m_stats.frames_sent += frames_sent;
+        m_stats.bytes_sent += bytes_sent;
+        if (failed) {
+            FailConnection(ErrorCode::kInternalError, "transport write failed");
+        }
+    }
+}
+
+/**
+ * @brief 锁内把解码器里已就绪的帧处理掉（最多 `max_frames_per_step`）。
+ *
+ * @param processed [in,out] 本 Step 已处理帧数；达到上限即停止。
+ * @return true 继续；false 表示解码/帧处理失败，连接已关闭。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：持 `m_io_mutex`，只在 IO owner 的 Step 内调用。
+ * - 失败语义：解码错误 → `kProtocolError`；handler 抛异常 → `kInternalError`；
+ *   半帧状态不派发事件，直接关闭。
+ */
+bool Connection::DrainFramesLocked(int* processed) {
+    const int max_frames = static_cast<int>(m_config.max_frames_per_step);
+    while (*processed < max_frames) {
+        Frame frame;
+        const FrameStatus status = m_decoder.NextView(&frame);
+        if (status == FrameStatus::kNeedMoreData) {
+            break;
+        }
+        if (status != FrameStatus::kOk) {
+            FailConnection(ErrorCode::kProtocolError,
+                           std::string("frame decode failed: ") +
+                               FrameStatusName(status));
+            return false;
+        }
+        ++m_stats.frames_received;
+        bool frame_ok = true;
+        std::string failure;
+        {
+            // RAII：HandleFrame（含 Publish 之外可能抛出的 sink 工厂/
+            // producer）异常时也保证 m_in_handle 复位，否则后续 Step
+            // 会永久返回 0（连接假死）。
+            BoolScopeGuard guard(m_in_handle);
+            try {
+                HandleFrame(frame);
+            } catch (const std::exception& e) {
+                frame_ok = false;
+                failure = std::string("frame handler threw: ") + e.what();
+            } catch (...) {
+                frame_ok = false;
+                failure = "frame handler threw unknown exception";
+            }
+        }
+        if (!frame_ok) {
+            // 半帧状态（流表/聚合器可能只推进了一部分）不再派发事件，
+            // 直接失败关闭，避免把不一致状态暴露给业务回调。
+            m_pending_dispatch.clear();
+            FailConnection(ErrorCode::kInternalError, std::move(failure));
+            return false;
+        }
+        DispatchPendingEvents();
+        ++(*processed);
+        if (m_closed) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -446,6 +589,24 @@ void Connection::ApplyLocalSettings() {
     m_control_queue.push_back(std::move(frame));
 }
 
+/**
+ * @brief 启动连接：把 preface 与本地 SETTINGS 放入发送队列（不做 socket 写）。
+ *
+ * @param error [out] 失败原因（仅在状态非法时填写）。
+ * @return 启动成功（已入队）返回 true。
+ *
+ * ## 定位
+ * 握手的第一步。旧实现在锁内直接 `WriteAll(preface)` + 写 SETTINGS，
+ * 任意线程懒启动发送 API 时会持 IO 锁做可能 park 的 socket 写；现在只入队，
+ * 由 IO owner 在 `Step()` 锁外 `DrainTxQueue()` 按「preface → SETTINGS」
+ * 顺序写出（preface 顺序由 `m_preface_pending` 保证）。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：持 `m_io_mutex`；可由任意线程懒启动。
+ * - 失败语义：写失败无法在本函数同步暴露，由 `DrainTxQueue()` 关连接；
+ *   错误码集合不变（kInternalError）。
+ * - 不变量：`m_started` 为 true 后 preface 已登记且只登记一次。
+ */
 bool Connection::Start(std::string* error) {
     std::lock_guard<std::recursive_mutex> lock(m_io_mutex);
     if (m_started) {
@@ -455,99 +616,90 @@ bool Connection::Start(std::string* error) {
         SetError(error, m_close_message.empty() ? "connection is closed" : m_close_message);
         return false;
     }
-    if (!m_transport->WriteAll(kPreface, kPrefaceBytes)) {
-        SetError(error, "failed to write preface");
-        // 握手写失败会直接关连接，且错误文本只回给调用方，日志留一份便于关联。
-        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("app"))
-            << "connection: failed to write preface, closing";
-        CloseInternal(ErrorCode::kInternalError, "failed to write preface", false);
-        return false;
-    }
+    m_preface_pending = true;
     m_started = true;
     ApplyLocalSettings();
-    Frame settings = std::move(m_control_queue.front());
-    m_control_queue.pop_front();
-    if (!WriteFrame(settings)) {
-        SetError(error, "failed to write settings");
-        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("app"))
-            << "connection: failed to write settings frame";
-        return false;
-    }
     return true;
 }
 
+/**
+ * @brief 推进一次 IO：处理帧 → 锁外写出 → 锁外读 → 处理 → 锁外写出。
+ *
+ * @param timeout_ms [in] 读超时（0 = 非阻塞）。
+ * @return 本 Step 处理的帧数；-1 表示连接已关闭/失败。
+ *
+ * ## 定位
+ * 单 IO owner 的唯一驱动入口。旧实现整段持 `m_io_mutex`，锁内 `Read` 与
+ * `WriteAll` 都可能 park（socket hook），导致其它线程（含托管 G）等锁时
+ * 钉死 M。现在锁只包纯内存状态：状态机/帧处理 → 锁外写 → 锁外读 →
+ * 锁内处理/Flush → 锁外写。
+ *
+ * ## 步骤
+ * step1. 抢 `m_stepping`：并发 Step 直接返回 0（不阻塞、不死锁）。
+ * step2. 锁内：状态检查、懒启动、处理解码器残留帧。
+ * step3. 锁外：`DrainTxQueue()` 先写（握手 preface/SETTINGS 必须在阻塞
+ *        Read 之前发出，否则双方互等）。
+ * step4. 锁外：`transport->Read()`；负值关连接。
+ * step5. 锁内：preface/解码/帧处理、`FlushLocked()`（只入队）、PING、清理。
+ * step6. 锁外：再次 `DrainTxQueue()` 写出本轮响应。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：仅 IO owner；并发调用被拒绝（返回 0），与文档契约一致。
+ * - 原子性：`m_stepping` 保证同一时刻只有一个 Step 在读写 transport。
+ * - 失败语义：`Read < 0` → `kClosed` 事件；写失败 → `DrainTxQueue` 关连接。
+ * - 不变量：返回时本轮入队的帧已写出（除非写失败/连接已关闭）。
+ */
 int Connection::Step(std::uint32_t timeout_ms) {
-    std::lock_guard<std::recursive_mutex> lock(m_io_mutex);
-    if (m_in_handle || m_dispatching) {
-        // 事件回调里重入 Step：帧处理中当前帧载荷是解码缓冲的借用视图，
-        // 追加数据会让它失效；派发回调中重入也会打乱事件顺序，直接拒绝
-        // （回调返回后下一轮 Step 照常推进）。
+    // 单 IO owner：旧实现靠 m_io_mutex 把并发 Step 串行化，第二个调用者会
+    // 阻塞在可能 park 的 IO 上；契约本来就禁止并发 Step，这里直接拒绝。
+    if (m_stepping.exchange(true, std::memory_order_acq_rel)) {
         return 0;
     }
-    if (m_closed) {
-        return -1;
-    }
-    if (!m_started) {
-        std::string error;
-        if (!Start(&error)) {
+    struct SteppingGuard {
+        std::atomic<bool>& flag;
+        ~SteppingGuard() { flag.store(false, std::memory_order_release); }
+    } stepping_guard{m_stepping};
+
+    int processed = 0;
+    bool need_read = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_io_mutex);
+        if (m_in_handle || m_dispatching) {
+            // 事件回调里重入 Step：帧处理中当前帧载荷是解码缓冲的借用视图，
+            // 追加数据会让它失效；派发回调中重入也会打乱事件顺序，直接拒绝
+            // （回调返回后下一轮 Step 照常推进）。
+            return 0;
+        }
+        if (m_closed) {
             return -1;
         }
-    }
-    int processed = 0;
-    const int max_frames = static_cast<int>(m_config.max_frames_per_step);
-    auto drain = [this, &processed, max_frames] {
-        while (processed < max_frames) {
-            Frame frame;
-            const FrameStatus status = m_decoder.NextView(&frame);
-            if (status == FrameStatus::kNeedMoreData) {
-                break;
-            }
-            if (status != FrameStatus::kOk) {
-                FailConnection(ErrorCode::kProtocolError,
-                               std::string("frame decode failed: ") +
-                                   FrameStatusName(status));
-                return false;
-            }
-            ++m_stats.frames_received;
-            bool frame_ok = true;
-            std::string failure;
-            {
-                // RAII：HandleFrame（含 Publish 之外可能抛出的 sink 工厂/
-                // producer）异常时也保证 m_in_handle 复位，否则后续 Step
-                // 会永久返回 0（连接假死）。
-                BoolScopeGuard guard(m_in_handle);
-                try {
-                    HandleFrame(frame);
-                } catch (const std::exception& e) {
-                    frame_ok = false;
-                    failure = std::string("frame handler threw: ") + e.what();
-                } catch (...) {
-                    frame_ok = false;
-                    failure = "frame handler threw unknown exception";
-                }
-            }
-            if (!frame_ok) {
-                // 半帧状态（流表/聚合器可能只推进了一部分）不再派发事件，
-                // 直接失败关闭，避免把不一致状态暴露给业务回调。
-                m_pending_dispatch.clear();
-                FailConnection(ErrorCode::kInternalError, std::move(failure));
-                return false;
-            }
-            DispatchPendingEvents();
-            ++processed;
-            if (m_closed) {
-                return false;
+        if (!m_started) {
+            std::string error;
+            if (!Start(&error)) {
+                return -1;
             }
         }
-        return true;
-    };
-    // 处理上一次 Step 留在解码器里的帧，再读新数据。
-    if (!drain()) {
+        // 处理上一次 Step 留在解码器里的帧。
+        if (!DrainFramesLocked(&processed)) {
+            return -1;
+        }
+        need_read = (processed < static_cast<int>(m_config.max_frames_per_step) &&
+                     !m_closed);
+    }
+    // 锁外先写：Start 入队的 preface/SETTINGS 必须在阻塞 Read 前发出。
+    DrainTxQueue();
+    if (closed()) {
         return -1;
     }
-    if (processed < max_frames && !m_closed) {
-        const int n = m_transport->Read(m_read_buffer.data(), m_read_buffer.size(),
-                                        timeout_ms);
+    int n = 0;
+    if (need_read) {
+        n = m_transport->Read(m_read_buffer.data(), m_read_buffer.size(), timeout_ms);
+    }
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_io_mutex);
+        if (m_closed) {
+            return -1;
+        }
         if (n < 0) {
             CloseInternal(ErrorCode::kNoError, "peer closed", true);
             return -1;
@@ -574,20 +726,21 @@ int Connection::Step(std::uint32_t timeout_ms) {
             } else {
                 m_decoder.Append(m_read_buffer.data(), static_cast<std::size_t>(n));
             }
-            if (!drain()) {
+            if (!DrainFramesLocked(&processed)) {
                 return -1;
             }
         }
+        if (m_closed) {
+            return -1;
+        }
+        FlushLocked();
+        SendPendingPingLocked(NowMs());
+        m_table.PruneClosedStreams();
+        if (m_closed) {
+            return -1;
+        }
     }
-    if (m_closed) {
-        return -1;
-    }
-    FlushLocked();
-    SendPendingPingLocked(NowMs());
-    m_table.PruneClosedStreams();
-    if (m_closed) {
-        return -1;
-    }
+    DrainTxQueue();
     return processed;
 }
 
@@ -662,7 +815,7 @@ void Connection::EmitWindowUpdates() {
         frame.type = FrameType::kWindowUpdate;
         frame.stream_id = item.first;
         frame.payload = EncodeWindowUpdate(item.second);
-        if (!WriteFrame(frame)) {
+        if (!QueueFrame(std::move(frame))) {
             return;
         }
         ++m_stats.window_updates_sent;
@@ -673,7 +826,7 @@ void Connection::EmitWindowUpdates() {
         frame.type = FrameType::kWindowUpdate;
         frame.stream_id = 0;
         frame.payload = EncodeWindowUpdate(m_pending_conn_window_update);
-        if (!WriteFrame(frame)) {
+        if (!QueueFrame(std::move(frame))) {
             return;
         }
         ++m_stats.window_updates_sent;
@@ -708,7 +861,9 @@ void Connection::FlushLocked() {
             ++m_stats.flow_control_blocks;
             break;
         }
-        if (!WriteFrame(frame)) {
+        // 这里必须拷贝（不能 move）：stream->pending 的 payload 容量要留给
+        // 下一帧生产，保持稳态零分配。
+        if (!QueueFrame(frame)) {
             break;
         }
         // 帧已写出：清空 pending 但保留 payload 容量，下一帧生产零分配。
@@ -732,7 +887,7 @@ void Connection::FlushLocked() {
             rst.type = FrameType::kRstStream;
             rst.stream_id = id;
             rst.payload = EncodeRstStream(ErrorCode::kProtocolError);
-            WriteFrame(rst);
+            QueueFrame(std::move(rst));
             m_table.Reset(*stream, ErrorCode::kProtocolError);
             ++m_stats.resets;
             CleanupStream(id);
@@ -765,7 +920,7 @@ void Connection::SendPendingPingLocked(std::uint64_t now_ms) {
     Frame frame;
     frame.type = FrameType::kPing;
     frame.payload = EncodePing({});
-    if (WriteFrame(frame)) {
+    if (QueueFrame(std::move(frame))) {
         ++m_stats.ping_sent;
     }
 }
@@ -820,7 +975,7 @@ void Connection::HandleHeaders(const Frame& frame) {
         rst.type = FrameType::kRstStream;
         rst.stream_id = frame.stream_id;
         rst.payload = EncodeRstStream(ErrorCode::kProtocolError);
-        WriteFrame(rst);
+        QueueFrame(std::move(rst));
         return;
     }
     Stream* stream = m_table.Find(frame.stream_id);
@@ -840,7 +995,7 @@ void Connection::HandleHeaders(const Frame& frame) {
             rst.type = FrameType::kRstStream;
             rst.stream_id = frame.stream_id;
             rst.payload = EncodeRstStream(ErrorCode::kRefusedStream);
-            WriteFrame(rst);
+            QueueFrame(std::move(rst));
             return;
         }
         m_last_remote_stream_id = std::max(m_last_remote_stream_id, frame.stream_id);
@@ -850,7 +1005,7 @@ void Connection::HandleHeaders(const Frame& frame) {
         rst.type = FrameType::kRstStream;
         rst.stream_id = frame.stream_id;
         rst.payload = EncodeRstStream(ErrorCode::kStreamClosed);
-        WriteFrame(rst);
+        QueueFrame(std::move(rst));
         return;
     }
     const std::uint32_t id = stream->id;
@@ -862,7 +1017,7 @@ void Connection::HandleHeaders(const Frame& frame) {
                 rst.type = FrameType::kRstStream;
                 rst.stream_id = id;
                 rst.payload = EncodeRstStream(ErrorCode::kProtocolError);
-                WriteFrame(rst);
+                QueueFrame(std::move(rst));
                 m_table.Reset(*stream, ErrorCode::kProtocolError);
                 CleanupStream(id);
                 return;
@@ -891,7 +1046,7 @@ void Connection::HandleHeaders(const Frame& frame) {
                 rst.type = FrameType::kRstStream;
                 rst.stream_id = id;
                 rst.payload = EncodeRstStream(ErrorCode::kProtocolError);
-                WriteFrame(rst);
+                QueueFrame(std::move(rst));
                 m_table.Reset(*stream, ErrorCode::kProtocolError);
                 CleanupStream(id);
                 return;
@@ -917,7 +1072,7 @@ void Connection::HandleHeaders(const Frame& frame) {
                 rst.type = FrameType::kRstStream;
                 rst.stream_id = id;
                 rst.payload = EncodeRstStream(ErrorCode::kInternalError);
-                WriteFrame(rst);
+                QueueFrame(std::move(rst));
                 m_table.Reset(*stream, ErrorCode::kInternalError);
                 CleanupStream(id);
                 return;
@@ -1000,7 +1155,7 @@ void Connection::HandleData(const Frame& frame) {
                 rst.type = FrameType::kRstStream;
                 rst.stream_id = id;
                 rst.payload = EncodeRstStream(ErrorCode::kProtocolError);
-                WriteFrame(rst);
+                QueueFrame(std::move(rst));
                 m_table.Reset(*stream, ErrorCode::kProtocolError);
                 CleanupStream(id);
                 return;
@@ -1017,7 +1172,7 @@ void Connection::HandleData(const Frame& frame) {
                 rst.type = FrameType::kRstStream;
                 rst.stream_id = id;
                 rst.payload = EncodeRstStream(ErrorCode::kProtocolError);
-                WriteFrame(rst);
+                QueueFrame(std::move(rst));
                 m_table.Reset(*stream, ErrorCode::kProtocolError);
                 ++m_stats.resets;
                 CleanupStream(id);
@@ -1062,7 +1217,7 @@ void Connection::HandleData(const Frame& frame) {
                 rst.type = FrameType::kRstStream;
                 rst.stream_id = id;
                 rst.payload = EncodeRstStream(ErrorCode::kProtocolError);
-                WriteFrame(rst);
+                QueueFrame(std::move(rst));
                 m_table.Reset(*stream, ErrorCode::kProtocolError);
                 CleanupStream(id);
                 return;
@@ -1081,7 +1236,7 @@ void Connection::HandleData(const Frame& frame) {
                 rst.type = FrameType::kRstStream;
                 rst.stream_id = id;
                 rst.payload = EncodeRstStream(ErrorCode::kChecksumError);
-                WriteFrame(rst);
+                QueueFrame(std::move(rst));
                 m_table.Reset(*stream, ErrorCode::kChecksumError);
                 ++m_stats.resets;
                 CleanupStream(id);
@@ -1244,7 +1399,7 @@ void Connection::HandleSettings(const Frame& frame) {
         ack.type = FrameType::kSettings;
         ack.flags = kFlagAck;
         ack.stream_id = 0;
-        WriteFrame(ack);
+        QueueFrame(std::move(ack));
     }
 }
 
@@ -1269,7 +1424,7 @@ void Connection::HandlePing(const Frame& frame) {
         ack.type = FrameType::kPing;
         ack.flags = kFlagAck;
         ack.payload = EncodePing(opaque);
-        WriteFrame(ack);
+        QueueFrame(std::move(ack));
     }
 }
 
@@ -1367,7 +1522,7 @@ void Connection::CompleteReceive(std::uint32_t stream_id) {
         ack.type = FrameType::kData;
         ack.stream_id = stream_id;
         ack.flags = kFlagEndStream;
-        if (!WriteFrame(ack)) {
+        if (!QueueFrame(std::move(ack))) {
             // 写失败已 FailConnection（帧处理中 kError 会延迟到帧后派发），
             // 不再用旧指针推进状态。
             return;
@@ -1627,7 +1782,7 @@ SendResult Connection::SendHeaders(std::uint32_t stream_id, const KvTable& heade
     frame.stream_id = stream_id;
     frame.flags = kFlagEndHeaders | (end_stream ? kFlagEndStream : 0);
     frame.payload = std::move(payload);
-    if (!WriteFrame(frame)) {
+    if (!QueueFrame(std::move(frame))) {
         return Fail(ErrorCode::kInternalError, "write failed");
     }
     if (!m_table.SendHeaders(*stream, end_stream)) {
@@ -1684,7 +1839,7 @@ SendResult Connection::SendData(std::uint32_t stream_id, const std::uint8_t* dat
     if (size != 0) {
         frame.payload.assign(data, data + size);
     }
-    if (!WriteFrame(frame)) {
+    if (!QueueFrame(std::move(frame))) {
         return Fail(ErrorCode::kInternalError, "write failed");
     }
     if (!m_table.ConsumeSend(*stream, size)) {
@@ -1718,7 +1873,7 @@ SendResult Connection::ResetStream(std::uint32_t stream_id, ErrorCode error) {
     frame.type = FrameType::kRstStream;
     frame.stream_id = stream_id;
     frame.payload = EncodeRstStream(error);
-    if (!WriteFrame(frame)) {
+    if (!QueueFrame(std::move(frame))) {
         return Fail(ErrorCode::kInternalError, "write failed");
     }
     m_table.Reset(*stream, error);
@@ -1750,7 +1905,7 @@ SendResult Connection::SendPriority(std::uint32_t stream_id, std::uint32_t paren
     frame.type = FrameType::kPriority;
     frame.stream_id = stream_id;
     frame.payload = EncodePriority(parent_id, weight);
-    if (!WriteFrame(frame)) {
+    if (!QueueFrame(std::move(frame))) {
         return Fail(ErrorCode::kInternalError, "write failed");
     }
     SendResult result;
@@ -1775,7 +1930,7 @@ SendResult Connection::SendResourceIndex(const ResourceIndex& index) {
     frame.type = FrameType::kResourceIndex;
     frame.stream_id = 0;
     frame.payload = std::move(payload);
-    if (!WriteFrame(frame)) {
+    if (!QueueFrame(std::move(frame))) {
         return Fail(ErrorCode::kInternalError, "write failed");
     }
     return SendResult{};
@@ -1793,7 +1948,7 @@ SendResult Connection::Ping(const std::array<std::uint8_t, 8>& opaque) {
     Frame frame;
     frame.type = FrameType::kPing;
     frame.payload = EncodePing(opaque);
-    if (!WriteFrame(frame)) {
+    if (!QueueFrame(std::move(frame))) {
         return Fail(ErrorCode::kInternalError, "write failed");
     }
     ++m_stats.ping_sent;
@@ -1812,7 +1967,7 @@ SendResult Connection::SendSettings(const std::vector<SettingsEntry>& entries) {
     Frame frame;
     frame.type = FrameType::kSettings;
     frame.payload = EncodeSettings(entries);
-    if (!WriteFrame(frame)) {
+    if (!QueueFrame(std::move(frame))) {
         return Fail(ErrorCode::kInternalError, "write failed");
     }
     return SendResult{};
@@ -1832,7 +1987,7 @@ SendResult Connection::SendGoAway(std::uint32_t last_stream_id, ErrorCode error,
     frame.type = FrameType::kGoAway;
     frame.stream_id = 0;
     frame.payload = EncodeGoAway(last_stream_id, error, debug);
-    if (!WriteFrame(frame)) {
+    if (!QueueFrame(std::move(frame))) {
         return Fail(ErrorCode::kInternalError, "write failed");
     }
     m_goaway_sent = true;
