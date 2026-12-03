@@ -126,7 +126,7 @@
 | D5 | 真实视频数据 60 条（不生成） | 协调者 + H6 | `data/media/videos/**`、`data/douyin.db` | 60 条不同真实视频、时长 ≥10s、带音频 | 进行中（28/60） | - | 已识别 60 条 v0XX 为合成彩条并换掉；现 28 条真实拍摄（10-40s）；H6 下载补 32 条 |
 | H6 | 下载真实素材补足 60 条 | 子 agent `91fd3986` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-60-2026-12-03.md` | published=60、≥10s、画面去重 | 完成（已验收） | `59b221a7` | 我复验：60/60 ≥10s、60 首帧直方图两两 0 重复；有音轨 5（基线）、55 条 Mixkit 静音如实 |
 | H6b | 有声真实素材替换 55 条静音 | 子 agent `8b490cb7` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-audio-*` | with_audio ≥50、画面 dups=0、≥10s | 派单中 | - | 15:1x 派单：Pexels CDN/Coverr/archive.org/Pixabay 多源找带音轨素材 |
-| H7 | 直播端到端可见性验收（主播 WHIP → 观众） | 子 agent `dade3182` | `scripts/verify_live_e2e.py`、`docs/reports/live-e2e-2026-12-03.md` | 主播 WHIP connected + 3 观众 currentTime>2 + 切页不断流 | 派单中 | - | 15:2x 派单：我实测观众端可播（t=11.63），需验收主播 WHIP 是否真连上 |
+| H7 | 直播端到端可见性验收（主播 WHIP → 观众） | 子 agent `dade3182` | `scripts/verify_live_e2e.py`、`docs/reports/live-e2e-2026-12-03.md` | 主播 WHIP connected + 3 观众 currentTime>2 + 切页不断流 | 进行中（隔离 path 35/0） | - | 15:3x：隔离 path checks=35/0（主播 gUM 0→1、pc connected、三观众 12–16s）；默认 live/demo 被用户真实直播占用（2560x1600@60fps），禁止覆盖 |
 | H8 | 直播延迟只读分析（四段分解 + 改进建议） | 子 agent `e32dce1c` | `docs/reports/latency-analysis-2026-12-03.md` | 四段实测数字 + ≥6 条建议（成本/收益/风险） | 派单中 | - | 15:3x 派单：用户反馈延迟极其严重；只读，不改代码 |
 | H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent（待回 id） | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 派单中 | - | 14:2x 派单：/whip/ 分流到 8889；公网页面 WHIP 用同源 URL |
 
