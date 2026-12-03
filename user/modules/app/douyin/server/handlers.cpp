@@ -895,17 +895,23 @@ bool RunReplayCommand(const std::vector<std::string>& argv, std::string* error) 
     return true;
 }
 
-/// @brief G1：MediaMTX recordPath 的 %path 展开目录。
-/// 优先房间级 live/<session_id>（按房间推流的未来形态），回退前端当前默认的 live/demo。
+/// @brief G1：MediaMTX recordPath（.../%path/%s）的 %path 展开目录。
+/// 当前前端 WHIP/HLS 固定推 live/demo，所以 demo 目录是主路径；房间级目录
+/// live/<session_id> 保留给「按房间推流」的未来形态，两者都找不到才算无录像。
 std::vector<std::string> ReplayRecordDirs(const std::string& data_dir,
                                           std::int64_t session_id) {
     std::vector<std::string> dirs;
-    dirs.push_back(data_dir + "/media/replays/live/" + std::to_string(session_id));
     dirs.push_back(data_dir + "/media/replays/live/demo");
+    if (session_id > 0) {
+        dirs.push_back(data_dir + "/media/replays/live/" + std::to_string(session_id));
+    }
     return dirs;
 }
 
-/// @brief 收集一场直播的录制分段：开播前 10 秒内更新的 .mp4，按文件名升序（时间序）。
+/// @brief 收集一场直播的录制分段：开播后（容忍 2s 时钟抖动）写入的非空 .mp4，
+/// 按文件名升序（MediaMTX 用 %s 秒级时间戳命名，字典序即时间序）。
+/// 窗口收紧到 +2s 是为了排除上一场直播在同一 live/demo 目录留下的旧分段：
+/// 旧文件 mtime 早于本场 started_at，必须丢掉，否则会把上一场拼进本场回放。
 std::vector<std::string> CollectReplaySegments(const std::string& dir,
                                                std::int64_t started_at) {
     std::vector<std::string> segments;
@@ -915,7 +921,7 @@ std::vector<std::string> CollectReplaySegments(const std::string& dir,
     }
     const std::time_t now = std::time(nullptr);
     const long long max_age =
-        static_cast<long long>(now >= started_at ? now - started_at : 0) + 10;
+        static_cast<long long>(now >= started_at ? now - started_at : 0) + 2;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (ec) {
             break;
@@ -925,6 +931,9 @@ std::vector<std::string> CollectReplaySegments(const std::string& dir,
             continue;
         }
         if (entry.path().extension() != ".mp4") {
+            continue;
+        }
+        if (entry.file_size(file_ec) <= 0 || file_ec) {
             continue;
         }
         const auto age = std::chrono::duration_cast<std::chrono::seconds>(

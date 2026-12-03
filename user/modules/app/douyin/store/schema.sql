@@ -162,6 +162,14 @@ CREATE TABLE IF NOT EXISTS live_viewers (
 
 CREATE INDEX IF NOT EXISTS idx_live_viewers_seen ON live_viewers(session_id, last_seen);
 
+-- 直播回放（G1）：直播场次 → 结束时生成的 videos.id，一对一；EnsureLiveSchema
+-- 亦幂等补齐，兼容早于本轮创建的旧库。
+CREATE TABLE IF NOT EXISTS live_replays (
+    session_id INTEGER PRIMARY KEY,
+    video_id   INTEGER NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+
 -- 被下架的直播弹幕（L6）：只隐藏、不物理删除，保留原始弹幕用于审计/复核；
 -- message_id UNIQUE 让「同一弹幕重复下架」幂等（INSERT OR IGNORE）。
 -- EnsureLiveHideSchema 亦幂等补齐，兼容早于本轮创建的旧库。

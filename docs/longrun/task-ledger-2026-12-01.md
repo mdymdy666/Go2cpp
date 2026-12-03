@@ -82,6 +82,16 @@
 | G1 | 直播回放（录制→结束生成回放→可看） | 子 agent `1be14dca`（续做） | `server/handlers.cpp`、`store/**`、`static/app.js`、`scripts/verify_g1.py`、`/tmp/mediamtx/**` | verify_g1 ≥6/0 + G0 23/0 + camera 10/0 + U8 | 派单中（续做） | `b55e2cae`/`336ee40f` | 13:34 重派：在 store 映射 + handler 半成品上继续；勿破坏 G0 |
 | G0 | 直播真实体验修正（开播自动采集/退役占位流/badge 准确） | 子 agent `d748d3a1` | `static/app.js`、`static/styles.css`、`scripts/verify_g0.py` | verify_g0 ≥8/0 + F22/camera/U8 回归 | 完成（已验收） | `ff8dc26f` | 我复跑 23/0：开播 1.76s 自动 WHIP、默认不播占位 mp4（仅 ?demo=1）、?hls=1 无流显示「暂无画面」 |
 | G0b | 观众自动看流 + 主播刷新自动恢复 | 子 agent `e1f5b40f` | `static/app.js`、`scripts/verify_g0b.py` | verify_g0b ≥8/0 + G0/F22/U8/e2e 回归 | 派单中 | - | 13:4x 派单：观众轮询 index.m3u8 自动播；主播刷新后自动重连摄像头 |
+| H1 | 人类态模糊测试器（10 轮 × 100 行为） | 子 agent `b9a34792` | `scripts/fuzz_human.py`、`docs/reports/fuzz-human-2026-12-03.md` | 10 轮 × 100 行为 + 去重异常清单 | 派单中 | - | 12-03 14:2x 派单：停新功能，按用户要求做高压真实行为测试 |
+
+## 决策：停止新增功能，转 bug 清理（2026-12-03 14:2x，用户指令）
+
+> 用户原话：「不要再添加新的功能了」「每个测试点至少排除 10 次测试，用户每次至少进行 100 次人类态行为（不看直播跳出、自己开播取同样名字、刷视频疯狂刷新、进直播间狂发弹幕、尝试举报直播间）」。
+
+- **冻结功能包**：G1 回放、G2 评论点赞、G3 观看历史、G4 feed 分类、G5 礼物 全部暂停（G1b/G0b 已中断，半成品保留：`b55e2cae`/`336ee40f`/WIP handlers+schema）。
+- **转 bug 清理**：每个测试点 10 轮 × 每轮 ≥100 次人类态行为（含混乱/破坏性操作）；用 `scripts/fuzz_human.py` 自动执行并收集 JS 错误/HTTP 错误/白屏/状态错乱。
+- 产出 `docs/reports/fuzz-human-2026-12-03.md` 去重 bug 清单（P0–P3 + 触发序列 + 复现步骤）。
+- 修复顺序：P0 → P1 → P2；每修一条要有 10 轮复跑证据，不再加新功能。
 
 ## 决策：向「接近完整应用」补齐（2026-12-03 13:2x）
 
