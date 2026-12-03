@@ -286,4 +286,18 @@
 - commit `773d338f`（token 优先 sessionStorage、登录双写、退出清两者；index bump `v=20261203g`）。
 - 我亲自跑（公网 HTTPS，Playwright 两标签）：A 标签注入 user01 → header `@山野小食光`；B 标签注入 user02 → `@背包客阿远`；A 刷新后仍 `@山野小食光`。
 - 结论：**PASS**（两标签独立账号、刷新互不覆盖）。
+
+## 记录：观众端实时可见性实测（2026-12-03 15:5x）
+
+- 房间 45（铁馆老张 live）+ `live/demo` 活跃发布者（session b752d59b，分片 age 1.5s）时，我以观众身份 headless 打开 `#/live/45`：
+  - `src=blob:`、`currentTime=19.4`、`paused=false`、`readyState=4`、badge「LIVE · 主播画面（HLS）」；
+  - HLS 请求 `/hls/live/demo/video1_stream.m3u8` 200 且 LL-HLS blocking 持续（msn 163→165）；
+  - 0 console/page error。
+- 结论：**观众端链路正常**；用户侧「看不到」优先怀疑浏览器缓存旧 app.js（需硬刷新，版本应为 `v=20261203g`）。
+
+## 完成：H6b 60 条全部有声（2026-12-03 15:5x）
+
+- `published=60`、`with_audio=60`、`duration_ms>=10000` 60/60；60 条直方图两两 0 重复；commit `46133a92`，报告 `docs/reports/real-videos-audio-2026-12-03.md`。
+- 来源：B 站公开视频（`qn=64` 720p 带 aac）；Pexels/Coverr/Mixkit 转码版全被剥离音轨，archive.org/Commons/Pixabay 均不可达。
+- **风险（如实）**：B 站素材版权归 UP 主，仅本地演示用；发布前需换授权素材。
 - 附带：H9 新二进制把常驻 30080 搞挂，已重启（`local=200 pub=200 hls_route=200`）。
