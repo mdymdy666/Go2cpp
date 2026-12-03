@@ -1,3 +1,5 @@
+// 并发豁免（C 类，见 docs/reports/concurrency-full-audit-2026-12-03.md §C）：
+// native 线程模型（relay 固定线程），G 不可达。
 /**
  * @file relay_pipe.cpp
  * @brief `RelayPipe` 的实现：有界队列、双方向泵、写 deadline 看门狗与统计。

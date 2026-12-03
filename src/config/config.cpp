@@ -1,3 +1,5 @@
+// 并发豁免（C 类，见 docs/reports/concurrency-full-audit-2026-12-03.md §C）：
+// 依赖方向豁免：concurrency 反向依赖 config，改则循环依赖无法编译。
 /**
  * @file src/config/config.cpp
  * @brief 配置中心的实现：INI 语法、事务式热加载、监听线程与运行时绑定。

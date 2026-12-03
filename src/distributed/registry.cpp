@@ -1,3 +1,5 @@
+// 并发豁免（C 类，见 docs/reports/concurrency-full-audit-2026-12-03.md §C）：
+// 纯内存注册表，G 不可达（distributed 用独立线程）。
 /**
  * @file registry.cpp
  * @brief `ServiceRegistry` / `Registration` 的实现：租约 + 自动心跳的薄封装。

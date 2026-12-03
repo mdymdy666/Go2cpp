@@ -1,3 +1,5 @@
+// 并发豁免（C 类，见 docs/reports/concurrency-full-audit-2026-12-03.md §C）：
+// 依赖方向豁免：concurrency 反向依赖 logging，改则循环依赖无法编译。
 /**
  * @file src/logging/log.cpp
  * @brief 轻量日志实现：格式项注册表、内置 Sink、Worker 快照与 Logger 分发。

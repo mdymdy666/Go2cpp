@@ -1,3 +1,5 @@
+// 并发豁免（C 类，见 docs/reports/concurrency-full-audit-2026-12-03.md §C）：
+// 依赖方向豁免：concurrency 反向依赖 log，改则循环依赖无法编译。
 #include "go2cpp/log/log.hpp"
 
 #include <cstdarg>

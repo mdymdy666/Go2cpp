@@ -1,3 +1,5 @@
+// 并发豁免（C 类，见 docs/reports/concurrency-full-audit-2026-12-03.md §C）：
+// native 线程模型（accept + worker 线程池），G 不可达。
 /**
  * @file http_server.cpp
  * @brief `bento::HttpServer` 的实现：accept/worker 线程、请求循环与 SSE 桥接。

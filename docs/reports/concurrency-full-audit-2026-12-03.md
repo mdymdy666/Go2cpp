@@ -128,3 +128,63 @@
 - [x] 明细条数 = grep 命中行：A 69 + B 462 + C 2398 = **2929** = 基线命令剔除整行注释后的命中行（C++ 源码 2897 + 非 C++ 32；同一行多 token 见首段注）
 - [x] A/B 每处有 `file:line` + 上下文函数 + 判定理由（A 11 文件逐处、B 45 文件逐处；C 每目录有引用理由）
 - [x] 只读：仅新增本报告；未 touch 任何产品代码（工作区其余 `M` 为他人已有改动，未纳入本次提交）
+
+---
+
+## 9. 覆盖核对与最终状态（2026-12-03 19:0x 收尾）
+
+### 9.1 分母与分类总账
+
+| 类别 | 数量 | 去向 |
+|---|---|---|
+| A（危险） | 69 | **46 已修**（H16 的 6 处另计于 user）+ **19 豁免**（logging 17 + log 2，依赖方向）+ **4 误判**（leveldb_kv，IO 已在锁外） |
+| B（纯内存但 G 可达） | 462 | **369 已修**（storage 97 + base 82 + mcp 139 + user 38 + app 13）+ **93 豁免**（logging 47+17、log 10、config 18、其他 1） |
+| C（runtime 自身/native/纯内存 G 不可达） | 2366 | **目录/文件头级豁免注释**（13 个文件已加「并发豁免（C 类）」） |
+| **合计** | **2929** | 69 + 462 + 2366 = 2897（C++）+ 32（非 C++，README/CMake/go）= 2929 ✓ |
+
+### 9.2 A/B 修复批次（均可复跑）
+
+| 批 | commit | 范围 | 关键验证 |
+|---|---|---|---|
+| H16 | `5162d75a` | douyin GMP/dao/logger 6 处 | `verify_gmp 19/0`、10min soak 12/0（117 万请求 p99 7.1ms） |
+| H18 | `ac9fa956` | mcp 4 + chat logger 1（P0） | mcp 20/20、chat logger 0ms vs 旧版 TIMEOUT |
+| H19 | `249eae53` | storage A 21 处（db/queue） | 100 线程抽压 errors=0、变异 TIMEOUT 60s |
+| H21 | `4af98de6` | app/connection A 23 处 | 208/0、214597/0×3、50 线程 stress PASS |
+| 父 | `60a3928f`/`ee86bfcf` | database_pool、os/pool | 编译 + 回归 |
+| H23 | `fc327213` | storage B 97 处 | 8 测试全绿、抽压 errors=0 |
+| H24 | `1bd1dedf` | base B 82 处 | ctest 13/13、safety 9/0 |
+| H25 | `c5e48e59` | mcp B 118 处 | mcp 17/17、20 并发 20/20 |
+| H26 | `3cfa9ec5` | user B 38 处 | 三目标编译、safety 9/0、live 28/0 |
+| H28 | `cdb9bac9` | app B 13 处（含 `sync::RWMutex`） | 208/0、214597/0、85/0、stress PASS |
+
+### 9.3 C 类豁免注释（13 个文件头，已加）
+
+| 文件 | 豁免类型 |
+|---|---|
+| `src/concurrency/scheduler.cpp` | runtime 自身（park/wake/调度器本体） |
+| `src/network/hook.cpp` | runtime 自身（libc interposition） |
+| `src/debug/debug_server.cpp` | runtime 自身（只读探针） |
+| `src/bento/net/http_server.cpp` | native 线程模型（accept+worker） |
+| `src/tunnel/protocol.cpp` | native 线程模型（ucontext worker） |
+| `src/relay/relay_pipe.cpp` | native 线程模型（固定线程） |
+| `src/distributed/registry.cpp` | 纯内存，G 不可达 |
+| `src/logging/log.cpp` | 依赖方向（concurrency 反向依赖） |
+| `src/log/log.cpp` | 依赖方向 |
+| `src/config/config.cpp` | 依赖方向 |
+| `src/hash/hash.cpp` | 依赖方向 |
+| `src/platform/atomic_file.cpp` | 依赖方向 |
+| `src/error/legacy.cpp` | 依赖方向 |
+
+### 9.4 最终验证（协调者亲自跑）
+
+- `.build-gmp --target douyin` → **Built target douyin**（13 个注释改动 + 全部 A/B 修复后编译通过）
+- `verify_concurrency_safety.py --skip-soak` → **9/0**
+- `verify_live_concurrency.py` → **28/0**
+- `verify_gmp.py` → **19/0**（`gmp_100=13`、tasks=101、P99 54.5ms）
+- 30080 生产实例：**GMP**（pid 714037，`/debug/scheduler available=true`，P=4）
+
+### 9.5 结论
+
+**可改模块 A/B 已清零**（46 + 369 处修复）；**豁免模块逐条标注**（A 19 + B 93 + C 2366，含 13 个文件头注释 + 本报告明细）；**2929/2929 覆盖**；全项目编译通过。
+未覆盖/未修项如实列出：4 处 leveldb 误判无需修、93 行 B 类在依赖方向豁免模块、C 类 2366 行为 runtime 自身/native 线程模型（目录级豁免，不逐行改）。
+

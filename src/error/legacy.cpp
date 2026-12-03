@@ -1,3 +1,5 @@
+// 并发豁免（C 类，见 docs/reports/concurrency-full-audit-2026-12-03.md §C）：
+// 依赖方向豁免：concurrency 反向依赖 error，改则循环依赖无法编译。
 /**
  * @file legacy.cpp
  * @brief `go2cpp/error/legacy.hpp` 的实现：错误图遍历、深链安全析构与消息展平。

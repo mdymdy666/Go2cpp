@@ -1,3 +1,5 @@
+// 并发豁免（C 类，见 docs/reports/concurrency-full-audit-2026-12-03.md §C）：
+// runtime 自身实现（libc IO interposition，park/wake 的落地层），同步原语的实现方。
 /**
  * @file network/hook.cpp
  * @brief libc IO 函数的 interposition 实现：GMP「同步写法、异步执行」的落地层。

@@ -1,3 +1,5 @@
+// 并发豁免（C 类，见 docs/reports/concurrency-full-audit-2026-12-03.md §C）：
+// runtime 自身实现（park/wake/调度器本体），改用它自己的 sync 会自引用循环。
 /**
  * @file scheduler.cpp
  * @brief GMP 调度器的完整实现（P/M/G 管理、窃取、park/wake、sysmon）。

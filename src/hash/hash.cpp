@@ -1,3 +1,5 @@
+// 并发豁免（C 类，见 docs/reports/concurrency-full-audit-2026-12-03.md §C）：
+// 依赖方向豁免：concurrency 反向依赖 hash，改则循环依赖无法编译。
 /**
  * @file hash.cpp
  * @brief `hash` 模块的编译单元：头文件自包含检查 + 模块 link target 锚点。

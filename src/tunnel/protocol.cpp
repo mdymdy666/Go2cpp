@@ -1,3 +1,5 @@
+// 并发豁免（C 类，见 docs/reports/concurrency-full-audit-2026-12-03.md §C）：
+// native 线程模型（ucontext worker），G 不可达。
 /**
  * @file protocol.cpp
  * @brief 隧道协议载荷编解码 / 子域名校验与随机生成。

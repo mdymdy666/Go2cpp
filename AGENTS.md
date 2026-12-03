@@ -175,6 +175,9 @@ Context / Reproduction / Root cause / Fix / Verification（命令+数字）
    它们属于**合法豁免**：保留 std 原语不是偷懒，是依赖方向约束。
    同理，任何**被 concurrency 依赖**的模块都不得引入 sync/concurrency 依赖
    （判断方法：`grep -rn '#include "go2cpp/concurrency' src/<module> include/go2cpp/<module>` 为空才可改）。
+5. **C 类 runtime 自身实现**：`src/concurrency/`、`src/network/hook.cpp`、`src/debug/`、`src/bento/`（native 线程模型）、
+   `src/tunnel/`、`src/relay/`、`src/distributed/` 保留 std 原语属合法豁免——它们就是 park/wake 与线程模型的实现方，
+   改成基座 sync 会自引用循环。这些目录/文件头部已加「并发豁免（C 类）」注释，明细见 `docs/reports/concurrency-full-audit-2026-12-03.md`。
 
 任何「我认为短」不等于「不会 park」——**判据是：临界区内是否可能调用 hook 接管点/基座阻塞 API**。
 
