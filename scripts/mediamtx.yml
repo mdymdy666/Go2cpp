@@ -1,0 +1,22 @@
+logLevel: info
+rtsp: no
+srt: no
+webrtc: yes
+webrtcAddress: 127.0.0.1:8889
+webrtcAllowOrigins: ['*']
+webrtcLocalUDPAddress: 127.0.0.1:8189
+webrtcLocalTCPAddress: 127.0.0.1:30003
+webrtcAdditionalHosts: [127.0.0.1, 8.148.80.173]
+rtmp: yes
+rtmpAddress: 127.0.0.1:1935
+hls: yes
+hlsAddress: 127.0.0.1:8888
+hlsAllowOrigins: ['*']
+hlsVariant: lowLatency
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsAlwaysRemux: yes
+hlsDirectory: /UserData/CodexWorkSpace/Go2cpp/user/modules/app/douyin/data/media/live
+paths:
+  all_others:
+    overridePublisher: no

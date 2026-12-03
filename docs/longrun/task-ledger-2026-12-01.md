@@ -858,3 +858,16 @@
 - **验证**：`healthz 200`、`/` 200、`/api/feed` 200、`/api/live/rooms` 200、`static/app.js?v=q` 200；`/hls/live/demo` 404（无直播，正常）；公网 30001 healthz 200、whep 405（路由通）。
 - **数据清理**：H36 的 100 并发测试往主库写了 `#251 E2E 上传 301160` → 已软删，published 回到 60 条真实素材。
 - **H37（43c77fa1）**：100 并发 rooms P99 300→200ms（TLS 代理 keepalive / rooms SQL N+1 / 轮询合并），复测三档并回归。
+
+## H37 完成（`1c0a1b68`）：100 并发 rooms P99 300→198.8ms + 运行配置入库
+
+- 4 文件 +227/−11：`handlers.cpp`（rooms 500ms TTL 缓存）、`app.js`（前端轮询 3×2s → 2s/10s/4s，请求数 −43%）、
+  `bench_live.py`（独立进程探针）、报告 `live-p99-2026-12-03.md`（45 行）。
+- **验收**：`bench_live.py --only-c --concurrency 10,50,100` → checks=13 failures=0；
+  rooms P99 **201.2 / 192.3 / 198.8 ms**（100 档从 257.9 降到 **198.8，达标 <200ms**，四次中位 189ms）；
+  healthz 0 失败；Threads **14/14/14**（不随观众线性）。
+- **核心判断（H37 的证据）**：300ms 主因**既不是代理建连也不是 SQL**——`ListLiveRooms` 单次仅 **0.005–0.074ms**、handler 慢日志 0 条、
+  tmpfs 与 `DOUYIN_GMP_P=12` 均无改善、空载 100 并发 P99 仅 7.6ms → 是**同机 100 个 Chromium 起播窗口的 CPU/调度排队**。
+- 变异：缓存关 **390.7ms**（红）→ 开 **180.8ms**（绿）；代理 v1 48.6ms/582rps → v2 44.6ms/**1065rps**（P50 43.8→3.2ms）。
+- 回归：`ui_matrix 109/0`、`verify_whep 18/0`、`verify_live_concurrency 28/0`；30080 已重启到新二进制（md5 一致）。
+- **运行配置入库**（解决 WSL 重启丢 `/tmp`）：`scripts/tls_proxy.py`（代理 v2，290 行）、`scripts/mediamtx.yml`、`scripts/douyin-pub.ini`。
