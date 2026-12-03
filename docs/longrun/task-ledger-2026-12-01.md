@@ -317,3 +317,17 @@
 - **根因**：douyin 的并发模型是 **bento HttpServer 的 accept 线程 + worker 线程池**
   （`http_server.hpp` 的 `Blocking` 模型），**不是 go2cpp Scheduler（GMP）**，所以进程内没有
   可注册的 scheduler 组件——GMP 总览只能看基座文档/代码，或另写一个用 Scheduler 的示例。
+
+## 决策：用 Go2Cpp 基座（GMP + hook）重构 douyin（2026-12-03 16:3x，用户指令）
+
+> 用户原话：「尝试使用 go2cpp 基座能力重构整个 douyin」「我做了这么久的基座，结果像你们这种傻鸟 agent 用都不用」。
+
+- **承认的问题**：douyin 用 bento `HttpServer` 的 Blocking 模型（1 accept + 8 std::thread worker，进程 14 线程）；
+  GMP Scheduler 未使用（`/debug/scheduler` = available:false）、hook 加载但无线程池可 park、storage/network/tunnel 基本没用。
+- **正确姿势**：`Scheduler` 里 spawn accept G + 每连接 spawn 一个 G；G 内同步写 `Socket::recv/send`，
+  由 hook（`src/network/hook.cpp`）自动 `O_NONBLOCK` + epoll + park——这是基座设计意图。
+- **路线（分阶段，可回滚）**：
+  1. Stage 1（H12）：HTTP 连接层换成 GMP（新增 `server/gmp_http_server.*`，`--gmp` 开关，handler/router 不动），
+     独立 30199 与 30080 对比；**验收硬证据**：`/debug/scheduler` 的 p/m/runqueue 数字 + 100 并发下线程数不随连接增长 + P99 不劣化。
+  2. Stage 2（后续）：store 层对齐基座 storage；Stage 3：媒体/SSE。
+- **纪律**：不破坏 30080；先 PoC 验收再切换默认。
