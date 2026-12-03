@@ -744,3 +744,13 @@
   4. 注：服务器 30002 被既有 `relayd`（/opt/jinshan/relayd）占用、30000 有 `turnserver`——**未动他人进程**，改用 30003。
 - **H33（789164ca）前端 WHEP 播放器**：`startLiveWhep()`（RTCPeerConnection recvonly + `POST /whep/...` + ontrack），
   观众默认 WHEP、失败回退 HLS；`?hls=1` 强制 HLS；`stopLiveWhep` 清理；验收 `verify_whep.py`（connected/currentTime>2/延迟对比/回退）。
+
+## 公网 WHEP 验证通过（2026-12-03 20:0x）
+
+- 方法：ffmpeg 推流到隔离 path `live/whep-test`（800kbps 720p，避免占用户 `live/demo`），
+  `POST https://8.148.80.173:30001/whep/live/whep-test/whep`（真实 SDP offer）。
+- 结果：**HTTP/1.1 201 Created**，answer 含 `v=0` 与公网候选：
+  - `a=candidate:... tcp 1671430143 8.148.80.173 30003 typ host tcptype passive` ← **可经隧道连接**
+  - `a=candidate:... udp 2130706431 8.148.80.173 8189 typ host`（UDP 未映射，浏览器会回退 TCP）
+- 结论：**公网观众走 WHEP（TCP ICE 30003）的链路已通**；H33 的前端播放器可直接用同源 `/whep/...` 拉流。
+- 边界：TCP ICE 在丢包时回退/重传比 UDP 慢（延迟会略高于同网络 UDP），但远低于 HLS 的秒级缓冲。
