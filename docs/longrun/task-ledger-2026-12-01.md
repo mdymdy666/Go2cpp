@@ -1025,3 +1025,13 @@ o-letsencrypt）、一直自签。
   `#/user/999999` 显示「用户不存在」、有效 id 跳 `#/profile/:id`。
 - 遗留：报告 `docs/reports/fuzz-user-2026-12-03.md` 最后三项回归（fuzz_human/ui_matrix/e2e/verify_whep）单独提交，不碰 app.js。
 - **H41（`fef33234`）已解冻**：H40 提交后工作区干净，H41 开始改 `app.js`（删 `syncAuthAcrossTabs` + token→sessionStorage + 账号缓存分区 + bump v=w）。
+
+## H40 最终验收（`daa7da99` + `21f338ec`，2026-12-04 00:3x）
+
+- `fuzz_user` → **checks=53 failures=0**（改前红：草稿 API `own=404 other=404 guest=404`、`#/drafts` 12s 超时）。
+- 变异：DAO 去掉 `v.author_id=?` → `own ids` 与 `other ids` 相同（越权暴露）FAIL → 还原 `checks=5 failures=0`。
+- `fuzz_human 10×100` → `state_issues=0 FAILURES=0`。
+- `ui_matrix` → **109/0**；`e2e` → **0/0/0**（BASE=**30199**，因 30198 被并行 H41 的实例占用）。
+- `verify_whep` → **18/0**。
+- 报告 `docs/reports/fuzz-user-2026-12-03.md` 压缩到 **69 行**（≤85），`21f338ec`。
+- 备注：H40 在 `syncAuthAcrossTabs` 里加的 dirty-form 分支（8 行）由 H41 直接删除（多标签隔离后不存在跨标签重渲染）。
