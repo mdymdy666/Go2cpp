@@ -88,7 +88,7 @@
 | H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent `56c0bb14` | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 中断（改动已提交） | `3e2ec969`/`b3e1401e`/`42b676d2` | 14:3x 中断让位 H4；TLS 代理 /whip 分流 + 前端同源 WHIP URL 已提交，验收未跑 |
 | H4 | 开播流程照抄抖音（准备页→点开始才请求摄像头） | 子 agent `4b6d0409` | `static/app.js`、`scripts/verify_h4.py` | verify_h4 ≥8/0 + G0/H2/F22/U8 回归 | 完成（已验收） | `fbe50ae9` | 20/0：进房不请求摄像头（gum calls=0）、点开始才采集并建房、失败留开播页 |
 | H1 | 人类态模糊测试器（10 轮 × 100 行为） | 子 agent `b9a34792` | `scripts/fuzz_human.py`、`docs/reports/fuzz-human-2026-12-03.md` | 10 轮 × 100 行为 + 去重异常清单 | 完成（已验收） | `1b7dc8dc` | 运行期 0 错误；状态缺陷 3：P1 幽灵直播间（live_now=113）、P2 同主播多开、P3 已看列表跨账号 |
-| H5 | 修 P1 幽灵直播间（结束条件严格化） | 子 agent `3a5f4a6c` | `static/app.js`、`server/handlers.cpp`、`store/**`、`scripts/fuzz_human.py`（必要时） | 刷新不结束 + 显式结束 + 100 分钟无动静才结束；fuzz live_now ≤2 | 派单中（已纠偏） | - | 14:4x 纠正：删除离房结束；仅「主播点结束」或「100 分钟无动静」才结束 |
+| H5 | 修 P1 幽灵直播间（结束条件严格化） | 子 agent `3a5f4a6c` | `static/app.js`、`server/handlers.cpp`、`store/**`、`scripts/fuzz_human.py`（必要时） | 刷新不结束 + 显式结束 + 100 分钟无动静才结束；fuzz live_now ≤2 | 完成（已验收） | `ce0908e1` | 我复跑 verify_h4 26/0（开播不采集/切页不停播/720p@30）；顺带发现并发 C27 console error 待查 |
 
 ## 决策：直播结束条件（2026-12-03 14:4x，用户明确）
 
@@ -142,7 +142,8 @@
 | H6 | 下载真实素材补足 60 条 | 子 agent `91fd3986` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-60-2026-12-03.md` | published=60、≥10s、画面去重 | 完成（已验收） | `59b221a7` | 我复验：60/60 ≥10s、60 首帧直方图两两 0 重复；有音轨 5（基线）、55 条 Mixkit 静音如实 |
 | H6b | 有声真实素材替换 55 条静音 | 子 agent `8b490cb7` | `data/media/videos/**`、`data/douyin.db`（备份后）、`docs/reports/real-videos-audio-*` | with_audio ≥50、画面 dups=0、≥10s | 派单中 | - | 15:1x 派单：Pexels CDN/Coverr/archive.org/Pixabay 多源找带音轨素材 |
 | H7 | 直播端到端可见性验收（主播 WHIP → 观众） | 子 agent `dade3182` | `scripts/verify_live_e2e.py`、`docs/reports/live-e2e-2026-12-03.md` | 主播 WHIP connected + 3 观众 currentTime>2 + 切页不断流 | 完成（已验收） | `29804045` | 我复跑默认 path：35 checks/1 failure（唯一 failure 是脚本自身公网 HLS 的 TLS 校验，产品链路 34 项全 PASS） |
-| H8 | 直播延迟只读分析（四段分解 + 改进建议） | 子 agent `e32dce1c` | `docs/reports/latency-analysis-2026-12-03.md` | 四段实测数字 + ≥6 条建议（成本/收益/风险） | 派单中 | - | 15:3x 派单：用户反馈延迟极其严重；只读，不改代码 |
+| H8 | 直播延迟只读分析（四段分解 + 改进建议） | 子 agent `e32dce1c` | `docs/reports/latency-analysis-2026-12-03.md` | 四段实测数字 + ≥6 条建议（成本/收益/风险） | 完成（已验收） | `d7208b7d` | 56 行：本地 0.78s、公网 1.1-1.4s、现网 5s+（11.5Mbps vs 2.6Mbps + part 漂移）；7 条建议 |
+| H9 | 本地实时 HLS + 并发 console error | 子 agent（待回 id） | `server/handlers.cpp`（/hls 反代）、`static/app.js`、`scripts/verify_live_concurrency.py` | 本地实时播放 + 并发 28/0 + e2e 回归 | 派单中 | - | 15:4x 派单：H8 建议 2/3 + 查 C27 |
 | H3 | WHIP 信令走 HTTPS 同源代理 | 子 agent（待回 id） | `scripts/tls_whisper_proxy.py`、`static/app.js`、`scripts/verify_h3.py` | verify_h3 ≥6/0 + h2 24/0 + 公网 200 | 派单中 | - | 14:2x 派单：/whip/ 分流到 8889；公网页面 WHIP 用同源 URL |
 
 ## 决策：停止新增功能，转 bug 清理（2026-12-03 14:2x，用户指令）
