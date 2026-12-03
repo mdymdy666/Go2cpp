@@ -781,3 +781,19 @@
   比 H8 的 WHIP 0.775s 高 ~1.3s（待 A/B 定论）。并发瓶颈 = 2s×3 接口轮询（1.5N req/s）+ `/hls` 反代每请求新建 TCP +
   `GET /api/live/rooms` 的 `SweepStaleLiveSessions` 写锁。
 - **H34（37720cf7）**：给 `bench_live.py` 加 `--ingest rtmp|whip|both`，同窗口 A/B，抓 `EXT-X-GAP` 证据，定论 1.3s 差异来源。
+
+## H34 入站 A/B 定论（`905abedf`）：1.3s 差异不成立
+
+- `scripts/bench_live.py` 加 `--ingest rtmp|whip|both`（+383 行）+ 报告 `live-latency-ab-2026-12-03.md`（45 行）。
+- **两轮同窗口 A/B**（720p@30、30193、workers=64、8 样本）：
+  - 轮 1：RTMP **1889.4ms** / WHIP **2050.1ms**；
+  - 轮 2：RTMP **2045.5ms** / WHIP **2045.2ms**（Δ +0.3ms）；
+  - `hls.latency` 2085 vs 2082（Δ −3ms）。
+- **结论**：入站方式**不造成** 1.3s 差异；`EXT-X-GAP` 两组均有 6 段（MediaMTX 流启动共同行为），**不是主因**。
+- **H8 的 0.775s 未复现**（`--hls-sync-count 1` 仍 2019ms）；候选原因（如实列出，未定论）：
+  1. **播放器 `hlsConfig`**：当前 app.js 是 `liveSyncDurationCount:2 / maxBufferLength:6 / backBufferLength:0 / maxLiveSyncPlaybackRate:1.5`
+     （父 agent 20:0x 为降卡顿改的）；H8 测量时是 `{}`（hls.js 默认）——**这是最可疑的差异源**；
+  2. MediaMTX part 漂移 0.2→0.265s；
+  3. H8 的墙钟口径差异。
+- **WHIP 推流必须 `setCodecPreferences(H264)`**：默认协商 VP8 会让 MediaMTX HLS muxer 直接销毁（`unsupported codec`）。
+- **下一步**：H33 的 WHEP 播放器落地后，HLS 延迟不再是观众主路径（WebRTC 300–500ms）；若仍需压 HLS，再做「播放器配置二分」。
