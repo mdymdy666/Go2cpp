@@ -559,3 +559,13 @@
 已修：H16 6 + H18 5 + H19 21 + H21 23 = **55 / 69**。
 剩余：`src/os/pool.cpp:332`（cv.wait，可改）、`src/log/log.cpp:96/113`（stderr flush，豁免：依赖方向）、`src/logging` 17（豁免）。
 → **可改模块剩余仅 `src/os/pool.cpp` 1 处**。
+
+## A 类收尾（`ee86bfcf`）+ B 类 storage 批（H23，2026-12-03 18:2x）
+
+- `src/os/pool.cpp` 的 `Slot`（`SubmitAndWait` 等待）换成 `go2cpp::sync::Mutex/ConditionVariable`（`ee86bfcf`），编译通过。
+- **A 类可改模块已清零**：已修 = H16 6 + H18 5 + H19 17 + H21 23 + os/pool 1 = **52 处**；
+  剩余 17 处为**豁免**：`src/logging/log.cpp` 17（依赖方向：concurrency 反向依赖）+ `src/log/log.cpp` 2（同）；
+  `src/storage/leveldb_kv.cpp` 4 经 H19 复核**误判**（IO 已在锁外）。
+- **H23（2cb25e21）B 类 storage 批**：H17 报告的 storage B 类约 100 行（db/kv/leveldb_kv/memcache/orm/queue/watch）→ 换 `go2cpp::sync::Mutex`；
+  验收：编译 + storage 单测（db_test PASS/queue_test 59209）+ 100 线程抽压 + `verify_concurrency_safety 9/0` + `verify_live_concurrency 28/0`；
+  变异用「grep 无 std::mutex」作证据（B 类当前纯内存，无死锁红绿）。
