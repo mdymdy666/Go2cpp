@@ -1057,3 +1057,11 @@ o-letsencrypt）、一直自签。
   最多 3 次指数退避；全失败 → `failCameraPublish('推流已断开，请重新点击开播')` 且 badge 变红；另加 10s 兜底心跳；
   新 `verify_publish_recovery.py`（断流→自动恢复 / 3 次失败→明确降级）。
 - 隔离：30196 + `/var/tmp/douyin-h42` + `live/h42`；不动 30080/MediaMTX/代理/隧道。
+
+## 断流恢复的潜在阻塞：overridePublisher=no（2026-12-04 00:4x）
+
+- 现状：/tmp/mediamtx/mediamtx.yml 的 paths.all_others.overridePublisher: no。
+- 影响：断流后前端**无法用新的 WHIP 顶替**旧 publisher（MediaMTX 拒绝），只能等旧 session 的 ICE 超时（约 30s）自行关闭。
+- 因此 H42 的重连**首选 ICE restart**（同一 WHIP resource 重协商，不触发 override）；
+  若 MediaMTX 不支持，需要在**用户不直播的窗口**把 overridePublisher 改为 yes 并重启 MediaMTX，前端才能用「重建 WHIP」兜底。
+- 当前 MediaMTX 上**正有用户直播**（session b395d52a publishing live/demo，00:44 起），本轮**不得重启 MediaMTX**。
