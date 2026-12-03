@@ -602,3 +602,12 @@
   `include/go2cpp/storage/{db,kv,memcache,orm}.hpp`；未提交。
 - 推送：GitHub 连续 502/408（`ab57e6ac` 起本地积压），本地 commit 均成功，恢复后统一推。
 - **30080 决策**：保持 bento，等 H22 验收通过再切（`ab57e6ac` 已记录）。
+
+## B 类 storage 批完成（H23 `fc327213`）+ H24 基础库批（2026-12-03 18:2x）
+
+- 提交 `fc327213`（15 文件 +163/−103）：`src/storage` 7 文件 **97 处**锁换 `go2cpp::sync::Mutex`；cmake 3 处补 `go2cpp_sync`；报告 `concurrency-b-storage-2026-12-03.md`（32 行）。
+- 验收（H23 自测）：8 个 storage 测试全绿（`db PASS`、`queue 59209`、`kv 2563164`、`memcache 574`、`audit 62`、`cross 1872`、`leveldb 8304`、`orm all passed`）；
+  100 线程 ×100 ops ×3 轮 `errors=0`；`verify_concurrency_safety` 9/0；`verify_live_concurrency` 28/0。
+- **复核出 4 处 H17 误标 B 的锁内 IO**：`memcache::Set`（锁内 `kv_->Put` 写穿）、`kv::Flush/Close`（锁内 SST 写盘+fsync+unlink）、`GroupSync`（锁内 `FlushBuffer`）、`ReleaseAll`（锁内 close）→ 全部按 A 处理（sync::Mutex）。
+- 未换（如实）：`watch.cpp q_mu_` 4 处（`std::condition_variable::wait` 只接受 `unique_lock<std::mutex>`）、`orm Migration` 7 处（`std::recursive_mutex`，sync 无递归版）。
+- **H24（cacee0e2）B 类基础库批**：`src/os`（channel 25/mq 9/pool 10/pty 9）+ `src/metrics` 15 + `json/conversion` 4 + `math/rand` 17 + `reflect/type` 8 + `tools/control_flow` 10；先 grep 确认无反向依赖，保留 cv/thread/atomic。
