@@ -981,3 +981,25 @@ o-letsencrypt）、一直自签。
 - 目标：草稿箱最小可用（列表 + 继续发布 + 删除，权限仅本人），并补 `#/user/:id` 兜底、慢网深挖。
 - 设备侧（用户实际使用）仍在排查：证书已装（锁图标）、摄像头权限显示「开启」，但真实推流仍报「摄像头连接失败」；
   等用户 Console 的 `getUserMedia` 结果（`OK`/`NotAllowedError`/`NotFoundError`/`NotReadableError`）定位。
+
+## 事故：TLS 代理四个回归导致推流/观看全挂（2026-12-04 00:0x–00:2x，`fa0dbe1d` 修复）
+
+- **现象**：真实 Chrome 点「摄像头开播」/「屏幕共享开播」持续失败（Console：`POST /whip/live/demo/whip 404`）；
+  观众端 HLS 报 `manifestLoadError`（「暂无画面」）。
+- **根因（四个叠加）**：
+  1. 代理**没剥离 `/whip`、`/whep` 前缀**（MediaMTX 端点是 `/<path>/whip`）；
+  2. 代理**不转发 POST body**（SDP 丢失，MediaMTX 收到空体 → 400/EOF）；
+  3. 代理**每连接只 pick 一次上游 + 浏览器 keep-alive 复用** → 页面加载那条连接的后续 WHIP 请求被发给 **30080（douyin）** → 404
+     （`accept.log` 证实 Chrome 只建了 1 个连接）；
+  4. 代理**没剥离 `/hls` 前缀** → 有流时 m3u8 仍 404。
+- **来源**：22:20 WSL 重启后，我为恢复服务栈**重写了** `/tmp/douyin-tls/tls_proxy.py`，简化版丢了 H37 v2 的这些逻辑
+  （H37 的 v2 本来是对的，且未入库 → 丢在 `/tmp` 里随重启一起丢）。
+- **修复**：按 H37 v2 语义重写并入库 `scripts/tls_proxy.py`（剥离三前缀 / 转发 body / OPTIONS 204+CORS / `Connection: close` / `ALPN=http/1.1`）。
+- **验证**：`healthz`/`index` 200；`GET /whip` 405（路由命中）；`POST /whip` 带完整 SDP → **201**；
+  headless 真实流程（user02 + 房间 51 + fake camera）→ `publishState=live`、`pcState=connected`、badge `LIVE`；
+  隔离推流 `live/hlschk` 的公网 `/hls/live/hlschk/index.m3u8` → **200**（1280×720@30）。
+- **防复发（必须做）**：
+  1. **运行配置全部入库**（`scripts/tls_proxy.py`、`scripts/mediamtx.yml`、`scripts/douyin-pub.ini`、`scripts/gen_public_cert.sh`）；
+  2. 启动脚本入库 + 一条命令重建（避免 WSL 重启后手写再丢逻辑）；
+  3. 加 `verify_stack.sh` 冒烟：healthz / index / `/whip` GET 405 / 有流时 `/hls` 200。
+- **H40（`460ae8ef`）草稿箱**仍在进行（dao/handlers/app.js/index.html 有改动）。
