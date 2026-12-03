@@ -390,3 +390,12 @@
   1. `verify_h10` 的 `C_guest_grows_on_own_feed`：确定性推荐流下 guest 两次加载已看集合可能完全重合 → 断言不可达；我改为「guest 至少 1 条已看」并加注释，重跑 **31/0**；
   2. `verify_live_viewers`：连续跑会触发登录限流 `429 rate_limited`（5 次/分钟）→ 失败是环境（H15 已知，靠重启服务清限流）；A15 在副本 DB 缺失时 SKIP 不计 failure。
 - GMP SSE 缺口结论（H15）：全前端 `EventSource` 0 命中（`app.js:3291/3406` 为轮询），`/api/live/:id/events` 无调用方 → **不需要补**，仅记录。
+
+## 线 2 修复进度：A 类 6 处已编译（H16，2026-12-03 17:0x）
+
+- H16 已改完并在 `.build-gmp` 编译通过：`gmp_http_server.cpp:271`（写锁换 `go2cpp::sync::Mutex`，锁只包 `Dispatch`，静态文件移出锁）、
+  连接表锁/CV、`bento_adapter.cpp:157`、`dao_social.cpp` 4 处懒建/节流锁、`web_server_full/logger.cpp`；未动 `main.cpp`（H13 独占）。
+- 已验证：`verify_concurrency_safety.py --skip-soak` → 9/0（100 并发 95ms；慢 DB 注入 1.8s 下 healthz max 1.3ms）；
+  `verify_live_concurrency.py`（`U26_BIN` 指向 `.build-gmp`）→ 28/0；`verify_h10` → 31/0。
+- **变异（关键证据）**：把 `gmp:271` 写锁回退 `std::mutex` → `checks=9 failures=4`（healthz 5003ms、写请求全 5s 超时）→ 还原重编。
+- 阻塞：`verify_gmp.py` 需 30199，被 H13 的 30min soak（`/var/tmp/douyin-soak`，16:49–17:19）占用；已建议换 30197 或等结束。
