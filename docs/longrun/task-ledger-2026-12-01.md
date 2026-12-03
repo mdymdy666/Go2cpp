@@ -689,3 +689,20 @@
   - **脚本**：`case_live_room` 主播开播后自动点 `#liveCameraBtn`（headless 假摄像头）；观众场景把 `/hls/` 404 归为测试环境（只判「进房不白屏 + 有弹幕输入框」），HLS 状态如实附证据。
 - **复跑 `ui_matrix.py` → 109 checks / 0 failures / 0 known_issues**（13 截图）。
 - 结论：**GMP 切换未引入 UI 功能回归**；此前的 4 项全部是数据缺失与测试环境假设。
+
+## GMP 生产切换后的全量回归（2026-12-03 19:2x，协调者亲自跑）
+
+| 回归项 | 结果 |
+|---|---|
+| `e2e_flow.py` | **CONSOLE_ERRORS 0 / PAGE_ERRORS 0 / HTTP_ERRORS 0** |
+| `ui_matrix.py` | **109 checks / 0 failures / 0 known_issues**（13 截图） |
+| `verify_live_concurrency.py` | **28 / 0** |
+| `verify_concurrency_safety.py --skip-soak` | **9 / 0** |
+| `verify_gmp.py` | **19 / 0**（`gmp_100=13`、tasks=101、P99 54.5ms） |
+| `verify_h10.py` | **31 / 0** |
+| `.build-gmp --target douyin` | Built（0 error） |
+| 30080 生产 | GMP（pid 714037，`/debug/scheduler available=true`，P=4） |
+
+- 结论：**30080 切换到 GMP + H22 内存泄漏修复后，全量功能回归零失败**。
+- 唯一需要补的是数据（60 条视频标签，已补）与测试环境假设（无直播流时观众 HLS 404，已按环境处理）。
+- 待办：H31 基座使用度审计报告（douyin 各层用了哪些基座模块、还剩什么没接、哪些不该接）。
