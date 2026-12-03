@@ -399,3 +399,15 @@
   `verify_live_concurrency.py`（`U26_BIN` 指向 `.build-gmp`）→ 28/0；`verify_h10` → 31/0。
 - **变异（关键证据）**：把 `gmp:271` 写锁回退 `std::mutex` → `checks=9 failures=4`（healthz 5003ms、写请求全 5s 超时）→ 还原重编。
 - 阻塞：`verify_gmp.py` 需 30199，被 H13 的 30min soak（`/var/tmp/douyin-soak`，16:49–17:19）占用；已建议换 30197 或等结束。
+
+## 决策变更：专项并发隐患 100% 覆盖（2026-12-03 17:3x，用户指令）
+
+> 用户原话：「先专心先修复并发隐患，转变定时任务，100% 代码都要覆盖这个点，完成后自行停止」。
+
+- **暂停**：线 1（GMP 默认化，H13 的 soak 跑完即止，不再推进切换）、线 3（已收尾）。
+- **定时任务转向**：`schedule-e310abfe` 的 prompt 改为唯一任务「并发隐患 100% 覆盖修复」；
+  完成条件 = A/B 清零 + C 类全部有豁免注释 + 报告与 grep 计数一致 + 全项目编译通过 → **自行 `active=false` 停止**。
+- **覆盖范围**：`src/**`、`include/**`、`mcp/**`、`user/**`、`tools/**`、`examples/**`；
+  原语集合含 `std::mutex/recursive_mutex/timed_mutex/condition_variable*/lock_guard/unique_lock/scoped_lock/shared_mutex/thread/jthread/async/future/promise`。
+- **判定**：A 危险（G 内持锁可能 park）必须改基座；B 待确认清零；C 豁免（基座自身/纯内存/独立进程）必须在代码注释写理由。
+- **硬校验**：`grep -rEn` 命中行数与审计报告条数一致（无遗漏）。
