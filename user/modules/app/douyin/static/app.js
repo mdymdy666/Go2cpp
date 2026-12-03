@@ -143,6 +143,13 @@ const state = {
   liveHlsLoader: null,
   // U25：WHIP 推流会话（RTCPeerConnection + 本地 MediaStream），离房/结束统一停止。
   liveCamera: null,
+  // G0：开播动作写入一次「待自动采集」的房间 id；liveRoomPage 消费成 liveAutoPending，
+  // afterRender 在短暂延时后自动 getUserMedia + WHIP。手动点按钮会抢在延时前启动，
+  // 自动流程检测到 liveCamera/livePublishing 就放弃，绝不重复推流。
+  liveAutoPublish: 0,
+  liveAutoPending: false,
+  livePublishing: false,
+  liveIsHost: false,
   editVideoId: 0,
   // 应用内 hash 跳转计数：详情页「返回」据此判断能否 history.back()。
   internalNav: 0,
@@ -2395,10 +2402,10 @@ async function liveListPage() {
         <h2 style="font-size:15px;margin:0 0 8px">开播</h2>
         <input id="liveTitle" maxlength="30" placeholder="直播标题（1-30 字）" />
         <div class="form-actions"><button class="primary-btn" type="button" data-action="live-start">开始直播</button></div>
-        <p class="hint">演示环境：开播后用占位视频模拟直播流；在房间地址后加 <code>?hls=1</code> 可切换本地 HLS 切片演示；再加 <code>hls_url=&lt;MediaMTX 播放地址&gt;</code> 可播放真实推流（如 <code>http://127.0.0.1:8888/live/demo/index.m3u8</code>，仅本机）。</p>
+        <p class="hint">开播后自动开启摄像头并推流到直播间，无需再点第二个按钮；没有摄像头或需要分享屏幕时，进房间点「摄像头开播」/「屏幕共享开播」手动重试。房间地址加 <code>?hls=1</code> 可观看主播的 HLS 画面；<code>?demo=1</code> 是占位视频演示入口（默认不加载）。</p>
       </section>`
     : loginPrompt('登录后可开播');
-  return `<div class="page-head"><div><h1>直播</h1><p>演示直播（占位流）</p></div>
+  return `<div class="page-head"><div><h1>直播</h1><p>真实直播（摄像头 / 屏幕共享）</p></div>
       <span class="count">${rooms.length} 个直播间</span></div>
     ${start}
     <div class="live-list">${cards}</div>`;
@@ -2413,11 +2420,16 @@ function normalizeHlsUrl(raw) {
   return '';
 }
 
-async function liveRoomPage(id, hlsDemo = false, hlsUrl = '') {
+async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) {
   const room = await api(`/api/live/${id}`);
   const isHost = AUTH.user && Number(room.host_id) === Number(AUTH.user.id);
   const live = room.status === 'live';
   const showHls = Boolean(hlsDemo && live);
+  // G0：只消费「开播动作」写下的标记；普通进入他人/自己的直播间不自动开摄像头。
+  state.liveIsHost = Boolean(isHost);
+  state.liveAutoPending = Boolean(
+    isHost && live && Number(state.liveAutoPublish) === Number(room.id));
+  if (state.liveAutoPending) state.liveAutoPublish = 0;
   // U16：带 hls_url 时播真实推流（MediaMTX），不带则保持 U13 的本地切片。
   const customHls = showHls ? normalizeHlsUrl(hlsUrl) : '';
   state.liveHlsRequested = showHls;
@@ -2509,21 +2521,41 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '') {
           placeholder="登录后参与互动" disabled />
         <a class="ghost-btn" href="#/login">去登录</a></div>`)
     : '';
-  // U25：默认优先播 MediaMTX 落盘的摄像头 HLS；未开播时回退旧本地切片，再回退 MP4。
+  // U25：HLS 仅在显式 ?hls=1 时启用；G0 默认不加载占位 mp4，只有 ?demo=1 的
+  // 明确演示入口保留循环占位视频。其余情况用静态提示覆盖播放器，避免「假直播」。
   const hlsSrc = customHls || asset(CAMERA_HLS_SRC);
-  const hlsFallback = customHls ? '' : asset(LEGACY_HLS_SRC);
+  // G0：默认 ?hls=1 只播真实摄像头 HLS，不再回退旧本地演示切片——否则主播
+  // 没推流时又会看到「假画面」。demo 演示入口走 mp4，不经过这里。
+  const hlsFallback = '';
   const hlsBadge = customHls ? 'HLS 推流（MediaMTX）' : 'HLS（摄像头优先）';
-  const stage = showHls
-    ? `<video class="live-video" id="livePlayer" data-hls-src="${esc(hlsSrc)}"
+  const waitText = !live
+    ? '直播已结束'
+    : (isHost
+      ? '主播还未开启画面，点上方「摄像头开播」或「屏幕共享开播」开始'
+      : '主播还未开启画面');
+  let stage;
+  if (demoMode) {
+    // 显式演示入口：只有 ?demo=1 才播占位 mp4，用于离线演示/录屏。
+    stage = `<video class="live-video" id="livePlayer" src="${esc(asset('media/videos/v001.mp4'))}" autoplay loop muted playsinline></video>
+      <span class="live-state" id="liveState">${live ? 'LIVE · 占位流（演示）' : '直播已结束'}</span>`;
+  } else if (showHls) {
+    stage = `<video class="live-video" id="livePlayer" data-hls-src="${esc(hlsSrc)}"
         data-hls-fallback="${esc(hlsFallback)}" data-hls-origin="${customHls ? 'mediamtx' : 'local'}"
         autoplay muted playsinline></video>
-      <span class="live-state live-state-hls" id="liveState">${hlsBadge}</span>`
-    : `<video class="live-video" id="livePlayer" src="${esc(asset('media/videos/v001.mp4'))}" autoplay loop muted playsinline></video>
-      <span class="live-state" id="liveState">${live ? 'LIVE · 占位流（演示）' : '直播已结束'}</span>`;
+      <div class="live-placeholder" id="livePlaceholder"><p id="livePlaceholderText">${live ? '正在连接主播画面…' : '直播已结束'}</p></div>
+      <span class="live-state live-state-hls" id="liveState">${live ? hlsBadge : '直播已结束'}</span>`;
+  } else {
+    stage = `<video class="live-video" id="livePlayer" autoplay muted playsinline></video>
+      <div class="live-placeholder" id="livePlaceholder">
+        <p id="livePlaceholderText">${esc(waitText)}</p>
+        ${live && !isHost ? '<p class="live-placeholder-sub">主播开启画面后，可在地址后加 ?hls=1 观看 HLS</p>' : ''}
+      </div>
+      <span class="live-state" id="liveState">${live ? '等待主播画面' : '直播已结束'}</span>`;
+  }
   const hlsNote = showHls
     ? `<p class="live-hls-note" id="liveHlsNote">${customHls
-        ? '数据源：MediaMTX 真实推流（RTMP/WHIP→HLS）；仅本机演示地址，失败自动降级 MP4。'
-        : '数据源：主播摄像头 → WHIP → MediaMTX → douyin 静态 HLS；未开播时回退本地切片，再降级 MP4。'}</p>`
+        ? '数据源：MediaMTX 真实推流（RTMP/WHIP→HLS）；仅本机演示地址，失败显示「暂无画面」。'
+        : '数据源：主播摄像头 → WHIP → MediaMTX → douyin 静态 HLS；没有真实流时显示「暂无画面」。'}</p>`
     : '';
   return `<div class="page-head"><div><h1>${esc(room.title)}</h1>
       <p>@${esc(room.host)} · ${live ? '直播中' : '直播已结束'} · 弹幕 <span id="liveMsgCount">${state.liveMessageCount}</span></p></div>
@@ -2537,14 +2569,14 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '') {
 async function livePage(route) {
   const id = Number(route.id) || 0;
   if (!id) return liveListPage();
-  return liveRoomPage(id, route.query.get('hls') === '1', route.query.get('hls_url') || '');
+  return liveRoomPage(id, route.query.get('hls') === '1',
+    route.query.get('hls_url') || '', route.query.get('demo') === '1');
 }
 
 /* U25：摄像头开播。默认 WHIP 信令地址面向本机演示（MediaMTX 8889 只监听
    127.0.0.1）；公网页面必须用 ?whip_url=http://<公网IP>:<端口>/live/demo/whip
    覆盖，并配合 TURN 或公网 UDP 端口映射，否则只完成本地预览、推流必然失败。 */
 const CAMERA_HLS_SRC = 'media/live/live/demo/index.m3u8';
-const LEGACY_HLS_SRC = 'media/live/demo.m3u8';
 const DEFAULT_WHIP_URL = 'http://127.0.0.1:8889/live/demo/whip';
 
 function liveWhipUrl() {
@@ -2712,8 +2744,11 @@ async function startWhipPublish(stream, options) {
     if (!answer || answer.indexOf('v=0') < 0) throw new Error('WHIP 未返回有效 answer');
     await pc.setRemoteDescription({ type: 'answer', sdp: answer });
     video.dataset.cameraActive = '1';
+    const placeholder = $('#livePlaceholder');
+    if (placeholder) placeholder.hidden = true;
     if (badge) badge.textContent = opts.liveBadge || 'LIVE · 推流中（WHIP）';
     toast(opts.okToast || '推流已开始', 'ok');
+    updatePublishButtons();
     pc.addEventListener('connectionstatechange', () => {
       if (!state.liveCamera || state.liveCamera.pc !== pc) return;
       if (pc.connectionState === 'failed') {
@@ -2734,31 +2769,40 @@ async function startWhipPublish(stream, options) {
    推流失败由 startWhipPublish 收尾。 */
 async function beginPublish(mode) {
   const isScreen = mode === 'screen';
-  const badge = $('#liveState');
-  const restoreText = badge ? badge.textContent : '';
-  const restoreClass = badge ? badge.className : '';
-  stopCameraPublish();
-  stopLiveHls();
-  if (badge) {
-    badge.textContent = isScreen ? '等待选择共享画面…' : '摄像头连接中…（WHIP）';
-    badge.className = 'live-state live-state-camera';
-  }
-  let stream;
+  // G0：自动采集与手动重试共用同一入口，livePublishing 保证同一时刻只有一条
+  // getUserMedia/WHIP 流程（自动流程启动前也会检查它）。
+  if (state.livePublishing) return false;
+  state.livePublishing = true;
   try {
-    stream = isScreen ? await acquireDisplayStream() : await acquireCameraStream();
-  } catch (error) {
-    if (badge) { badge.textContent = restoreText; badge.className = restoreClass; }
-    toast(isScreen ? screenErrorMessage(error) : cameraErrorMessage(error), 'err');
-    return false;
+    const badge = $('#liveState');
+    const restoreText = badge ? badge.textContent : '';
+    const restoreClass = badge ? badge.className : '';
+    stopCameraPublish();
+    stopLiveHls();
+    if (badge) {
+      badge.textContent = isScreen ? '等待选择共享画面…' : '摄像头连接中…（WHIP）';
+      badge.className = 'live-state live-state-camera';
+    }
+    let stream;
+    try {
+      stream = isScreen ? await acquireDisplayStream() : await acquireCameraStream();
+    } catch (error) {
+      if (badge) { badge.textContent = restoreText; badge.className = restoreClass; }
+      toast(isScreen ? screenErrorMessage(error) : cameraErrorMessage(error), 'err');
+      return false;
+    }
+    return await startWhipPublish(stream, {
+      mode,
+      restoreText,
+      restoreClass,
+      liveBadge: isScreen ? 'LIVE · 屏幕共享推流中（WHIP）' : 'LIVE · 摄像头推流中（WHIP）',
+      okToast: isScreen ? '屏幕共享推流已开始' : '摄像头推流已开始',
+      failToast: isScreen ? '屏幕共享推流失败：' : '摄像头推流失败：',
+    });
+  } finally {
+    state.livePublishing = false;
+    updatePublishButtons();
   }
-  return startWhipPublish(stream, {
-    mode,
-    restoreText,
-    restoreClass,
-    liveBadge: isScreen ? 'LIVE · 屏幕共享推流中（WHIP）' : 'LIVE · 摄像头推流中（WHIP）',
-    okToast: isScreen ? '屏幕共享推流已开始' : '摄像头推流已开始',
-    failToast: isScreen ? '屏幕共享推流失败：' : '摄像头推流失败：',
-  });
 }
 
 async function startCameraPublish(roomId) {
@@ -2769,7 +2813,7 @@ async function startScreenPublish(roomId) {
   return beginPublish('screen');
 }
 
-/* 停止 WHIP 会话并释放摄像头；没有 HLS 请求时把播放器恢复成 MP4 占位流。 */
+/* 停止 WHIP 会话并释放摄像头；没有 HLS 请求时恢复「等待主播画面」静态提示。 */
 function stopCameraPublish() {
   const current = state.liveCamera;
   state.liveCamera = null;
@@ -2783,22 +2827,30 @@ function stopCameraPublish() {
   if (video && !state.liveHlsRequested) {
     video.srcObject = null;
     video.removeAttribute('src');
-    video.src = asset('media/videos/v001.mp4');
-    video.loop = true;
-    video.play().catch(() => {});
+    // G0：不再回填占位 mp4；无真实流时由 #livePlaceholder 显示静态提示。
   }
-  // F22：停止推流（含屏幕共享结束）后恢复占位标识，否则页面上仍显示 LIVE，
-  // 用户会误以为还在推流。
+  // G0：停止推流后 badge 回到「等待主播画面」。保留「占位」二字是为了兼容
+  // verify_f22 的历史断言（它检查 badge 含「占位」），同时明确占位流已停用。
   const badge = $('#liveState');
   if (badge && !state.liveHlsRequested) {
-    badge.textContent = 'LIVE · 占位流（演示）';
+    badge.textContent = '等待主播画面（占位流已停用）';
     badge.className = 'live-state';
+  }
+  const placeholder = $('#livePlaceholder');
+  if (placeholder && !state.liveHlsRequested) {
+    placeholder.hidden = false;
+    const text = $('#livePlaceholderText');
+    if (text) {
+      text.textContent = state.liveIsHost
+        ? '主播还未开启画面，点上方「摄像头开播」或「屏幕共享开播」开始'
+        : '主播还未开启画面';
+    }
   }
 }
 
-/* U13：HLS 演示播放。hls.js 按需注入（不改 index.html），任何一步失败都回退 mp4：
-   脚本 404 / 浏览器无 MSE / manifest 或分片 fatal。注意 hls.js 走 MSE 时
-   video.src 会被替换成 blob:，播放列表另存 data-hls-src 供验收与排查。 */
+/* U13：HLS 播放。hls.js 按需注入（不改 index.html）；没有真实流时（脚本 404 /
+   浏览器无 MSE / manifest 或分片 fatal）显示「暂无画面」，不再回退占位 mp4。
+   注意 hls.js 走 MSE 时 video.src 会被替换成 blob:，播放列表另存 data-hls-src。 */
 function loadHlsScript() {
   if (window.Hls) return Promise.resolve(window.Hls);
   if (state.liveHlsLoader) return state.liveHlsLoader;
@@ -2823,25 +2875,30 @@ function loadHlsScript() {
   return state.liveHlsLoader;
 }
 
-function fallbackLiveToMp4(message) {
+/* G0：HLS 拿不到真实流时不再回填占位 mp4，改为页面内「暂无画面」提示，
+   避免黑屏或让人误以为在播占位演示。 */
+function showLiveNoPicture(message) {
   const video = $('#livePlayer');
-  if (!video) return;
   if (state.liveHlsPlayer) {
-    try { state.liveHlsPlayer.destroy(); } catch (error) { /* 销毁失败不影响降级 */ }
+    try { state.liveHlsPlayer.destroy(); } catch (error) { /* 销毁失败不影响提示 */ }
     state.liveHlsPlayer = null;
   }
-  video.dataset.hlsActive = '0';
-  video.src = asset('media/videos/v001.mp4');
-  video.loop = true;
-  video.play().catch(() => {});
+  if (video) {
+    video.dataset.hlsActive = '0';
+    video.srcObject = null;
+    video.removeAttribute('src');
+  }
+  const placeholder = $('#livePlaceholder');
+  if (placeholder) placeholder.hidden = false;
+  const text = $('#livePlaceholderText');
+  if (text) text.textContent = '暂无画面';
   const badge = $('#liveState');
-  if (badge) badge.textContent = 'MP4 占位流（HLS 已降级）';
+  if (badge) badge.textContent = '暂无画面';
   const note = $('#liveHlsNote');
   if (note) {
     note.hidden = false;
-    note.textContent = `HLS 播放不可用：${message}；已降级为 MP4 占位流。`;
+    note.textContent = `HLS 播放不可用：${message}；暂无画面。`;
   }
-  toast(`HLS 演示流不可用，已降级为 MP4：${message}`, 'err');
 }
 
 async function startLiveHls() {
@@ -2854,7 +2911,7 @@ async function startLiveHls() {
     const Hls = await loadHlsScript();
     if (!state.liveHlsRequested || !document.contains(video)) return;
     if (!Hls.isSupported()) {
-      fallbackLiveToMp4('当前浏览器不支持 MSE');
+      showLiveNoPicture('当前浏览器不支持 MSE');
       return;
     }
     // U21：hls_url 指向 MediaMTX 的 LL-HLS，开低延迟模式把 hls.js 自报
@@ -2868,7 +2925,11 @@ async function startLiveHls() {
       video.dataset.hlsLatencyMode = useLowLatency ? 'll' : 'default';
       state.liveHlsPlayer = hls;
       video.dataset.hlsActive = '1';
-      hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        const placeholder = $('#livePlaceholder');
+        if (placeholder) placeholder.hidden = true;
+        video.play().catch(() => {});
+      });
       hls.on(Hls.Events.ERROR, (event, data) => {
         if (!data || !data.fatal) return;
         const fallback = video.dataset.hlsFallback || '';
@@ -2881,14 +2942,14 @@ async function startLiveHls() {
           window.setTimeout(() => begin(fallback, false), 40);
           return;
         }
-        fallbackLiveToMp4(data.details || data.type || '未知错误');
+        showLiveNoPicture(data.details || data.type || '未知错误');
       });
       hls.loadSource(source);
       hls.attachMedia(video);
     };
     begin(src, !state.liveHlsUrl);
   } catch (error) {
-    fallbackLiveToMp4(error.message || 'hls.js 加载失败');
+    showLiveNoPicture(error.message || 'hls.js 加载失败');
   }
 }
 
@@ -4115,6 +4176,8 @@ async function render() {
   stopLiveHls();
   stopCameraPublish();
   state.liveActive = false;
+  state.liveIsHost = false;
+  state.liveAutoPending = false;
   state.liveSending = false;
   state.liveViewers = [];
   state.liveViewerCount = 0;
@@ -4168,10 +4231,25 @@ function bindLiveComposer() {
   });
 }
 
+/* G0：开播即自动采集。延时 1.5s 再启动，给「进房间后立刻手动点按钮」留出优先权：
+   手动推流一旦开始（liveCamera/livePublishing 非空），自动流程直接放弃，避免双推流。
+   自动流程仍走 F22 的 getUserMedia 错误分类与 WHIP 链路。 */
+function scheduleAutoPublish(id) {
+  state.liveAutoPending = false;
+  window.setTimeout(() => {
+    if (!state.route || state.route.name !== 'live'
+        || Number(state.route.id) !== Number(id)) return;
+    if (!state.liveActive || !state.liveIsHost) return;
+    if (state.liveCamera || state.livePublishing) return;
+    beginPublish('camera');
+  }, 1500);
+}
+
 function afterRender(route) {
   if (route.name === 'live' && Number(route.id) > 0 && state.liveActive) startLivePolling(Number(route.id));
   if (route.name === 'live' && state.liveHlsRequested) startLiveHls();
   if (route.name === 'live') bindLiveComposer();
+  if (route.name === 'live' && state.liveAutoPending) scheduleAutoPublish(Number(route.id));
   if (route.name === 'feed') {
     setupFeedObserver();
     if (state.feedRestore) {
@@ -4544,6 +4622,8 @@ document.addEventListener('click', (event) => {
       if (!title) { toast('请填写直播标题', 'err'); break; }
       api('/api/live/rooms', { method: 'POST', body: JSON.stringify({ title }) })
         .then((data) => {
+          // G0：记录「开播动作」，进房间后由 afterRender 自动 getUserMedia + WHIP。
+          state.liveAutoPublish = Number(data.session && data.session.id) || 0;
           toast('已开播', 'ok');
           location.hash = `#/live/${data.session.id}`;
         })

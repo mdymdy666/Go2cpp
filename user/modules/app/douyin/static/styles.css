@@ -1076,8 +1076,13 @@ html[data-theme="light"] .edit-form {
 .live-card { display: flex; flex-direction: column; gap: 6px; padding: 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); color: var(--text); text-decoration: none; }
 .live-badge { font-size: 11px; font-weight: 700; color: #fff; background: #fe2c55; border-radius: 4px; padding: 2px 6px; width: fit-content; }
 .live-meta { font-size: 12px; color: var(--muted); }
-.live-stage { position: relative; margin: 0 16px; border-radius: 12px; overflow: hidden; background: #000; }
+.live-stage { position: relative; margin: 0 16px; border-radius: 12px; overflow: hidden; background: #000; min-height: 240px; }
 .live-video { display: block; width: 100%; max-height: 62vh; object-fit: contain; }
+/* G0：没有真实画面时的静态提示层（绝对覆盖播放器，避免黑屏/占位 mp4 假象）。 */
+.live-placeholder { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 18px; color: #fff; text-align: center; background: #000; }
+.live-placeholder[hidden] { display: none; }
+.live-placeholder p { margin: 0; font-size: 14px; line-height: 1.7; }
+.live-placeholder-sub { color: #9ca3af; font-size: 12px; }
 .live-state { position: absolute; left: 10px; top: 10px; font-size: 12px; color: #fff; background: rgba(254, 44, 85, .85); border-radius: 4px; padding: 3px 8px; }
 /* U13：HLS 演示用蓝色角标，和真实 LIVE 红标区分；说明文字常显在播放器下方。 */
 .live-state-hls { background: rgba(37, 99, 235, .92); }
