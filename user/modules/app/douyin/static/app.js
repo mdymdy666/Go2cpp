@@ -2765,9 +2765,15 @@ async function acquireDisplayStream() {
     throw new Error('当前浏览器不支持屏幕共享，请改用摄像头开播');
   }
   // 只取视频：屏幕共享通常没有音频可采，音频本来也不进 WHIP。
-  // 2026-12-03：与摄像头一致限 30fps，避免高帧率屏幕内容拖高编码延迟。
+  // 2026-12-03：除 30fps 外必须限分辨率——之前只限帧率，2560x1600 的屏幕内容
+  // 会按同一码率编码（每像素码率极低）→ 观众端又糊又卡；限 720p 后码率/像素比
+  // 提升约 4 倍，清晰度明显改善。
   return navigator.mediaDevices.getDisplayMedia({
-    video: { frameRate: { ideal: 30, max: 30 } },
+    video: {
+      width: { ideal: 1280, max: 1920 },
+      height: { ideal: 720, max: 1080 },
+      frameRate: { ideal: 30, max: 30 },
+    },
   });
 }
 
@@ -2946,6 +2952,8 @@ async function startWhipPublish(stream, options) {
   // WebRTC 视频限制为 H264；音频保留 Opus（LL-HLS 的 fMP4 支持 Opus）。
   const videoTrack = stream.getVideoTracks()[0];
   if (videoTrack) {
+    // 屏幕共享/摄像头都按「运动」分配码率，避免编码器把码率浪费在静态细节上。
+    try { videoTrack.contentHint = 'motion'; } catch (error) { /* 不支持则忽略 */ }
     const tx = pc.addTransceiver(videoTrack, { direction: 'sendonly', streams: [stream] });
     try {
       const caps = RTCRtpSender.getCapabilities('video');
@@ -3236,7 +3244,17 @@ async function startLiveHls() {
     // lowLatencyMode / liveSyncDurationCount / maxLiveSyncPlaybackRate，
     // 避免 LL-HLS 花活带来的抖动；直播延迟由 MediaMTX 分段时长决定。
     const useLowLatency = Boolean(state.liveHlsUrl);
-    const hlsConfig = {};
+    // 直播缓冲调优：默认 maxBufferLength=30s 会让延迟很大且切 tab 回来落后；
+    // 收紧到 6s、不回看（backBufferLength=0）、落后时 1.5x 追帧，并开启 LL 模式贴 part 边缘。
+    const hlsConfig = {
+      lowLatencyMode: true,
+      liveSyncDurationCount: 2,
+      maxBufferLength: 6,
+      maxMaxBufferLength: 10,
+      backBufferLength: 0,
+      maxLiveSyncPlaybackRate: 1.5,
+      liveDurationInfinity: true,
+    };
     const begin = (source, allowFallback) => {
       const hls = new Hls(hlsConfig);
       video.dataset.hlsLatencyMode = 'default';
