@@ -30,6 +30,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -60,7 +61,7 @@ SCHEMA_SRC = ROOT / "store/schema.sql"
 VIEWPORT = {"width": 1280, "height": 900}
 LIVE_PATH = "live/fuzz"
 
-GROUPS = ("multi", "route", "misclick", "network", "consistency", "live")
+GROUPS = ("multi", "route", "misclick", "permission", "network", "publish", "consistency", "live")
 
 
 # ---------------------------------------------------------------------------
@@ -467,30 +468,38 @@ async def group_multi(browser, data: Data) -> None:
             await open_video(p1, data.video_id)
             await p1.click(f'[data-action="like"][data-id="{data.video_id}"]')
             await wait_toast(p1, "点赞成功", timeout=8000)
-            # tab2 继承 user01；想换 user02 必须先退出（退出会吊销共享 token）。
+            # tab2 继承默认账号后退出：H39 起按「全局账号」语义同步本浏览器所有标签。
             p2 = await ctx.new_page()
             await goto(p2, "#/feed", wait_ms=800)
             await wait_view(p2)
             await ui_logout(p2)
-            await ui_login(p2, "user02")
-            # tab1 刷新：sessionStorage 里还是 user01 的 token，但已被 tab2 退出吊销。
-            await p1.reload(wait_until="domcontentloaded")
-            await wait_view(p1)
+            # 不刷新 tab1，等 storage 事件就地切回游客（修复前这里仍是 @user01）。
+            with contextlib.suppress(PlaywrightError):
+                await p1.wait_for_function(
+                    "() => (document.querySelector('#authEntry')||{}).textContent === '登录'",
+                    timeout=4000)
             entry1 = await text_or(p1, "#authEntry")
             liked1 = await like_state(p1, data.video_id)
-            # tab2 看同一视频：user02 没点过赞。
-            await open_video(p2, data.video_id)
-            liked2 = await like_state(p2, data.video_id)
-            entry2 = await text_or(p2, "#authEntry")
+            # 游客点红心必须重新跳登录，不能带着已吊销 token 继续写。
+            await p1.click(f'[data-action="like"][data-id="{data.video_id}"]')
+            await p1.wait_for_timeout(500)
+            hash1 = await p1.evaluate("() => location.hash")
+            # tab2 登录 user02 后，tab1 刷新跟随默认账号，且不得残留 user01 的点赞态。
+            await ui_login(p2, "user02")
+            await p1.reload(wait_until="domcontentloaded")
+            await wait_view(p1)
+            entry2 = await text_or(p1, "#authEntry")
+            liked2 = await like_state(p1, data.video_id)
             detail2 = server_video(data.video_id, data.token2)
-            ok = (entry1 == "@山野小食光" and liked1 == "liked"
+            ok = (entry1 == "登录" and liked1 == "plain" and "/login" in hash1
                   and entry2 == "@背包客阿远" and liked2 == "plain"
                   and detail2.get("liked") is False)
-            REC.check("multi", "双标签换号不串点赞态", ok,
-                      "tab1 登录 user01 点赞 V；tab2 退出后登录 user02；tab1 刷新；tab2 打开 V",
-                      "tab1 仍 user01 且红心亮；tab2 用户02 未点赞（服务端 liked=false）",
-                      f"tab1 entry={entry1!r} liked={liked1}; "
-                      f"tab2 entry={entry2!r} liked={liked2}; server_liked={detail2.get('liked')}")
+            REC.check("multi", "多标签退出同步游客且换号不串点赞态", ok,
+                      "tab1 登录 user01 点赞 V；tab2 退出（不刷新 tab1）；tab2 登录 user02；tab1 F5",
+                      "tab1 立即回游客、红心灭、点赞跳登录；换号后 tab1 显示 user02 且不残留点赞",
+                      f"tab1 entry={entry1!r} liked={liked1} hash={hash1!r}; "
+                      f"after_reload entry={entry2!r} liked={liked2}; "
+                      f"server_liked={detail2.get('liked')}")
         finally:
             await ctx.close()
             with contextlib.suppress(SystemExit):
@@ -575,8 +584,8 @@ async def group_multi(browser, data: Data) -> None:
     cases = [
         ("multi", "同账号开新标签继承登录态",
          "tab1 登录 user01 → 开 tab2 → #/feed", same_account_two_tabs),
-        ("multi", "双标签换号不串点赞态",
-         "tab1 user01 点赞；tab2 登录 user02；tab1 刷新；tab2 打开同一视频",
+        ("multi", "多标签退出同步游客且换号不串点赞态",
+         "tab1 user01 点赞；tab2 退出（不刷新 tab1）；tab2 登录 user02；tab1 F5",
          switch_account_no_residue),
         ("multi", "退出登录后新标签无残留",
          "user01 登录 → 退出 → 新标签 → tab1 刷新", logout_then_new_tab),
@@ -1094,6 +1103,127 @@ async def group_misclick(browser, data: Data) -> None:
 # ---------------------------------------------------------------------------
 # 4) 慢网 / 断网
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 3) 权限边界（未登录写 / 越权草稿 / 私密互动 / 管理接口）
+# ---------------------------------------------------------------------------
+async def group_permission(browser, data: Data) -> None:
+    async def guest_write_guard():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await open_video(page, data.video_id)
+            body = await text_or(page, "#view")
+            comment_guard = "登录后才能发表评论" in body
+            await page.click(f'[data-action="like"][data-id="{data.video_id}"]')
+            await page.wait_for_timeout(500)
+            like_hash = await page.evaluate("() => location.hash")
+            await goto(page, f"#/video/{data.video_id}", wait_ms=600)
+            await wait_view(page)
+            await page.click(f'[data-action="favorite"][data-id="{data.video_id}"]')
+            await page.wait_for_timeout(500)
+            fav_hash = await page.evaluate("() => location.hash")
+            like_ok = ("/login" in like_hash and "redirect=" in like_hash
+                       and str(data.video_id) in like_hash)
+            fav_ok = ("/login" in fav_hash and "redirect=" in fav_hash
+                      and str(data.video_id) in fav_hash)
+            ok = comment_guard and like_ok and fav_ok
+            REC.check("permission", "游客点赞/收藏/评论都要求登录且带回跳", ok,
+                      "游客打开视频详情：看评论表单 → 点赞 → 收藏",
+                      "评论区提示登录；点赞与收藏都跳登录且 redirect 指向该视频",
+                      f"comment_guard={comment_guard} like_hash={like_hash!r} "
+                      f"fav_hash={fav_hash!r}")
+        finally:
+            await ctx.close()
+
+    async def draft_visibility():
+        video = server_video(data.video_id)
+        status, created = api("POST", "/api/videos/draft", token=data.token1,
+                              body={"title": f"H39 草稿权限 {int(time.time()) % 100000}",
+                                    "description": "越权探测",
+                                    "video_path": video.get("video", ""),
+                                    "cover_path": video.get("cover", "")})
+        draft_id = 0
+        if isinstance(created, dict):
+            draft_id = int((created.get("video") or {}).get("id") or 0)
+        if status not in (200, 201) or not draft_id:
+            REC.check("permission", "草稿详情仅作者可见", False,
+                      "user01 建草稿 → 他人/游客读详情", "作者 200，他人/游客 404",
+                      f"建草稿失败 {status} {created}")
+            return
+        try:
+            author = api("GET", f"/api/videos/{draft_id}", token=data.token1)[0]
+            guest = api("GET", f"/api/videos/{draft_id}")[0]
+            other = api("GET", f"/api/videos/{draft_id}", token=data.token2)[0]
+            other_comment = api("POST", f"/api/videos/{draft_id}/comments",
+                                token=data.token2, body={"content": "越权评论"})[0]
+            other_fav = api("POST", f"/api/videos/{draft_id}/favorite",
+                            token=data.token2)[0]
+            ok = (author == 200 and guest == 404 and other == 404
+                  and other_comment == 404 and other_fav == 404)
+            REC.check("permission", "草稿详情/评论/收藏仅作者可见", ok,
+                      f"user01 建草稿 #{draft_id} → 游客与 user02 读详情/评论/收藏",
+                      "作者 200；游客与 user02 一律 404（不泄露草稿存在性）",
+                      f"author={author} guest={guest} other={other} "
+                      f"other_comment={other_comment} other_favorite={other_fav}")
+        finally:
+            api("DELETE", f"/api/videos/{draft_id}", token=data.token1)
+
+    async def private_interaction():
+        status, payload = api("GET", "/api/users/1/videos?limit=30",
+                              token=data.token1)
+        own = 0
+        for item in (payload.get("items") or []) if isinstance(payload, dict) else []:
+            if int(item.get("author_id") or 0) == 1 and int(item.get("id") or 0) > 0:
+                own = int(item["id"])
+                break
+        if not own:
+            REC.observe("permission", "私密视频互动拦截", "user01 没有已发布视频，跳过")
+            return
+        api("PUT", f"/api/videos/{own}/visibility", token=data.token1,
+            body={"visibility": "private"})
+        try:
+            like = api("POST", f"/api/videos/{own}/like", token=data.token2)[0]
+            unlike = api("DELETE", f"/api/videos/{own}/like", token=data.token2)[0]
+            comment = api("POST", f"/api/videos/{own}/comments",
+                          token=data.token2, body={"content": "私密评论"})[0]
+            favorite = api("POST", f"/api/videos/{own}/favorite",
+                           token=data.token2)[0]
+            detail = api("GET", f"/api/videos/{own}")[0]
+            ok = all(code == 404 for code in (like, unlike, comment, favorite, detail))
+            REC.check("permission", "私密视频详情与互动对他人 404", ok,
+                      f"user01 把视频 #{own} 设为私密 → user02 点赞/取消赞/评论/收藏/读详情",
+                      "五处都 404，不能被点赞或探测存在性",
+                      f"detail={detail} like={like} unlike={unlike} "
+                      f"comment={comment} favorite={favorite}")
+        finally:
+            api("PUT", f"/api/videos/{own}/visibility", token=data.token1,
+                body={"visibility": "public"})
+
+    async def admin_and_ownership():
+        admin = api("GET", "/api/admin/users", token=data.token2)[0]
+        patch = api("PATCH", f"/api/videos/{data.video_id}", token=data.token2,
+                    body={"title": "越权改名"})[0]
+        delete = api("DELETE", f"/api/videos/{data.video_id}", token=data.token2)[0]
+        ok = admin == 403 and patch == 403 and delete == 403
+        REC.check("permission", "他人管理/编辑/删除接口一律拒绝", ok,
+                  "user02 调 /api/admin/users、PATCH 与 DELETE user01 视频",
+                  "三处都 403（管理白名单 + 作者归属校验）",
+                  f"admin={admin} patch={patch} delete={delete}")
+
+    cases = [
+        ("permission", "游客点赞/收藏/评论都要求登录且带回跳",
+         "游客详情页点赞/收藏/评论", guest_write_guard),
+        ("permission", "草稿详情/评论/收藏仅作者可见",
+         "user01 建草稿 → 他人读", draft_visibility),
+        ("permission", "私密视频详情与互动对他人 404",
+         "user01 设私密 → user02 互动", private_interaction),
+        ("permission", "他人管理/编辑/删除接口一律拒绝",
+         "user02 越权调接口", admin_and_ownership),
+    ]
+    for group, name, repro, fn in cases:
+        await run_case(group, name, repro, fn)
+
+
 async def group_network(browser, data: Data) -> None:
     async def offline_feed():
         ctx = await new_context(browser)
@@ -1174,7 +1304,98 @@ async def group_network(browser, data: Data) -> None:
         finally:
             await ctx.close()
 
+    async def offline_ten_seconds():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await ui_login(page, "user01")
+            await page.wait_for_selector(".video-card", timeout=12000)
+            await ctx.set_offline(True)
+            await asyncio.sleep(10)
+            await page.click("#refreshBtn")
+            await page.wait_for_timeout(1300)
+            body = await text_or(page, "#view")
+            offline_ok = "网络连接不可用" in body
+            await ctx.set_offline(False)
+            retry = page.locator('[data-action="retry"]')
+            if await retry.count():
+                await retry.first.click()
+            else:
+                await page.reload(wait_until="domcontentloaded")
+            await page.wait_for_selector(".video-card", timeout=15000)
+            cards = await page.locator(".video-card").count()
+            ok = offline_ok and cards > 0 and not probe.pageerrors
+            REC.check("network", "离线 10 秒后恢复可重试", ok,
+                      "登录并加载 feed → 断网 10s → 点刷新看错误页 → 恢复网络点重试",
+                      "离线期间显示「网络连接不可用」且不白屏；恢复后重试渲染出卡片",
+                      f"offline_view={body[:90]!r} cards={cards} "
+                      f"pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def slow_3g_feed():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            cdp = await ctx.new_cdp_session(page)
+            await cdp.send("Network.enable")
+            await cdp.send("Network.emulateNetworkConditions", {
+                "offline": False,
+                "latency": 400,
+                "downloadThroughput": 400 * 1024 // 8,
+                "uploadThroughput": 400 * 1024 // 8,
+                "connectionType": "cellular3g",
+            })
+            await goto(page, "#/feed", wait_ms=500)
+            early_html = await page.evaluate(
+                "() => { const v = document.querySelector('#view');"
+                " return v ? v.innerHTML : ''; }")
+            early = await text_or(page, "#view")
+            loading_ok = ("skeleton" in early_html) or ("加载" in early_html)
+            try:
+                await page.wait_for_selector(".video-card", timeout=45000)
+                cards = await page.locator(".video-card").count()
+            except PlaywrightError:
+                cards = 0
+            ok = loading_ok and cards > 0 and not probe.pageerrors
+            REC.check("network", "Slow 3G 首屏有加载态且最终渲染", ok,
+                      "CDP 限速 Slow 3G（400ms / 400kbps）打开 #/feed",
+                      "先出骨架/加载态，45s 内渲染出卡片，无 pageerror",
+                      f"early={early[:70]!r} cards={cards} "
+                      f"pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def offline_comment_guard():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await open_video(page, data.video_id)
+            await ctx.set_offline(True)
+            input_box = page.locator("#commentInput")
+            submitted = False
+            if await input_box.count():
+                await input_box.fill("离线评论 H39")
+                await page.click('#commentForm button[type="submit"]')
+                submitted = True
+            await page.wait_for_timeout(1500)
+            toast = await toast_text(page)
+            await ctx.set_offline(False)
+            ok = submitted and ("失败" in toast or "网络" in toast or "超时" in toast)
+            REC.check("network", "离线发评论提示失败且不白屏", ok,
+                      "详情页评论框输入 → 断网点发送",
+                      "提示「网络连接不可用/失败」，页面不白屏",
+                      f"submitted={submitted} toast={toast!r}")
+        finally:
+            await ctx.close()
+
     cases = [
+        ("network", "离线 10 秒后恢复可重试", "离线 10s 再恢复", offline_ten_seconds),
+        ("network", "Slow 3G 首屏有加载态且最终渲染", "CDP Slow 3G 打开 feed", slow_3g_feed),
+        ("network", "离线发评论提示失败且不白屏", "详情页断网发评论", offline_comment_guard),
         ("network", "离线打开 feed 有错误提示且可恢复", "离线打开 feed 再恢复", offline_feed),
         ("network", "离线点赞回滚且提示失败", "离线点赞", offline_like_rollback),
         ("network", "慢网 feed 有加载态并最终渲染", "/api/feed 延迟 2s", slow_feed),
@@ -1382,13 +1603,269 @@ async def group_consistency(browser, data: Data) -> None:
         finally:
             await ctx.close()
 
+    async def whep_fallback_hls():
+        status, created = api("POST", "/api/live/rooms", token=data.token1,
+                              body={"title": f"H39 WHEP 回退 {int(time.time())%10000}"})
+        session = (created.get("session") or {}) if isinstance(created, dict) else {}
+        if status not in (200, 201) or not session.get("id"):
+            REC.check("consistency", "WHEP 失败自动回退 HLS", False,
+                      "user01 开播 → 观众带坏 whep_url 打开",
+                      "回退 HLS 且页面不白屏",
+                      f"建播失败 {status} {created}")
+            return
+        room_id = int(session["id"])
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await goto(page, f"#/live/{room_id}?whep_url=http://127.0.0.1:9/whep",
+                       wait_ms=600)
+            await wait_view(page)
+            with contextlib.suppress(PlaywrightError):
+                await page.wait_for_function(
+                    "() => window.__whepState && window.__whepState.state === 'failed'",
+                    timeout=12000)
+            whep = await page.evaluate("() => window.__whepState || {}")
+            flags = await page.evaluate(
+                "() => { const v = document.querySelector('#livePlayer');"
+                " return {fallback: v ? v.dataset.whepFallback || '' : '',"
+                "  hls: v ? v.dataset.hlsSrc || '' : '',"
+                "  src: v ? (v.currentSrc || v.src) : '',"
+                "  note: (document.querySelector('#liveHlsNote')||{}).textContent || ''}; }")
+            hls_src = await page.evaluate(
+                "() => window.__whepFallbackSrc || ''")
+            # 回退证据用 DOM 钩子：data-whep-fallback=1 且 data-hls-src 存在。
+            # hls.js 起播后 currentSrc 是 blob:（MSE），文本提示会被 4s 轮询重渲染覆盖。
+            ok = (whep.get("state") == "failed" and flags.get("fallback") == "1"
+                  and bool(flags.get("hls")) and not probe.pageerrors)
+            REC.check("consistency", "WHEP 失败自动回退 HLS", ok,
+                      f"user01 开播 #{room_id} → 观众打开 ?whep_url=http://127.0.0.1:9/whep",
+                      "WHEP state=failed 后 data-whep-fallback=1、提示「已自动回退 HLS」、无 pageerror",
+                      f"whep={whep} flags={flags} fallback_src={hls_src!r} "
+                      f"pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+            api("POST", f"/api/live/{room_id}/end", token=data.token1)
+
+    async def live_chat_initial_bottom():
+        status, created = api("POST", "/api/live/rooms", token=data.token1,
+                              body={"title": f"H39 首屏贴底 {int(time.time())%10000}"})
+        session = (created.get("session") or {}) if isinstance(created, dict) else {}
+        if status not in (200, 201) or not session.get("id"):
+            REC.check("consistency", "进直播间首屏弹幕贴底", False,
+                      "开播 → 发 60 条 → 观众进直播间",
+                      "首屏显示最新一条且滚动贴底",
+                      f"建播失败 {status} {created}")
+            return
+        room_id = int(session["id"])
+        ctx = await new_context(browser)
+        try:
+            for index in range(60):
+                api("POST", f"/api/live/{room_id}/messages", token=data.token2,
+                    body={"content": f"首屏弹幕 {index + 1:03d}"})
+            page = await ctx.new_page()
+            await goto(page, f"#/live/{room_id}", wait_ms=600)
+            await wait_view(page)
+            await page.wait_for_timeout(300)
+            snapshot = await page.evaluate(
+                "() => { const items = document.querySelectorAll('#liveChat .chat-item');"
+                " const c = document.querySelector('#liveChat');"
+                " return {count: items.length,"
+                "  last: items.length ? items[items.length-1].innerText : '',"
+                "  scroll: c ? {top: c.scrollTop, h: c.clientHeight, sh: c.scrollHeight} : null}; }")
+            scroll = snapshot.get("scroll") or {}
+            pinned = (scroll.get("sh", 0) - scroll.get("top", 0)
+                      - scroll.get("h", 0)) <= 40
+            count = int(snapshot.get("count") or 0)
+            ok = count > 0 and pinned
+            REC.check("consistency", "进直播间首屏弹幕贴底", ok,
+                      f"开播 #{room_id} → 发 60 条 → 观众首次进入直播间",
+                      "首屏渲染后滚动条在底部（看到最新弹幕，而不是最早一条）",
+                      f"count={count} scroll={scroll} pinned={pinned} "
+                      f"last={str(snapshot.get('last'))[:40]!r}")
+        finally:
+            await ctx.close()
+            api("POST", f"/api/live/{room_id}/end", token=data.token1)
+
+    async def live_chat_cap_120():
+        status, created = api("POST", "/api/live/rooms", token=data.token1,
+                              body={"title": f"H39 弹幕上限 {int(time.time())%10000}"})
+        session = (created.get("session") or {}) if isinstance(created, dict) else {}
+        if status not in (200, 201) or not session.get("id"):
+            REC.check("consistency", "弹幕 120 条上限后保留最新且贴底", False,
+                      "开播 → 发 130 条 → 打开直播间",
+                      "DOM ≤120 且显示最新、贴底",
+                      f"建播失败 {status} {created}")
+            return
+        room_id = int(session["id"])
+        sent = 0
+        ctx = None
+        try:
+            for index in range(130):
+                code, _ = api("POST", f"/api/live/{room_id}/messages",
+                              token=data.token2,
+                              body={"content": f"弹幕测试 {index + 1:03d}"})
+                if code in (200, 201):
+                    sent += 1
+            ctx = await new_context(browser)
+            page = await ctx.new_page()
+            await goto(page, f"#/live/{room_id}", wait_ms=800)
+            await wait_view(page)
+            with contextlib.suppress(PlaywrightError):
+                await page.wait_for_function(
+                    "() => document.querySelectorAll('#liveChat .chat-item').length >= 120",
+                    timeout=30000)
+            snapshot = await page.evaluate(
+                "() => { const items = document.querySelectorAll('#liveChat .chat-item');"
+                " const c = document.querySelector('#liveChat');"
+                " return {count: items.length,"
+                "  last: items.length ? items[items.length-1].innerText : '',"
+                "  scroll: c ? {top: c.scrollTop, h: c.clientHeight, sh: c.scrollHeight} : null}; }")
+            scroll = snapshot.get("scroll") or {}
+            pinned = (scroll.get("sh", 0) - scroll.get("top", 0)
+                      - scroll.get("h", 0)) <= 60
+            count = int(snapshot.get("count") or 0)
+            ok = (sent == 130 and 100 <= count <= 120
+                  and "130" in str(snapshot.get("last") or "") and pinned)
+            REC.check("consistency", "弹幕 120 条上限后保留最新且贴底", ok,
+                      f"开播 #{room_id} → API 发 130 条 → 观众进直播间等轮询",
+                      "DOM 中 .chat-item ≤120、最后一条是第 130 条、滚动贴底",
+                      f"sent={sent} count={count} last={str(snapshot.get('last'))[:40]!r} "
+                      f"scroll={scroll} pinned={pinned}")
+        finally:
+            if ctx is not None:
+                await ctx.close()
+            api("POST", f"/api/live/{room_id}/end", token=data.token1)
+
+    async def live_reenter_polling():
+        status, created = api("POST", "/api/live/rooms", token=data.token1,
+                              body={"title": f"H39 回房轮询 {int(time.time())%10000}"})
+        session = (created.get("session") or {}) if isinstance(created, dict) else {}
+        if status not in (200, 201) or not session.get("id"):
+            REC.check("consistency", "离开直播间再回来弹幕轮询恢复", False,
+                      "开播 → 进直播间 → 离开 → 回来 → 发弹幕",
+                      "回房后 6s 内出现新弹幕且不重复",
+                      f"建播失败 {status} {created}")
+            return
+        room_id = int(session["id"])
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await ui_login(page, "user02")
+            await goto(page, f"#/live/{room_id}", wait_ms=800)
+            await wait_view(page)
+            await page.wait_for_timeout(2500)
+            await goto(page, "#/feed", wait_ms=600)
+            await page.wait_for_timeout(800)
+            await goto(page, f"#/live/{room_id}", wait_ms=800)
+            await wait_view(page)
+            marker = f"回房弹幕 {int(time.time()) % 100000}"
+            api("POST", f"/api/live/{room_id}/messages", token=data.token1,
+                body={"content": marker})
+            with contextlib.suppress(PlaywrightError):
+                await page.wait_for_function(
+                    "m => document.querySelector('#liveChat').innerText.includes(m)",
+                    arg=marker, timeout=8000)
+            body = await text_or(page, "#liveChat")
+            occurrences = body.count(marker)
+            ok = occurrences == 1
+            REC.check("consistency", "离开直播间再回来弹幕轮询恢复", ok,
+                      "进直播间 → 去首页 → 回直播间 → 主播发一条弹幕",
+                      "8s 内出现该弹幕且只出现一次（轮询恢复、不重复渲染）",
+                      f"marker={marker!r} occurrences={occurrences}")
+        finally:
+            await ctx.close()
+            api("POST", f"/api/live/{room_id}/end", token=data.token1)
+
     cases = [
+        ("consistency", "WHEP 失败自动回退 HLS", "开播→坏 whep_url 进房",
+         whep_fallback_hls),
+        ("consistency", "进直播间首屏弹幕贴底", "发 60 条→进房看首屏",
+         live_chat_initial_bottom),
+        ("consistency", "弹幕 120 条上限后保留最新且贴底", "发 130 条→进房轮询",
+         live_chat_cap_120),
+        ("consistency", "离开直播间再回来弹幕轮询恢复", "进房→离开→回房→发弹幕",
+         live_reenter_polling),
         ("consistency", "点赞数在详情/刷新/个人页一致", "点赞→F5→个人页喜欢", like_consistency),
         ("consistency", "关注态在详情刷新后与列表一致", "关注→F5→查 feed", follow_persistence),
         ("consistency", "点赞后返回列表计数同步", "首页→详情点赞→返回", like_back_to_feed),
         ("consistency", "评论数在详情/刷新后一致", "发评论→F5", comment_consistency),
         ("consistency", "直播在线人数在列表/详情/join 一致", "建播→join→对比", live_viewer_consistency),
         ("consistency", "直播页显示在线人数", "打开直播间", live_page_join),
+    ]
+    for group, name, repro, fn in cases:
+        await run_case(group, name, repro, fn)
+
+
+# ---------------------------------------------------------------------------
+# 6) 跨页 / 发布状态（上传转码中切页、刷新丢草稿入口）
+# ---------------------------------------------------------------------------
+async def group_publish(browser, data: Data) -> None:
+    async def upload_survives_nav():
+        candidates = sorted(
+            (p for p in (MEDIA_SRC / "videos").glob("*.mp4")
+             if p.stat().st_size > 10 * 1024),
+            key=lambda p: p.stat().st_size)
+        video = candidates[0] if candidates else None
+        if video is None:
+            REC.observe("publish", "上传中切页保留草稿", "找不到可上传视频素材")
+            return
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await ui_login(page, "user01")
+            await goto(page, "#/publish", wait_ms=600)
+            await page.set_input_files("#fileInput", str(video))
+            await page.fill("#titleInput", f"H39 上传切页 {int(time.time()) % 100000}")
+            await page.locator("#tagPicker input[data-tag]").first.check(force=True)
+            await page.wait_for_timeout(900)
+
+            async def slow(route):
+                await asyncio.sleep(2.5)
+                await route.continue_()
+
+            await page.route("**/api/videos", slow)
+            await page.click("#publishSubmit")
+            await page.wait_for_timeout(700)
+            # 上传/转码未完成时切到首页，再回发布页。
+            await goto(page, "#/feed", wait_ms=400)
+            await page.wait_for_timeout(4000)
+            await goto(page, "#/publish", wait_ms=400)
+            with contextlib.suppress(PlaywrightError):
+                await page.wait_for_function(
+                    "() => { const h = document.querySelector('#publishFeedHint');"
+                    " return !!h && h.textContent.includes('草稿 #'); }",
+                    timeout=15000)
+            hint = await text_or(page, "#publishFeedHint")
+            draft_id = 0
+            match = re.search(r"草稿 #(\d+)", hint)
+            if match:
+                draft_id = int(match.group(1))
+            server_ok = bool(
+                draft_id and api("GET", f"/api/videos/{draft_id}",
+                                 token=data.token1)[0] == 200)
+            ok = "草稿 #" in hint and server_ok and not probe.pageerrors
+            REC.check("publish", "上传转码中切页后草稿状态保留", ok,
+                      "发布页选文件上传（请求延迟 2.5s）→ 切到首页 → 回发布页",
+                      "发布页仍显示「草稿 #N 已就绪」，且服务端草稿可读；无 pageerror",
+                      f"hint={hint!r} draft_id={draft_id} server_ok={server_ok} "
+                      f"pageerrors={probe.pageerrors}")
+            if draft_id:
+                await page.reload(wait_until="domcontentloaded")
+                await wait_view(page)
+                hint2 = await text_or(page, "#publishFeedHint")
+                if "草稿 #" not in hint2:
+                    REC.observe("publish", "刷新后发布页丢失草稿入口",
+                                f"服务端草稿 #{draft_id} 仍在，但刷新后提示 {hint2!r}；"
+                                "前端只在内存保存 publishVideoId，无草稿箱入口")
+                api("DELETE", f"/api/videos/{draft_id}", token=data.token1)
+        finally:
+            await ctx.close()
+
+    cases = [
+        ("publish", "上传转码中切页后草稿状态保留",
+         "上传中切首页再回发布页", upload_survives_nav),
     ]
     for group, name, repro, fn in cases:
         await run_case(group, name, repro, fn)
@@ -1437,9 +1914,15 @@ async def async_main(args) -> int:
                 if "network" in groups:
                     print("[h38] ---- 慢网/断网 ----", flush=True)
                     await group_network(browser, data)
+                if "permission" in groups:
+                    print("[h38] ---- 权限边界 ----", flush=True)
+                    await group_permission(browser, data)
                 if "consistency" in groups:
                     print("[h38] ---- 一致性 ----", flush=True)
                     await group_consistency(browser, data)
+                if "publish" in groups:
+                    print("[h38] ---- 跨页/发布状态 ----", flush=True)
+                    await group_publish(browser, data)
                 if "live" in groups:
                     print("[h38] ---- 直播（live/fuzz 口径）----", flush=True)
                     # 直播断言已合并到 consistency；此处保留组名占位，便于分组跑。

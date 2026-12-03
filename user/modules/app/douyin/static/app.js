@@ -237,6 +237,24 @@ function clearAuth() {
   setAuth('', null);
 }
 
+/* H39：全局账号同步。同一浏览器里退出登录/换号会改写 localStorage 的默认账号，
+   其他标签若正依赖这个 token，必须立即回游客态并重渲染；否则会带着已吊销的
+   token 继续显示「已关注/已点赞」，直到下一次请求 401 才回退（多标签互踢窗口）。 */
+function syncAuthAcrossTabs(event) {
+  if (event.storageArea !== localStorage) return;
+  if (event.key !== 'douyin_token' && event.key !== null) return;
+  const oldValue = event.key === null ? '' : (event.oldValue || '');
+  const newValue = event.key === null ? '' : (event.newValue || '');
+  if (!AUTH.token || AUTH.token !== oldValue || newValue === oldValue) return;
+  clearAuth();
+  state.notifications = [];
+  updateUnreadBadge(0);
+  render().catch(() => {}).finally(() => {
+    toast('登录状态已在其他标签变更，已同步为游客', 'ok');
+  });
+}
+window.addEventListener('storage', syncAuthAcrossTabs);
+
 function updateAuthEntry() {
   const entry = $('#authEntry');
   if (!entry) return;
@@ -1008,7 +1026,8 @@ async function followUser(button) {
 }
 
 async function toggleFavorite(button) {
-  if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
+  // H39：与点赞/关注一致，登录后回到当前视频，不再统一丢回首页。
+  if (!AUTH.token) { toast('请先登录'); location.hash = loginRedirectHash(); return; }
   const id = button.dataset.id;
   const wasFavorited = button.dataset.favorited === 'true';
   button.disabled = true;
@@ -5028,7 +5047,13 @@ function afterRender(route) {
       && state.liveCamera) restoreLivePublish();
   if (route.name === 'live' && state.liveWhepRequested) startLiveWhep();
   else if (route.name === 'live' && state.liveHlsRequested) startLiveHls();
-  if (route.name === 'live') bindLiveComposer();
+  if (route.name === 'live') {
+    bindLiveComposer();
+    // H39：首屏 50 条弹幕按 id 升序渲染，容器默认停在最早一条；
+    // 进房应直接看到最新弹幕（后续轮询追加也按「贴底」判定继续跟随）。
+    const chat = $('#liveChat');
+    if (chat) chat.scrollTop = chat.scrollHeight;
+  }
   if (route.name === 'feed') {
     setupFeedObserver();
     if (state.feedRestore) {

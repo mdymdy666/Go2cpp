@@ -415,6 +415,27 @@ std::string VideoJson(const Video& video, bool favorited, bool liked = false,
     return json;
 }
 
+/// @brief H39：详情/评论/点赞/收藏共用的视频可见性裁决。
+/// 草稿与审核中仅作者可见；私密仅作者；粉丝档需作者或已关注；其余公开。
+/// 不可见时上层统一返回 404，避免通过接口探测他人的草稿/私密内容。
+bool VideoVisibleToViewer(Dao& dao, const Video& video, const TokenView* auth) {
+    const bool is_author = auth != nullptr && auth->user_id == video.author_id;
+    if (is_author) {
+        return true;
+    }
+    if (video.status != "published") {
+        return false;
+    }
+    const Dao::VideoVisibility visibility = dao.GetVideoVisibility(video.id);
+    if (!visibility.found || visibility.visibility == "private") {
+        return false;
+    }
+    if (visibility.visibility == "followers") {
+        return auth != nullptr && dao.IsFollowing(auth->user_id, video.author_id);
+    }
+    return true;
+}
+
 std::string VideoListJson(const std::vector<Video>& items) {
     std::string body =
         "{\"count\":" + std::to_string(items.size()) + ",\"items\":[";
@@ -2032,12 +2053,9 @@ void Api::Register(Router& router) {
             return ErrorJson(http::Status::NotFound, "video_not_found");
         }
         const auto auth = m_auth.Authenticate(Header(request, "authorization"));
-        // 7.5 followers 档：仅作者本人与已关注者可看；其他人（含匿名）一律 404，
-        // 与私密档「不暴露视频存在性」的策略保持一致。
-        const Dao::VideoVisibility visibility = dao().GetVideoVisibility(video->id);
-        if (visibility.found && visibility.visibility == "followers" &&
-            (!auth || (auth->user_id != video->author_id &&
-                       !dao().IsFollowing(auth->user_id, video->author_id)))) {
+        // H39：草稿/审核中仅作者可见；私密/粉丝档走统一可见性裁决。
+        // 不可见一律 404，避免通过详情接口探测他人草稿或私密内容。
+        if (!VideoVisibleToViewer(dao(), *video, auth ? &*auth : nullptr)) {
             return ErrorJson(http::Status::NotFound, "video_not_found");
         }
         bool favorited = false;
@@ -2071,10 +2089,11 @@ void Api::Register(Router& router) {
                    const int limit = static_cast<int>(QueryInt(request, "limit", 50));
                    const std::int64_t video_id = ParamInt(params, "id");
                    const auto video = dao().GetVideo(video_id);
-                   if (!video || video->status == "deleted") {
+                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   if (!video || video->status == "deleted" ||
+                       !VideoVisibleToViewer(dao(), *video, auth ? &*auth : nullptr)) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
                    }
-                   const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    bool teen_enabled = false;
                    if (auth) {
                        if (dao().IsBlocked(auth->user_id, video->author_id)) {
@@ -2904,16 +2923,12 @@ void Api::Register(Router& router) {
                        return TooMany(limit.retry_after);
                    }
                    const std::int64_t video_id = ParamInt(params, "id");
-                   if (!dao().VideoExists(video_id)) {
-                       return ErrorJson(http::Status::NotFound, "video_not_found");
-                   }
                    {
                        const auto target = dao().GetVideo(video_id);
-                       if (target && target->status == "deleted") {
+                       if (!target || !VideoVisibleToViewer(dao(), *target, &*auth)) {
                            return ErrorJson(http::Status::NotFound, "video_not_found");
                        }
-                       if (target &&
-                           dao().IsBlocked(auth->user_id, target->author_id)) {
+                       if (dao().IsBlocked(auth->user_id, target->author_id)) {
                            return ErrorJson(http::Status::Forbidden, "blocked",
                                             "你与该用户存在拉黑关系，无法评论");
                        }
@@ -2967,6 +2982,10 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const std::int64_t video_id = ParamInt(params, "id");
+                   const auto target = dao().GetVideo(video_id);
+                   if (!target || !VideoVisibleToViewer(dao(), *target, &*auth)) {
+                       return ErrorJson(http::Status::NotFound, "video_not_found");
+                   }
                    bool created = false;
                    std::string error;
                    if (!dao().AddFavorite(auth->user_id, video_id, &created, &error)) {
@@ -2990,6 +3009,10 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const std::int64_t video_id = ParamInt(params, "id");
+                   const auto target = dao().GetVideo(video_id);
+                   if (!target || !VideoVisibleToViewer(dao(), *target, &*auth)) {
+                       return ErrorJson(http::Status::NotFound, "video_not_found");
+                   }
                    bool removed = false;
                    std::string error;
                    if (!dao().RemoveFavorite(auth->user_id, video_id, &removed, &error)) {
@@ -3137,7 +3160,8 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const auto video_id = ParamInt(params, "id");
-                   if (!dao().VideoExists(video_id)) {
+                   const auto target = dao().GetVideo(video_id);
+                   if (!target || !VideoVisibleToViewer(dao(), *target, &*auth)) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
                    }
                    if (!dao().AddLike(auth->user_id, video_id)) {
@@ -3157,7 +3181,8 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const auto video_id = ParamInt(params, "id");
-                   if (!dao().VideoExists(video_id)) {
+                   const auto target = dao().GetVideo(video_id);
+                   if (!target || !VideoVisibleToViewer(dao(), *target, &*auth)) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
                    }
                    if (!dao().RemoveLike(auth->user_id, video_id)) {
