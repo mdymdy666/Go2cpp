@@ -2772,6 +2772,23 @@ async function acquireDisplayStream() {
 
 /* 按钮文案随推流状态切换；停止 / 共享结束 / 失败时调用，避免「已停止但仍显示
    停止摄像头」的错位。 */
+// 诊断入口：F12 Console 输入 __liveDiag() 可看到推流相关状态（用户排障用）。
+window.__liveDiag = () => ({
+  route: state.route,
+  liveActive: state.liveActive,
+  liveIsHost: state.liveIsHost,
+  liveHostId: state.liveHostId,
+  myUserId: AUTH.user && AUTH.user.id,
+  hasCamera: Boolean(state.liveCamera),
+  cameraSessionId: state.liveCamera && state.liveCamera.sessionId,
+  cameraMode: state.liveCamera && state.liveCamera.mode,
+  pcState: state.liveCamera && state.liveCamera.pc && state.liveCamera.pc.connectionState,
+  publishState: state.livePublishState,
+  publishing: state.livePublishing,
+  badge: (document.querySelector('#liveState') || {}).textContent || '',
+  appJs: (document.querySelector('script[src*="app.js"]') || {}).src || '',
+});
+
 function updatePublishButtons() {
   const mode = state.liveCamera ? state.liveCamera.mode : '';
   const camera = $('#liveCameraBtn');
@@ -3007,9 +3024,31 @@ async function beginPublish(mode) {
   // 推流会话可能被复用，这里做最后一道校验：房间在直播中、我是主播、
   // 且当前房间 host 就是我，三者缺一不启动。
   const myId = Number(AUTH.user && AUTH.user.id) || 0;
-  if (!state.liveActive || !state.liveIsHost || !myId
-      || Number(state.liveHostId) !== myId) {
-    toast('只有主播可以推流', 'err');
+  const routeId = Number(state.route && state.route.id) || 0;
+  // H21 校验兜底：state.liveHostId 在 render 重置窗口内可能为 0（路由刚切、
+  // 页面还没渲染完），此时按当前路由重新拉一次房间确认 host，避免把主播
+  // 误判成「不是主播」而拒绝推流（用户实测：屏幕共享已启动但页面说未开启）。
+  let hostId = Number(state.liveHostId) || 0;
+  if (myId && !hostId && routeId) {
+    try {
+      const room = await api(`/api/live/${routeId}`);
+      hostId = Number(room && room.host_id) || 0;
+      state.liveHostId = hostId;
+      state.liveIsHost = hostId === myId;
+      state.liveActive = room && room.status === 'live';
+    } catch (error) {
+      /* 拉取失败走下面的统一提示 */
+    }
+  }
+  if (!state.liveActive || !state.liveIsHost || !myId || hostId !== myId) {
+    console.warn('[publish-blocked]', {
+      liveActive: state.liveActive, liveIsHost: state.liveIsHost,
+      liveHostId: hostId, myId, routeId, route: state.route,
+    });
+    const why = !myId ? '请先登录'
+      : (!state.liveActive ? '直播已结束'
+        : (!state.liveIsHost ? '你不是本场主播' : '房间信息未就绪，请稍后重试'));
+    toast(`无法推流：${why}`, 'err');
     return false;
   }
   // G0：自动采集与手动重试共用同一入口，livePublishing 保证同一时刻只有一条
