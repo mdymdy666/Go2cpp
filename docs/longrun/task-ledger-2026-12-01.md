@@ -356,3 +356,15 @@
 - **线 2（H14 `a78b951e`）**：并发原语审计（只读）——扫 `user/**` 的 `std::mutex/recursive_mutex/timed_mutex/condition_variable*/lock_guard/unique_lock/scoped_lock/thread/jthread/async/future/promise/atomic`，按 A 危险（G 内持锁可能 park）/B 待确认/C 安全 分类；产出 `docs/reports/concurrency-primitives-audit-2026-12-03.md` + 基座替代 API 映射表。原理：G 持 `std::mutex` 时 park → 等待者阻塞在 OS 线程、调度器无法切 → 死锁；业务代码必须用能感知 park 的基座原语。
 - **线 3（H15 `d094e160`）**：继续修 douyin bug——`fuzz_human` 10 轮、`verify_h10`（P3 已看列表）、`verify_live_viewers` 口径（H11 +1 导致的历史断言）、GMP 版 SSE 缺口（先确认前端是否用 EventSource）。
 - **冲突管理**：线 1 只动 `main.cpp`；线 2 只读；线 3 动 `app.js`/测试脚本——三者文件不重叠。
+
+## 线 2 进展：H14 审计完成，H16 修 A 类（2026-12-03 17:2x）
+
+- **H14（`a78b951e`）完成**：报告 `docs/reports/concurrency-primitives-audit-2026-12-03.md`（69 行，commit `0b98e3ff`）：
+  `user/**` 共 276 个唯一 `file:line`、365 次 token；A=26 token（物理 8 处）/B=110/C=229；
+  `recursive_mutex/timed_mutex/condition_variable_any/scoped_lock/jthread/async/future/promise` 全 0。
+- **A 类 8 处**（风险从高到低）：①`gmp_http_server.cpp:271`（G 内持 GlobalDbMutex 跑整个 handler，**GMP 默认路径会死锁**）
+  ②`database_pool.cpp:14`（G 内 `cv.wait` 挂起 M）③`main.cpp:300`（转码 worker 持锁 sleep）④`dao_social.cpp:2415`（GET 高频持锁 UPDATE）
+  ⑤`dao_social.cpp:917`（并发首请求建表）⑥`dao_social.cpp:2056/2811`（同懒建表）⑦`web_server_full/logger.cpp:118`（锁内 flush 触发 hook park）。
+- **基座映射 7 条**（已读头文件确认）：`std::mutex→go2cpp::sync::Mutex`（sync.hpp:294）、`std::condition_variable→ConditionVariable`（sync.hpp:449）、
+  `recursive_mutex→concurrency::RecursiveMutex`、`timed_mutex→TimedMutex`、`thread→Scheduler::spawn`、`future/promise→Future/Promise`、guard 无同名（Lock/Unlock+RAII）。
+- **H16（`待回 id`）修复**：7 处（main.cpp:300 留给 H13）；验收 = `verify_gmp 19/0` + 新 `verify_concurrency_safety.py`（100 并发 5s 超时无死锁）+ `verify_live_concurrency 28/0`。
