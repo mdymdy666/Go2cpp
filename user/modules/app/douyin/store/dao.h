@@ -88,6 +88,8 @@ struct LiveSession {
     std::int64_t ended_at = 0;
     std::int64_t viewer_count = 0;
     std::int64_t message_count = 0;
+    /// @brief G1 回放：结束直播后生成的 videos.id；0 = 无回放。
+    std::int64_t replay_video_id = 0;
 };
 
 /// @brief 直播弹幕（live_messages）。
@@ -267,6 +269,11 @@ public:
                                                  std::string* error);
     bool EndLiveSession(std::int64_t session_id, std::int64_t host_id,
                         std::string* error);
+    /// @brief G1：记录某场直播生成的回放视频（幂等，重复调用保留首次映射）。
+    bool LinkLiveReplay(std::int64_t session_id, std::int64_t video_id,
+                        std::string* error);
+    /// @brief G1：查询某场直播的回放视频 id；无回放返回 0。
+    std::int64_t GetLiveReplayVideoId(std::int64_t session_id);
     std::vector<LiveSession> ListLiveRooms(int limit);
     std::optional<LiveSession> GetLiveSession(std::int64_t session_id);
     std::vector<LiveMessage> ListLiveMessages(std::int64_t session_id,

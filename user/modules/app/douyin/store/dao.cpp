@@ -783,7 +783,12 @@ bool Dao::EnsureLiveSchema(std::string* error) {
         "  last_seen INTEGER NOT NULL,"
         "  PRIMARY KEY(session_id, user_id));"
         "CREATE INDEX IF NOT EXISTS idx_live_viewers_seen "
-        "ON live_viewers(session_id, last_seen);";
+        "ON live_viewers(session_id, last_seen);"
+        // G1 回放：直播场次 → 结束直播时生成的 videos.id（一对一）。
+        "CREATE TABLE IF NOT EXISTS live_replays ("
+        "  session_id INTEGER PRIMARY KEY,"
+        "  video_id INTEGER NOT NULL,"
+        "  created_at INTEGER NOT NULL DEFAULT 0);";
     auto created = m_db.raw()->Exec(tables);
     if (!created) {
         if (error != nullptr) {

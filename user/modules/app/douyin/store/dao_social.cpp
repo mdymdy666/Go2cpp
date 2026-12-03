@@ -2478,6 +2478,44 @@ bool Dao::EndLiveSession(std::int64_t session_id, std::int64_t host_id,
     return true;
 }
 
+bool Dao::LinkLiveReplay(std::int64_t session_id, std::int64_t video_id,
+                         std::string* error) {
+    if (session_id <= 0 || video_id <= 0) {
+        if (error != nullptr) {
+            *error = "invalid_argument";
+        }
+        return false;
+    }
+    // 幂等：同场直播只保留第一次映射；重复结束/重试不会产生第二条回放。
+    auto result = m_db.raw()->Exec(
+        "INSERT INTO live_replays(session_id, video_id, created_at) "
+        "VALUES(?, ?, strftime('%s','now')) "
+        "ON CONFLICT(session_id) DO NOTHING",
+        session_id, video_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    return true;
+}
+
+std::int64_t Dao::GetLiveReplayVideoId(std::int64_t session_id) {
+    auto result = m_db.raw()->Query(
+        "SELECT video_id FROM live_replays WHERE session_id = ?", session_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return 0;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return 0;
+    }
+    return rows.Int64(0);
+}
+
 bool Dao::JoinLiveViewer(std::int64_t session_id, std::int64_t user_id,
                          std::string* error) {
     auto result =
@@ -2553,7 +2591,9 @@ std::vector<LiveSession> Dao::ListLiveRooms(int limit) {
         "(SELECT COUNT(*) FROM live_viewers v WHERE v.session_id = s.id AND "
         "v.last_seen > CAST(strftime('%s','now') AS INTEGER) - 60), "
         "u.nickname, u.avatar_path, "
-        "(SELECT COUNT(*) FROM live_messages m WHERE m.session_id = s.id) "
+        "(SELECT COUNT(*) FROM live_messages m WHERE m.session_id = s.id), "
+        "COALESCE((SELECT r.video_id FROM live_replays r "
+        "WHERE r.session_id = s.id), 0) "
         "FROM live_sessions s JOIN users u ON u.id = s.host_id "
         "WHERE s.status = 'live' ORDER BY s.started_at DESC LIMIT ?",
         limit);
@@ -2574,6 +2614,7 @@ std::vector<LiveSession> Dao::ListLiveRooms(int limit) {
         room.host_nickname = rows.Text(7);
         room.host_avatar = rows.Text(8);
         room.message_count = rows.Int64(9);
+        room.replay_video_id = rows.Int64(10);
         rooms.push_back(std::move(room));
     }
     return rooms;
@@ -2585,7 +2626,9 @@ std::optional<LiveSession> Dao::GetLiveSession(std::int64_t session_id) {
         "(SELECT COUNT(*) FROM live_viewers v WHERE v.session_id = s.id AND "
         "v.last_seen > CAST(strftime('%s','now') AS INTEGER) - 60), "
         "u.nickname, u.avatar_path, "
-        "(SELECT COUNT(*) FROM live_messages m WHERE m.session_id = s.id) "
+        "(SELECT COUNT(*) FROM live_messages m WHERE m.session_id = s.id), "
+        "COALESCE((SELECT r.video_id FROM live_replays r "
+        "WHERE r.session_id = s.id), 0) "
         "FROM live_sessions s JOIN users u ON u.id = s.host_id WHERE s.id = ?",
         session_id);
     if (!result) {
@@ -2607,6 +2650,7 @@ std::optional<LiveSession> Dao::GetLiveSession(std::int64_t session_id) {
     room.host_nickname = rows.Text(7);
     room.host_avatar = rows.Text(8);
     room.message_count = rows.Int64(9);
+    room.replay_video_id = rows.Int64(10);
     return room;
 }
 
