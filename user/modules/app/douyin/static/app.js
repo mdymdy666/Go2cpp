@@ -142,6 +142,10 @@ const state = {
   liveViewersInit: false,
   // P3-1：已渲染弹幕的 message id 集合，本地发送与轮询共用，防止同一条渲染两次。
   liveSeenIds: new Set(),
+  // H36 指标 5：弹幕节点上限。直播间长时间挂机只保留最近 120 条消息节点，
+  // 超出从头部移除（DOM 数量恒定，避免长列表拖慢渲染/内存）；滚动位置由
+  // appendLiveChat / trimLiveChat 负责保持。
+  liveChatMax: 120,
   // P3-2：header「弹幕 N」的当前值，发送/轮询时同步更新，不用等页面刷新。
   liveMessageCount: 0,
   // P3-1：发送中互斥标记——Enter 连按 / Enter+点「发送」不会重复提交同一条弹幕。
@@ -2323,7 +2327,7 @@ function liveMessagesHtml(items) {
            data-type="live_message" data-id="${id}" title="举报该弹幕"
            aria-label="举报该弹幕">⚑</button>`
       : '';
-    return `<div class="live-msg"><b>${esc(m.user)}</b> <span class="live-msg-text">${esc(m.content)}</span>${report}</div>`;
+    return `<div class="live-msg chat-item"><b>${esc(m.user)}</b> <span class="live-msg-text">${esc(m.content)}</span>${report}</div>`;
   }).join('');
 }
 
@@ -2334,6 +2338,39 @@ function updateLiveMessageCount(count) {
   state.liveMessageCount = Math.max(state.liveMessageCount, next);
   const el = $('#liveMsgCount');
   if (el) el.textContent = String(state.liveMessageCount);
+}
+
+/* H36 指标 5：弹幕 DOM 上限。直播间只保留最近 state.liveChatMax 条 .chat-item：
+   - 超出时从头部 removeChild（先量高度，裁剪后按被裁高度补 scrollTop）；
+   - 插入/裁剪前若已在底部，操作后继续贴底；用户上滚阅读历史则不动，
+     只把被裁掉的头部高度从 scrollTop 里扣掉，视线位置保持不跳。
+   所有追加入口（轮询、本地回显、进场提示）统一走 appendLiveChat。 */
+function liveChatPinnedBottom(chat) {
+  return chat.scrollHeight - chat.scrollTop - chat.clientHeight <= 8;
+}
+
+function trimLiveChat(chat, pinned) {
+  const max = Math.max(1, Number(state.liveChatMax) || 120);
+  let removedHeight = 0;
+  while (chat.querySelectorAll('.chat-item').length > max) {
+    const first = chat.querySelector('.chat-item');
+    if (!first) break;
+    removedHeight += first.getBoundingClientRect().height;
+    chat.removeChild(first);
+  }
+  if (pinned) chat.scrollTop = chat.scrollHeight;
+  else if (removedHeight) chat.scrollTop = Math.max(0, chat.scrollTop - removedHeight);
+}
+
+function appendLiveChat(chat, html) {
+  if (!chat || !html) return;
+  // Chrome 默认开启 scroll anchoring：从头部移除节点时它会自动改 scrollTop，
+  // 与下面手动「减去被裁高度」叠加会双重补偿（实测阅读位置跳 720px）。
+  // 这里显式关闭，滚动位置只由 trimLiveChat 一处负责。
+  chat.style.overflowAnchor = 'none';
+  const pinned = liveChatPinnedBottom(chat);
+  chat.insertAdjacentHTML('beforeend', html);
+  trimLiveChat(chat, pinned);
 }
 
 /* P3-1：弹幕按 message id 去重后追加。发送回调与 2s 轮询共用同一入口：
@@ -2351,8 +2388,7 @@ function appendLiveMessages(items) {
   if (!fresh.length) return 0;
   const chat = $('#liveChat');
   if (!chat) return 0;
-  chat.insertAdjacentHTML('beforeend', liveMessagesHtml(fresh));
-  chat.scrollTop = chat.scrollHeight;
+  appendLiveChat(chat, liveMessagesHtml(fresh));
   updateLiveMessageCount(state.liveMessageCount + fresh.length);
   return fresh.length;
 }
@@ -2432,9 +2468,8 @@ function applyLiveViewers(id, payload, announce) {
   const chat = $('#liveChat');
   if (!chat) return;
   // 进场提示只本地生成、不写库：它属于「这一刻的界面反馈」，写库只会给弹幕/消息表制造噪音。
-  chat.insertAdjacentHTML('beforeend', fresh.map((viewer) =>
-    `<div class="live-msg live-sys">${esc(liveViewerName(viewer))} 进入直播间</div>`).join(''));
-  chat.scrollTop = chat.scrollHeight;
+  appendLiveChat(chat, fresh.map((viewer) =>
+    `<div class="live-msg live-sys chat-item">${esc(liveViewerName(viewer))} 进入直播间</div>`).join(''));
 }
 
 /* 「查看全部」弹层：实时再拉一次前 20，避免拿 2s 前的旧快照。 */
@@ -2578,9 +2613,8 @@ async function liveRoomPage(id, hlsDemo = false, hlsUrl = '', demoMode = false) 
           if (isHost || alreadyKnown) return;
           const chat = $('#liveChat');
           if (chat) {
-            chat.insertAdjacentHTML('beforeend',
-              `<div class="live-msg live-sys">${esc(AUTH.user.nickname || ('用户' + me))} 进入直播间</div>`);
-            chat.scrollTop = chat.scrollHeight;
+            appendLiveChat(chat,
+              `<div class="live-msg live-sys chat-item">${esc(AUTH.user.nickname || ('用户' + me))} 进入直播间</div>`);
           }
         })
         .catch(() => {});
@@ -2790,13 +2824,13 @@ async function acquireDisplayStream() {
     throw new Error('当前浏览器不支持屏幕共享，请改用摄像头开播');
   }
   // 只取视频：屏幕共享通常没有音频可采，音频本来也不进 WHIP。
-  // 2026-12-03：除 30fps 外必须限分辨率——之前只限帧率，2560x1600 的屏幕内容
-  // 会按同一码率编码（每像素码率极低）→ 观众端又糊又卡；限 720p 后码率/像素比
-  // 提升约 4 倍，清晰度明显改善。
+  // H36：屏幕共享请求 1080p（ideal=1920x1080，max 同为 1080p），由浏览器按屏幕
+  // 实际尺寸给最佳；30fps 不变。屏幕文字/UI 多，编码侧配合 contentHint='detail'
+  // 与 maintain-resolution，避免「为了省码率把字糊掉」。
   return navigator.mediaDevices.getDisplayMedia({
     video: {
-      width: { ideal: 1280, max: 1920 },
-      height: { ideal: 720, max: 1080 },
+      width: { ideal: 1920, max: 1920 },
+      height: { ideal: 1080, max: 1080 },
       frameRate: { ideal: 30, max: 30 },
     },
   });
@@ -2977,8 +3011,9 @@ async function startWhipPublish(stream, options) {
   // WebRTC 视频限制为 H264；音频保留 Opus（LL-HLS 的 fMP4 支持 Opus）。
   const videoTrack = stream.getVideoTracks()[0];
   if (videoTrack) {
-    // 屏幕共享/摄像头都按「运动」分配码率，避免编码器把码率浪费在静态细节上。
-    try { videoTrack.contentHint = 'motion'; } catch (error) { /* 不支持则忽略 */ }
+    // H36：屏幕共享是文字/UI，contentHint 用 'detail' 优先保细节；摄像头是运动
+    // 画面，继续 'motion'（带宽优先给运动，允许静态细节降质）。
+    try { videoTrack.contentHint = mode === 'screen' ? 'detail' : 'motion'; } catch (error) { /* 不支持则忽略 */ }
     const tx = pc.addTransceiver(videoTrack, { direction: 'sendonly', streams: [stream] });
     try {
       const caps = RTCRtpSender.getCapabilities('video');
@@ -2986,6 +3021,26 @@ async function startWhipPublish(stream, options) {
         (codec) => /H264/i.test(codec.mimeType || ''));
       if (h264.length) tx.setCodecPreferences(h264);
     } catch (error) { /* 不支持 setCodecPreferences 时保留浏览器默认顺序 */ }
+    // H36：带宽不足时降帧率、保分辨率（maintain-resolution）——文字/UI 糊了不可读；
+    // 4.5Mbps 上限覆盖 1080p30 桌面内容，同时给公网 TCP 隧道留余量。
+    // 浏览器不支持该参数时忽略，不阻塞推流；__whipParams 供验收脚本读取实际生效值。
+    try {
+      const params = tx.sender.getParameters();
+      params.degradationPreference = 'maintain-resolution';
+      if (params.encodings && params.encodings.length) {
+        params.encodings[0].maxBitrate = 4500000;
+        params.encodings[0].maxFramerate = 30;
+      }
+      const applied = tx.sender.setParameters(params);
+      if (applied && typeof applied.catch === 'function') applied.catch(() => {});
+      window.__whipParams = {
+        mode,
+        contentHint: videoTrack.contentHint,
+        degradationPreference: params.degradationPreference,
+        maxBitrate: params.encodings && params.encodings[0] ? params.encodings[0].maxBitrate : null,
+        maxFramerate: params.encodings && params.encodings[0] ? params.encodings[0].maxFramerate : null,
+      };
+    } catch (error) { /* 浏览器不支持 setParameters 时忽略 */ }
   }
   // 音频暂不进 WHIP：MediaMTX 的 MPEG-TS HLS 只支持 AAC，而浏览器 WebRTC
   // 只给 Opus，带音频会让 muxer 报错并丢掉视频；先保证画面链路。

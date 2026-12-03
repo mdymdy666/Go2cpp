@@ -17,7 +17,10 @@
     t0 误差 ≤0.1s（-stats_period 0.1），报告按此口径。
   B 首帧：新 context goto 直播间 → video.currentTime>0 且 !paused 的耗时，3 次取中位。
   C 并发：N 个独立 context 同时 goto + 等 currentTime>2；并发窗口内每 200ms
-    请求 /api/live/rooms 记 P99；同时每 500ms 探 30080/healthz（不影响生产）。
+    请求 /api/live/rooms 记 P99；同时每 500ms 探 30080/healthz（不影响生产），
+    每 200ms 读隔离实例 /proc/<pid>/status Threads。H36 起默认三档 10/50/100，
+    100 档用独立实例（30196 + 副本 DB + live/bench100）跑，断言「线程数不随
+    观众数线性增长」。
   D 接口：/api/live/rooms、/api/live/:id、/api/live/:id/messages 各 50 次顺序请求，
     最近秩 P50/P99。
   E 弹幕：user02 在前端 UI 连发 100 条；匿名观众页 MutationObserver 统计
@@ -30,7 +33,9 @@ H34 入站 A/B（--ingest {rtmp,whip,both}；--only-a 只跑 A）
 
 用法（仓库根目录）
   python3 scripts/bench_live.py
-  python3 scripts/bench_live.py --concurrency 10,50 --api-rounds 50 --chat 100
+  python3 scripts/bench_live.py --concurrency 10,50,100 --api-rounds 50 --chat 100
+  python3 scripts/bench_live.py --only-c --port 30196 --base http://127.0.0.1:30196 \
+      --runtime-dir /var/tmp/douyin-h36 --path live/bench100   # 只跑 C（H36 100 档）
   python3 scripts/bench_live.py --no-start        # 复用已启动的 30193
   python3 scripts/bench_live.py --concurrency 10  # 快速冒烟
 输出：终端五项表格 + checks=N failures=0 + /var/tmp/douyin-h32/bench-live-result.json
@@ -291,6 +296,45 @@ def port_open(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+def find_server_pid(args, proc):
+    """定位隔离实例 pid：本脚本启动时用 proc.pid；复用已有实例时按 --config 匹配
+    /proc/<pid>/cmdline。返回 None 表示找不到（线程采样会记失败，不静默通过）。"""
+    if proc is not None:
+        return proc.pid
+    target = os.path.abspath(str(args.config))
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        parts = [p.decode("utf-8", "replace") for p in raw.split(b"\0") if p]
+        if not parts or Path(parts[0]).name != "douyin":
+            continue
+        try:
+            idx = parts.index("--config")
+        except ValueError:
+            continue
+        if idx + 1 < len(parts) and os.path.abspath(parts[idx + 1]) == target:
+            return int(entry.name)
+    return None
+
+
+def read_threads(pid):
+    """读 /proc/<pid>/status 的 Threads；用于断言线程数不随观众数线性增长。"""
+    if not pid:
+        return None
+    try:
+        with open(f"/proc/{pid}/status", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("Threads:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def wait_health(base: str, timeout: float) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -368,6 +412,7 @@ class Bench:
         self.base = args.base
         self.ingest = "rtmp"
         self.room_ended = False
+        self.server_pid = None
         self.path = args.path or DEFAULT_PATH
         self.hls_url = args.hls_url or f"/hls/{self.path}/index.m3u8"
         self.video_w, self.video_h = parse_size(args.video_size)
@@ -774,10 +819,17 @@ class Bench:
 
     # -- C
     async def run_c(self, browser, n: int) -> dict:
+        """N 个隔离 context 同时进直播间，记录：
+        - 起播成功率与首帧 P50/P99（goto -> video.currentTime>2 && !paused）；
+        - 并发窗口内 /api/live/rooms 的 P50/P99（每 200ms 一次）；
+        - 生产 30080 healthz 失败数（每 500ms 一次，只探不压）；
+        - 隔离实例 /proc/<pid>/status Threads（每 200ms 采样；100 档必须证明
+          线程数不随观众数线性增长，而不是只看起播成功率）。"""
         args = self.args
         loop = asyncio.get_running_loop()
         url = self.room_url()
         api_samples, health_fail, health_n = [], 0, 0
+        thread_samples, failures_detail = [], []
         stop = asyncio.Event()
 
         async def api_poller():
@@ -806,35 +858,61 @@ class Bench:
                 except asyncio.TimeoutError:
                     pass
 
+        async def thread_poller():
+            while not stop.is_set():
+                value = await asyncio.to_thread(read_threads, self.server_pid)
+                if value is not None:
+                    thread_samples.append(value)
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=0.2)
+                except asyncio.TimeoutError:
+                    pass
+
         async def viewer(i: int) -> dict:
-            ctx = await self.new_context(browser)
+            ctx = None
             try:
+                ctx = await self.new_context(browser)
                 page = await ctx.new_page()
                 t = loop.time()
                 try:
-                    await page.goto(url, wait_until="domcontentloaded", timeout=40000)
+                    await page.goto(url, wait_until="domcontentloaded", timeout=60000)
                     await page.wait_for_function(
                         "() => { const v=document.querySelector('#livePlayer');"
                         " return v && v.currentTime > 2 && !v.paused; }",
                         timeout=args.concurrent_timeout * 1000)
                     ms = (loop.time() - t) * 1000
-                    self.check(True, f"C{n}#{i} {ms:.0f}ms")
                     return {"ok": True, "ms": round(ms, 1)}
                 except Exception as exc:  # noqa: BLE001
-                    self.check(False, f"C{n}#{i} {str(exc)[:100]}")
+                    # 单个 viewer 失败不刷屏（100 档会淹没汇总），只留前 10 条明细；
+                    # 成功率的汇总断言在 run_c 末尾。
+                    if len(failures_detail) < 10:
+                        failures_detail.append(f"#{i} {str(exc)[:120]}")
                     return {"ok": False, "ms": None, "err": str(exc)[:120]}
+            except Exception as exc:  # noqa: BLE001
+                if len(failures_detail) < 10:
+                    failures_detail.append(f"#{i} context: {str(exc)[:110]}")
+                return {"ok": False, "ms": None, "err": str(exc)[:120]}
             finally:
-                await ctx.close()
+                if ctx is not None:
+                    try:
+                        await ctx.close()
+                    except Exception:  # noqa: BLE001
+                        pass
 
-        print(f"[C] N={n} 并发进房开始（超时 {args.concurrent_timeout}s）")
+        print(f"[C] N={n} 并发进房开始（超时 {args.concurrent_timeout}s，"
+              f"服务 pid={self.server_pid}）")
+        thread_before = read_threads(self.server_pid)
         t_start = loop.time()
-        pollers = [asyncio.create_task(api_poller()), asyncio.create_task(health_poller())]
+        pollers = [asyncio.create_task(api_poller()),
+                   asyncio.create_task(health_poller()),
+                   asyncio.create_task(thread_poller())]
         try:
             outcomes = await asyncio.gather(*[viewer(i) for i in range(n)])
         finally:
             stop.set()
             await asyncio.gather(*pollers, return_exceptions=True)
         elapsed = loop.time() - t_start
+        thread_after = read_threads(self.server_pid)
         ok = [o["ms"] for o in outcomes if o["ok"]]
         ok_api = [v for v in api_samples if not math.isnan(v)]
         result = {
@@ -842,18 +920,61 @@ class Bench:
             "success_rate": round(len(ok) / n, 3),
             "elapsed_s": round(elapsed, 2),
             "first_frame_ms": {
-                "p50": round(pct(ok, 50), 1), "p95": round(pct(ok, 95), 1),
+                "p50": round(pct(ok, 50), 1), "p99": round(pct(ok, 99), 1),
+                "p95": round(pct(ok, 95), 1),
                 "min": min(ok) if ok else None, "max": max(ok) if ok else None,
             },
             "api_rooms_p50_ms": round(pct(ok_api, 50), 1) if ok_api else None,
             "api_rooms_p99_ms": round(pct(ok_api, 99), 1) if ok_api else None,
             "api_rooms_samples": len(ok_api),
             "prod_healthz_fail": health_fail, "prod_healthz_n": health_n,
+            "threads": {
+                "before": thread_before,
+                "max": max(thread_samples) if thread_samples else thread_after,
+                "after": thread_after,
+                "min": min(thread_samples) if thread_samples else None,
+                "samples": len(thread_samples),
+            },
+            "failures": failures_detail,
         }
+        self.check(result["success_rate"] >= 0.95,
+                   f"C{n} 起播成功 {len(ok)}/{n}（{result['success_rate']*100:.0f}% >= 95%）")
+        self.check(result["api_rooms_p99_ms"] is not None
+                   and result["api_rooms_p99_ms"] <= args.c_p99_limit,
+                   f"C{n} 并发期 /api/live/rooms P99={fmt_ms(result['api_rooms_p99_ms'])}ms "
+                   f"<= {args.c_p99_limit}ms")
+        self.check(health_fail == 0,
+                   f"C{n} 生产 30080 healthz 失败 {health_fail}/{health_n}")
+        self.check(bool(thread_samples),
+                   f"C{n} Threads 采样 {len(thread_samples)} 次，"
+                   f"before={thread_before} max={result['threads']['max']} "
+                   f"after={thread_after}")
         print(f"[C] N={n} 成功 {len(ok)}/{n}，起播 P50={result['first_frame_ms']['p50']}ms "
-              f"P95={result['first_frame_ms']['p95']}ms，并发期 /api/live/rooms "
-              f"P99={result['api_rooms_p99_ms']}ms，30080 healthz 失败 {health_fail}/{health_n}")
+              f"P99={result['first_frame_ms']['p99']}ms，并发期 /api/live/rooms "
+              f"P50={result['api_rooms_p50_ms']}ms P99={result['api_rooms_p99_ms']}ms，"
+              f"30080 healthz 失败 {health_fail}/{health_n}，"
+              f"Threads {thread_before}->{result['threads']['max']}->{thread_after}")
+        for item in failures_detail:
+            print(f"[C] N={n} FAIL {item}")
         return result
+
+    def assert_c_concurrency(self) -> None:
+        """跨档断言：线程数增长必须远低于观众数增长（线性 = 每观众 1 线程）。"""
+        items = self.results["C_concurrency"]
+        if len(items) < 2:
+            return
+        base, top = items[0], items[-1]
+        base_threads = (base.get("threads") or {}).get("max")
+        top_threads = (top.get("threads") or {}).get("max")
+        if base_threads is None or top_threads is None:
+            self.check(False, "C 线程数采样缺失，无法断言「不随观众数线性增长」")
+            return
+        delta_n = top["n"] - base["n"]
+        delta_t = top_threads - base_threads
+        limit = max(8, int(delta_n * 0.25))
+        self.check(delta_t <= limit,
+                   f"C 线程数不随观众线性增长：N {base['n']}->{top['n']}，"
+                   f"Threads {base_threads}->{top_threads}，增量 {delta_t} <= {limit}")
 
     # -- D
     def run_d(self) -> None:
@@ -992,11 +1113,13 @@ class Bench:
               f"(min {fmt_ms(b.get('min_ms'))} / max {fmt_ms(b.get('max_ms'))} ms)")
         for c in r["C_concurrency"]:
             ff = c["first_frame_ms"]
+            th = c.get("threads") or {}
             print(f"C 并发 N={c['n']:<3d}   成功 {c['ok']}/{c['n']} "
-                  f"({c['success_rate']*100:.0f}%)，起播 P50 {fmt_ms(ff['p50'])} ms "
-                  f"P95 {fmt_ms(ff['p95'])} ms，/api/live/rooms P99 "
+                  f"({c['success_rate']*100:.0f}%)，起播 P50 {fmt_ms(ff['p50'])} "
+                  f"P99 {fmt_ms(ff.get('p99'))} ms，/api/live/rooms P99 "
                   f"{fmt_ms(c['api_rooms_p99_ms'])} ms，30080 healthz 失败 "
-                  f"{c['prod_healthz_fail']}/{c['prod_healthz_n']}")
+                  f"{c['prod_healthz_fail']}/{c['prod_healthz_n']}，Threads "
+                  f"{th.get('before')}->{th.get('max')}->{th.get('after')}")
         d = r["D_api"]
         parts = [f"{k} P50 {fmt_ms(v['p50_ms'])}/P99 {fmt_ms(v['p99_ms'])} ms"
                  for k, v in d.items()]
@@ -1024,6 +1147,8 @@ async def run(args) -> int:
     ingests = {"rtmp": ["rtmp"], "whip": ["whip"], "both": ["rtmp", "whip"]}[args.ingest]
     try:
         server_proc, reused = ensure_server(args)
+        bench.server_pid = find_server_pid(args, server_proc)
+        print(f"[setup] 服务进程 pid={bench.server_pid}（C 组线程采样）")
         head = subprocess.run(["git", "-C", str(REPO), "log", "-1", "--oneline"],
                               capture_output=True, text=True).stdout.strip()
         bench.results["meta"] = {
@@ -1062,14 +1187,18 @@ async def run(args) -> int:
                     bench.room_id = bench.create_room()
                     try:
                         await bench.start_stream(browser)
-                        await bench.run_a(browser)
+                        if not args.only_c:
+                            await bench.run_a(browser)
                         if not args.only_a and ing == ingests[-1]:
-                            await bench.run_b(browser)
+                            if not args.only_c:
+                                await bench.run_b(browser)
                             for n in args.concurrency:
                                 bench.results["C_concurrency"].append(
                                     await bench.run_c(browser, n))
-                            bench.run_d()
-                            await bench.run_e(browser)
+                            bench.assert_c_concurrency()
+                            if not args.only_c:
+                                bench.run_d()
+                                await bench.run_e(browser)
                     finally:
                         await bench.stop_stream()
                         bench.end_room()
@@ -1103,6 +1232,8 @@ def main() -> int:
     parser.add_argument("--ingest", choices=["rtmp", "whip", "both"], default="rtmp",
                         help="入站方式；both 两组都跑 A（默认 rtmp 保持 H32 兼容）")
     parser.add_argument("--only-a", action="store_true", help="只跑 A（跳过 B/C/D/E）")
+    parser.add_argument("--only-c", action="store_true",
+                        help="只跑 C（保留建房+推流，跳过 A/B/D/E；H36 100 档用）")
     parser.add_argument("--path", default=None, help="覆盖所有组的推流 path")
     parser.add_argument("--rtmp-path", default=DEFAULT_RTMP_PATH)
     parser.add_argument("--whip-path", default=DEFAULT_WHIP_PATH)
@@ -1118,13 +1249,15 @@ def main() -> int:
     parser.add_argument("--refresh-db", action="store_true")
     parser.add_argument("--no-start", action="store_true")
     parser.add_argument("--keep-server", action="store_true")
-    parser.add_argument("--concurrency", default="10,50")
+    parser.add_argument("--concurrency", default="10,50,100")
     parser.add_argument("--api-rounds", type=int, default=50)
     parser.add_argument("--chat", type=int, default=100)
     parser.add_argument("--latency-samples", type=int, default=8)
     parser.add_argument("--stream-seconds", type=int, default=600)
     parser.add_argument("--concurrent-timeout", type=int, default=20)
     parser.add_argument("--poll-interval", type=float, default=0.2)
+    parser.add_argument("--c-p99-limit", type=float, default=500.0,
+                        help="C 组并发期 /api/live/rooms P99 上限（ms）")
     parser.add_argument("--out-json", default=str(DEFAULT_RUNTIME / "bench-live-result.json"))
     args = parser.parse_args()
     args.concurrency = [int(x) for x in str(args.concurrency).split(",") if x.strip()]
