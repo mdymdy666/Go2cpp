@@ -632,3 +632,13 @@
 - `local_hls 404` 属预期（当前无直播，MediaMTX 无 `live/demo` 流）。
 - **回滚**：`kill 714037` 后起 `/var/tmp/douyin-backup-20261203T182337 --serve --config /tmp/douyin-pub.ini`。
 - **意义**：douyin 主服务现在**真正跑在基座 GMP + hook 上**（不再是 bento 线程池），这是「用基座重构 douyin」的第一个生产实例。
+
+## H22/H24 完成 + 30080 切换 + H25 派单（2026-12-03 18:3x）
+
+- **H22（`189a9ddb`）内存泄漏修复完成**：退役 M 的 TLS Fiber 缓存显式释放（`fiber_thread_cache.hpp` + `worker_loop` 退出）+ 补充 M 退休冷却 100ms + `fiber_bin_capacity` 128→32；
+  fresh 60s：RSS **+20.9MB**（原 +424）、VmSize **+1082MB**（原 +32.4GB）、M 创建 **9177→217**；keepalive +7.7MB；两档 5xx=0。
+- **H24（`1bd1dedf`）B 类基础库批完成**：os/metrics/json/math/reflect/tools 82 行换 sync::Mutex；ctest 13/13、safety 9/0、live 28/0；FlowBuffer 14 行与 pool Impl 10 行因 cv 绑定保留 std。
+- **30080 已切 GMP**（详见上节）：pid 714037、`/debug/scheduler available=true`、local/pub healthz+feed 200。
+- **B 类进度：179 / 462**（storage 97 + base 82）。
+- **H25（960bc069）B 类 mcp 批**：`mcp/` 约 130-139 行（plugin_loader/document_store/tool_retriever/server 等）→ `sync::Mutex`；
+  验收：`.build-h18-mcp` 编译 + mcp ctest + 20 并发 + safety/gmp 回归。
