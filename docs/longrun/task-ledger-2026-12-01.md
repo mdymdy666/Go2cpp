@@ -1745,3 +1745,11 @@ o-letsencrypt）、一直自签。
   5. `05-distributed`（30305）**分布式**：多节点/选主/租约/分布式锁/一致性/故障注入——**H74（`ee0428b8`）**；复用 `src/distributed`（4,766 行）
   6. `06-network-storage`（30306）**网络+存储**：HTTP 压测/超时/重试/keep-alive + SQLite 事务对比 + KV——**H75（`e3997373`）**；复用 `src/network`（21,398）+ `src/storage`（10,679），并复用现有 `demo/05-network`（1,088）
 - **统一硬要求**：≥3000 行 C++、**暗色 Web UI（数字卡/表格/曲线/500ms 刷新/不白屏/相对路径）**、保姆级 README（编译/运行/本机+公网地址/每按钮预期/停止）、CMake 目标 `demo0X_*`、`scripts/verify_demo0X.py` ≥15 项、**只占 30301–30306**、**不碰 30080/39115/30200/30201**。
+
+## 6 demo 注册统一 + 旧进程清理（2026-12-04 21:4x）
+
+- **端口冲突已清**：kill 上一轮被中断 agent 遗留的 `demo06_gmp_vs_b`(58053)、`demo05_network`(55535)、`demo01_gmp_sche`(59765) → **30301–30306 全部空闲**。
+- **根 CMakeLists 统一注册**（避免三个 agent 同时改共享文件）：`foreach(... ITEMS 01-gmp 02-mcp 03-media-webrtc 04-p2p 05-distributed 06-network-storage)`，带 `EXISTS` 守卫；`cmake -S . -B .build-gmp` → **configure rc=0** 已验证。
+- 已回 H73/H75：**根 CMakeLists 归父 agent 维护，agent 只写 `demo/0X/CMakeLists.txt` 且目标名 `demo0X_*`**。
+- 旧 demo 目录（`01-gmp-scheduler`/`03-concurrency`/`05-network`/`06-gmp-vs-bento`）保留供合并复用；最终提交时清理。
+

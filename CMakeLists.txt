@@ -265,3 +265,21 @@ include(cmake/Go2CppTunnel.cmake)
 # 推迟到目录处理结束——那时 Tests/P2P/Rpc 等文件定义的目标才全部存在。
 include(cmake/Go2CppHardening.cmake)
 
+
+# 基座演示套件（demo/）中需要进入主构建的单 demo 目标：
+# demo03_concurrency（并发压测，30303）与 demo04_storage（存储引擎，30304）。
+# 每个 demo 目录自带 CMakeLists.txt，互不依赖；`demo/CMakeLists.txt` 是
+# H66 的独立工程（cmake -S demo -B .build-demo-h66），与本块不冲突。
+# 关闭：-DGO2CPP_BUILD_DEMOS=OFF。
+option(GO2CPP_BUILD_DEMOS "Build demo03/demo04 into the main build" ON)
+if (GO2CPP_BUILD_DEMOS)
+    # 6 个演示套件（每个 >=3000 行 C++，端口 30301-30306）；
+    # 目录未就绪时 EXISTS 守卫会跳过，不会破坏 configure。
+    foreach(_go2cpp_demo_dir IN ITEMS
+            01-gmp 02-mcp 03-media-webrtc 04-p2p 05-distributed 06-network-storage)
+        if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/demo/${_go2cpp_demo_dir}/CMakeLists.txt")
+            add_subdirectory("demo/${_go2cpp_demo_dir}"
+                             "${CMAKE_BINARY_DIR}/demo-${_go2cpp_demo_dir}")
+        endif()
+    endforeach()
+endif()
