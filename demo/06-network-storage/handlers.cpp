@@ -113,20 +113,19 @@ std::string SeriesJson(const LatencySeries& series, bool with_histogram) {
 }
 
 /// @brief 步骤时间线。
+/// @details 这里用 std::string 拼接而不是固定 char 缓冲：detail 里是中文明细，
+///          一旦 snprintf 截断就会切出半个 UTF-8 字符，导致整个 JSON 非法。
 std::string StepsJson(const std::vector<StepLog>& steps) {
     std::string out = "[";
     for (std::size_t i = 0; i < steps.size(); ++i) {
         if (i != 0) {
             out += ",";
         }
-        char buf[128];
-        std::snprintf(buf, sizeof(buf),
-                      "{\"at\":\"%s\",\"step\":\"%s\",\"ok\":%s,\"ms\":%.1f,"
-                      "\"detail\":\"%s\"}",
-                      JsonEscape(steps[i].at).c_str(), JsonEscape(steps[i].step).c_str(),
-                      steps[i].ok ? "true" : "false", steps[i].ms,
-                      JsonEscape(steps[i].detail).c_str());
-        out += buf;
+        out += "{\"at\":\"" + JsonEscape(steps[i].at) + "\",\"step\":\"" +
+               JsonEscape(steps[i].step) + "\",\"ok\":";
+        out += steps[i].ok ? "true" : "false";
+        out += ",\"ms\":" + Fixed(steps[i].ms, 1);
+        out += ",\"detail\":\"" + JsonEscape(steps[i].detail) + "\"}";
     }
     out += "]";
     return out;
@@ -196,6 +195,38 @@ std::string BuildStateJson() {
     std::snprintf(buf, sizeof(buf), ",\"hpack_ratio\":%.3f", state.h2.hpack_ratio);
     out += buf;
     out += ",\"note\":\"" + JsonEscape(state.h2.note) + "\"";
+    out += ",\"mux_ok\":";
+    out += state.h2.mux_ok ? "true" : "false";
+    out += ",\"mux_streams\":" + std::to_string(state.h2.mux_streams);
+    out += ",\"mux_body_kb\":" + std::to_string(state.h2.mux_body_kb);
+    out += ",\"mux_slow_kb\":" + std::to_string(state.h2.mux_slow_kb);
+    std::snprintf(buf, sizeof(buf),
+                  ",\"mux_h1_total_ms\":%.3f,\"mux_h2_total_ms\":%.3f,"
+                  "\"mux_h1_fast_avg_ms\":%.3f,\"mux_h2_fast_avg_ms\":%.3f,"
+                  "\"mux_h1_slow_ms\":%.3f,\"mux_h2_slow_ms\":%.3f,"
+                  "\"mux_speedup\":%.3f,\"mux_h2_bytes\":%llu",
+                  state.h2.mux_h1_total_ms, state.h2.mux_h2_total_ms,
+                  state.h2.mux_h1_fast_avg_ms, state.h2.mux_h2_fast_avg_ms,
+                  state.h2.mux_h1_slow_ms, state.h2.mux_h2_slow_ms,
+                  state.h2.mux_speedup,
+                  static_cast<unsigned long long>(state.h2.mux_h2_bytes));
+    out += buf;
+    out += ",\"mux_note\":\"" + JsonEscape(state.h2.mux_note) + "\"";
+    out += ",\"mux_rows\":[";
+    for (std::size_t i = 0; i < state.h2.mux_rows.size(); ++i) {
+        if (i != 0) {
+            out += ",";
+        }
+        out += "[";
+        for (std::size_t j = 0; j < state.h2.mux_rows[i].size(); ++j) {
+            if (j != 0) {
+                out += ",";
+            }
+            out += "\"" + JsonEscape(state.h2.mux_rows[i][j]) + "\"";
+        }
+        out += "]";
+    }
+    out += "]";
     out += ",\"error\":\"" + JsonEscape(state.h2.error) + "\"}";
 
     // ---- io ----
@@ -246,6 +277,20 @@ std::string BuildStateJson() {
     std::snprintf(buf, sizeof(buf), ",\"page_ms\":%.3f", state.sqlite.page_ms);
     out += buf;
     out += ",\"page_error\":\"" + JsonEscape(state.sqlite.page_error) + "\"";
+    out += ",\"index_ok\":";
+    out += state.sqlite.index_ok ? "true" : "false";
+    out += ",\"index_runs\":" + std::to_string(state.sqlite.index_runs);
+    std::snprintf(buf, sizeof(buf),
+                  ",\"index_none_ms\":%.4f,\"index_with_ms\":%.4f,"
+                  "\"index_none_p50_ms\":%.4f,\"index_with_p50_ms\":%.4f,"
+                  "\"index_speedup\":%.3f,\"index_build_ms\":%.3f",
+                  state.sqlite.index_none_ms, state.sqlite.index_with_ms,
+                  state.sqlite.index_none_p50_ms, state.sqlite.index_with_p50_ms,
+                  state.sqlite.index_speedup, state.sqlite.index_build_ms);
+    out += buf;
+    out += ",\"explain_none\":\"" + JsonEscape(state.sqlite.explain_none) + "\"";
+    out += ",\"explain_with\":\"" + JsonEscape(state.sqlite.explain_with) + "\"";
+    out += ",\"index_error\":\"" + JsonEscape(state.sqlite.index_error) + "\"";
     out += ",\"page\":[";
     for (std::size_t i = 0; i < state.sqlite.page.size(); ++i) {
         if (i != 0) {
@@ -291,6 +336,32 @@ std::string BuildStateJson() {
                   static_cast<unsigned long long>(state.kv.put_ops),
                   static_cast<unsigned long long>(state.kv.bloom_negatives));
     out += buf;
+    std::snprintf(buf, sizeof(buf),
+                  ",\"written_extra\":%zu,\"extra_put_ms\":%.2f,\"dir_bytes\":%llu",
+                  state.kv.written_extra, state.kv.extra_put_ms,
+                  static_cast<unsigned long long>(state.kv.dir_bytes));
+    out += buf;
+    out += ",\"stages\":[";
+    for (std::size_t i = 0; i < state.kv.stages.size(); ++i) {
+        if (i != 0) {
+            out += ",";
+        }
+        const KvStage& stage = state.kv.stages[i];
+        std::snprintf(buf, sizeof(buf),
+                      "{\"name\":\"%s\",\"sstable_count\":%llu,"
+                      "\"compactions\":%llu,\"memtable_flushes\":%llu,"
+                      "\"wal_bytes\":%llu,\"memtable_bytes\":%llu,"
+                      "\"elapsed_ms\":%.3f}",
+                      JsonEscape(stage.name).c_str(),
+                      static_cast<unsigned long long>(stage.sstable_count),
+                      static_cast<unsigned long long>(stage.compactions),
+                      static_cast<unsigned long long>(stage.memtable_flushes),
+                      static_cast<unsigned long long>(stage.wal_bytes),
+                      static_cast<unsigned long long>(stage.memtable_bytes),
+                      stage.elapsed_ms);
+        out += buf;
+    }
+    out += "]";
     out += ",\"error\":\"" + JsonEscape(state.kv.error) + "\"}";
 
     // ---- pub ----
@@ -302,6 +373,12 @@ std::string BuildStateJson() {
     out += buf;
     out += ",\"note\":\"" + JsonEscape(state.pub.note) + "\"";
     out += ",\"error\":\"" + JsonEscape(state.pub.error) + "\"";
+    out += ",\"tls_ok\":";
+    out += state.pub.tls_ok ? "true" : "false";
+    std::snprintf(buf, sizeof(buf), ",\"tls_ms\":%.3f", state.pub.tls_ms);
+    out += buf;
+    out += ",\"tls_version\":\"" + JsonEscape(state.pub.tls_version) + "\"";
+    out += ",\"tls_error\":\"" + JsonEscape(state.pub.tls_error) + "\"";
     out += ",\"at\":\"" + JsonEscape(state.pub.at) + "\"}";
 
     out += ",\"steps\":" + StepsJson(state.steps);
@@ -313,20 +390,18 @@ std::string BuildStateJson() {
 std::string BuildLogsJson() {
     std::lock_guard<std::mutex> lock(State().mu);
     std::string out = "{\"ok\":true,\"logs\":[";
-    char buf[256];
     bool first = true;
     for (const auto& log : State().logs) {
         if (!first) {
             out += ",";
         }
         first = false;
-        std::snprintf(buf, sizeof(buf),
-                      "{\"at\":\"%s\",\"phase\":\"%s\",\"status\":%d,\"ms\":%.3f,"
-                      "\"attempts\":%d,\"ok\":%s,\"error\":\"%s\"}",
-                      log.at.c_str(), JsonEscape(log.phase).c_str(), log.status,
-                      log.ms, log.attempts, log.ok ? "true" : "false",
-                      JsonEscape(log.error).c_str());
-        out += buf;
+        out += "{\"at\":\"" + JsonEscape(log.at) + "\",\"phase\":\"" +
+               JsonEscape(log.phase) + "\",\"status\":" +
+               std::to_string(log.status) + ",\"ms\":" + Fixed(log.ms, 3) +
+               ",\"attempts\":" + std::to_string(log.attempts) + ",\"ok\":";
+        out += log.ok ? "true" : "false";
+        out += ",\"error\":\"" + JsonEscape(log.error) + "\"}";
     }
     out += "]}";
     return out;
@@ -360,6 +435,81 @@ NetConfig ParseNetConfig(const http::Request& request) {
 // handler
 // ---------------------------------------------------------------------------
 
+/// @brief 一键全跑汇总：HTTP/1.1 最高并发档的 keepalive/close P50。
+std::string Http1StepDetail() {
+    std::lock_guard<std::mutex> lock(State().mu);
+    const auto& cells = State().net_cells;
+    if (cells.empty()) {
+        return "无结果";
+    }
+    std::size_t total = 0;
+    std::size_t fail = 0;
+    int max_conc = 0;
+    for (const auto& cell : cells) {
+        total += cell.stats.done;
+        fail += cell.stats.fail;
+        max_conc = std::max(max_conc, cell.conc);
+    }
+    double keepalive_p50 = 0.0;
+    double close_p50 = 0.0;
+    for (const auto& cell : cells) {
+        if (cell.conc != max_conc) {
+            continue;
+        }
+        const double p50 = cell.stats.P(0.50);
+        if (cell.mode == "keepalive") {
+            keepalive_p50 = p50;
+        } else {
+            close_p50 = p50;
+        }
+    }
+    return "完成 " + std::to_string(total) + " · 失败 " +
+           std::to_string(fail) + " · 并发" + std::to_string(max_conc) +
+           " P50 keepalive " + Fixed(keepalive_p50, 2) + "ms / close " +
+           Fixed(close_p50, 2) + "ms";
+}
+
+/// @brief 一键全跑汇总：HTTP/2 协议栈与多路复用关键数字。
+std::string H2StepDetail() {
+    std::lock_guard<std::mutex> lock(State().mu);
+    const H2Result& h2 = State().h2;
+    return "H1 " + Fixed(h2.h1.Avg(), 3) + "ms / H2 " +
+           Fixed(h2.h2.Avg(), 3) + "ms · 头压缩 " +
+           Fixed(h2.hpack_ratio, 2) + "x · 多流快请求提速 " +
+           Fixed(h2.mux_speedup, 2) + "x";
+}
+
+/// @brief 一键全跑汇总：epoll 唤醒延迟。
+std::string IoStepDetail() {
+    std::lock_guard<std::mutex> lock(State().mu);
+    const IoProbeResult& io = State().io;
+    return "后端 " + io.backend + " · wait " +
+           std::to_string(io.waits) + " 次 · P50 " +
+           Fixed(io.wake.P(0.50) * 1000.0, 1) + " µs";
+}
+
+/// @brief 一键全跑汇总：SQLite 事务/逐条/索引三个关键数字。
+std::string SqliteStepDetail() {
+    std::lock_guard<std::mutex> lock(State().mu);
+    const SqliteResult& sqlite = State().sqlite;
+    return "事务 " + Fixed(sqlite.tx_ms, 1) + "ms / 逐条 " +
+           Fixed(sqlite.per_row_ms, 1) + "ms（" + Fixed(sqlite.speedup, 1) +
+           "x） · 索引查询 " + Fixed(sqlite.index_speedup, 2) + "x · WAL " +
+           Fixed(static_cast<double>(sqlite.wal_bytes) / (1024.0 * 1024.0), 1) +
+           " MiB";
+}
+
+/// @brief 一键全跑汇总：KV 写入 / SSTable 段数 / compaction 次数。
+std::string KvStepDetail() {
+    std::lock_guard<std::mutex> lock(State().mu);
+    const KvResult& kv = State().kv;
+    return "写 " + std::to_string(kv.written) + " 键（另追加 " +
+           std::to_string(kv.written_extra) + "） · SST " +
+           std::to_string(kv.sstable_count) + " 段 · compaction " +
+           std::to_string(kv.compactions) + " 次 · 遍历 " +
+           std::to_string(kv.scanned) + " 条";
+}
+
 http::Response HandleIndex(const http::Request& /*request*/) {
     http::Response response = HtmlResponse(kIndexHtml);
     response.header.set("X-Demo", "go2cpp-06-network-storage");
@@ -369,7 +519,8 @@ http::Response HandleIndex(const http::Request& /*request*/) {
 http::Response HandleHealthz(const http::Request& /*request*/) {
     return JsonResponse(
         "{\"ok\":true,\"demo\":\"06-network-storage\",\"port\":30306,"
-        "\"backends\":[\"http/1.1\",\"http/2(memory)\",\"epoll\",\"sqlite\",\"kv\"]}");
+        "\"backends\":[\"http/1.1\",\"http/2(memory)\",\"epoll\",\"sqlite\","
+        "\"kv\",\"tls-probe\"]}");
 }
 
 http::Response HandleState(const http::Request& /*request*/) {
@@ -401,11 +552,21 @@ http::Response HandleNetRun(const http::Request& request) {
 http::Response HandleH2Run(const http::Request& request) {
     const auto query = ParseQuery(request.query());
     const int count = QueryInt(query, "count", 600, 1, 20000);
-    if (!StartH2Comparison(static_cast<std::size_t>(count))) {
+    // 多路复用子实验参数：并发流数 / 每流 body / 慢流 body。
+    const int streams = QueryInt(query, "streams", 8, 2, 16);
+    const int body_kb = QueryInt(query, "body", 8, 1, 16);
+    const int slow_kb = QueryInt(query, "slow", 128, 1, 256);
+    if (!StartH2Comparison(static_cast<std::size_t>(count),
+                           static_cast<std::size_t>(streams),
+                           static_cast<std::size_t>(body_kb),
+                           static_cast<std::size_t>(slow_kb))) {
         return ErrorResponse("已有基准在运行，请等它结束", http::Status::Conflict);
     }
     return JsonResponse("{\"ok\":true,\"started\":true,\"count\":" +
-                        std::to_string(count) + "}");
+                        std::to_string(count) + ",\"streams\":" +
+                        std::to_string(streams) + ",\"body_kb\":" +
+                        std::to_string(body_kb) + ",\"slow_kb\":" +
+                        std::to_string(slow_kb) + "}");
 }
 
 http::Response HandleIoRun(const http::Request& request) {
@@ -514,12 +675,13 @@ bool StartHttp1Matrix(const NetConfig& config) {
     return true;
 }
 
-bool StartH2Comparison(std::size_t requests) {
+bool StartH2Comparison(std::size_t requests, std::size_t streams,
+                       std::size_t body_kb, std::size_t slow_kb) {
     if (!TryBeginBench("h2")) {
         return false;
     }
-    std::thread([requests] {
-        RunH2Comparison(requests);
+    std::thread([requests, streams, body_kb, slow_kb] {
+        RunH2Comparison(requests, streams, body_kb, slow_kb);
         EndBench("done");
     }).detach();
     return true;
@@ -575,6 +737,11 @@ bool StartRunAll(const NetConfig& config) {
     }
     std::thread([config] {
         {
+            // 每一轮「一键全跑」只保留本轮的 5 步，避免汇总表跨轮累积。
+            std::lock_guard<std::mutex> lock(State().mu);
+            State().steps.clear();
+        }
+        {
             const auto t0 = Clock::now();
             RunHttp1Matrix(config);
             bool all_ok = true;
@@ -584,18 +751,17 @@ bool StartRunAll(const NetConfig& config) {
                     all_ok = all_ok && cell.stats.fail == 0 && cell.stats.done > 0;
                 }
             }
-            AddStep("http1", all_ok, MsSince(t0),
-                    "并发档 " + std::to_string(config.concs.size()) + " × 2 模式");
+            AddStep("http1", all_ok, MsSince(t0), Http1StepDetail());
         }
         {
             const auto t0 = Clock::now();
-            RunH2Comparison(600);
+            RunH2Comparison(600, 8, 8, 128);
             bool ok = false;
             {
                 std::lock_guard<std::mutex> lock(State().mu);
-                ok = State().h2.ok;
+                ok = State().h2.ok && State().h2.mux_ok;
             }
-            AddStep("http2", ok, MsSince(t0), "HTTP/2 vs HTTP/1.1 内存回环");
+            AddStep("http2", ok, MsSince(t0), H2StepDetail());
         }
         {
             const auto t0 = Clock::now();
@@ -605,7 +771,7 @@ bool StartRunAll(const NetConfig& config) {
                 std::lock_guard<std::mutex> lock(State().mu);
                 ok = State().io.ok || State().io.skipped;
             }
-            AddStep("epoll", ok, MsSince(t0), "IOBackend 注册/等待");
+            AddStep("epoll", ok, MsSince(t0), IoStepDetail());
         }
         {
             const auto t0 = Clock::now();
@@ -615,7 +781,7 @@ bool StartRunAll(const NetConfig& config) {
                 std::lock_guard<std::mutex> lock(State().mu);
                 ok = State().sqlite.ok;
             }
-            AddStep("sqlite", ok, MsSince(t0), "事务 vs 逐条 1 万条");
+            AddStep("sqlite", ok, MsSince(t0), SqliteStepDetail());
         }
         {
             const auto t0 = Clock::now();
@@ -625,7 +791,7 @@ bool StartRunAll(const NetConfig& config) {
                 std::lock_guard<std::mutex> lock(State().mu);
                 ok = State().kv.ok;
             }
-            AddStep("kv", ok, MsSince(t0), "写/读/遍历/Flush");
+            AddStep("kv", ok, MsSince(t0), KvStepDetail());
         }
         EndBench("done");
     }).detach();

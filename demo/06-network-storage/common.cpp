@@ -127,6 +127,12 @@ std::string FormatBytes(std::uint64_t bytes) {
     return buf;
 }
 
+std::string Fixed(double value, int precision) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*f", std::clamp(precision, 0, 6), value);
+    return buf;
+}
+
 double PercentileSorted(const std::vector<double>& sorted, double p) {
     if (sorted.empty()) {
         return 0.0;

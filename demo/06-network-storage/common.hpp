@@ -90,6 +90,12 @@ std::int64_t UnixMs();
 /// @brief 把字节数格式化为 `1.2 MiB` 形式。
 std::string FormatBytes(std::uint64_t bytes);
 
+/// @brief 把 double 格式化为固定小数位（precision 夹到 0..6）。
+/// @details 返回 std::string，供拼接中文说明用——**不要**把中文和数字一起
+///          塞进固定大小的 `snprintf` 缓冲，截断会切出半个 UTF-8 字符，
+///          最终让 JSON 非法。
+std::string Fixed(double value, int precision);
+
 /// @brief 最近邻分位数（p ∈ [0,1]）；对入参副本排序，不改调用方数据。
 double Percentile(std::vector<double> values, double p);
 
@@ -215,6 +221,27 @@ struct H2Result {
     std::uint64_t h2_bytes{0};  ///< HTTP/2 线上字节（HEADERS+DATA 帧）。
     double hpack_ratio{0.0};    ///< 未压缩头字节 / 实际 HEADERS 帧字节。
     std::string error;
+
+    // ---- 多路复用 / 队头阻塞子实验 ----
+    // 同一个 HTTP/2 连接上开 N 条流（1 条慢流 + N-1 条快流），服务端可以先
+    // 完成快流；HTTP/1.1 侧是同一条连接按到达顺序串行，慢请求在前时后续
+    // 请求必须等它传完。两侧都跑真实协议栈（内存回环），指标是「快请求平均
+    // 完成时刻」与总耗时；参数（流数 / body 大小）可由调用方指定，结果可复算。
+    bool mux_ok{false};
+    std::string mux_note;
+    std::size_t mux_streams{0};   ///< 并发流数（含慢流）。
+    std::size_t mux_body_kb{0};   ///< 每条快流的响应体大小（KiB）。
+    std::size_t mux_slow_kb{0};   ///< 慢流响应体大小（KiB）。
+    std::uint64_t mux_h2_bytes{0};    ///< HTTP/2 侧实际写出的帧字节。
+    double mux_h1_total_ms{0.0};      ///< HTTP/1.1 串行总耗时。
+    double mux_h2_total_ms{0.0};      ///< HTTP/2 多流总耗时。
+    double mux_h1_fast_avg_ms{0.0};   ///< HTTP/1.1 快请求平均完成时刻。
+    double mux_h2_fast_avg_ms{0.0};   ///< HTTP/2 快请求平均完成时刻。
+    double mux_h1_slow_ms{0.0};       ///< HTTP/1.1 慢请求完成时刻。
+    double mux_h2_slow_ms{0.0};       ///< HTTP/2 慢流完成时刻。
+    double mux_speedup{0.0};          ///< h1_fast_avg / h2_fast_avg。
+    /// 每流明细：[协议, 流号/序号, body KiB, 完成时刻 ms]。
+    std::vector<std::vector<std::string>> mux_rows;
 };
 
 /// epoll 后端探针结果。
@@ -258,6 +285,30 @@ struct SqliteResult {
     double page_ms{0.0};
     bool page_ok{false};
     std::string page_error;
+
+    // ---- 索引前后对比（同一查询：EXPLAIN QUERY PLAN + 真实执行）----
+    bool index_ok{false};
+    std::size_t index_runs{0};       ///< 每种状态执行查询的次数。
+    double index_none_ms{0.0};       ///< 无索引平均查询耗时（ms）。
+    double index_with_ms{0.0};       ///< 有索引平均查询耗时（ms）。
+    double index_none_p50_ms{0.0};   ///< 无索引查询 P50（ms）。
+    double index_with_p50_ms{0.0};   ///< 有索引查询 P50（ms）。
+    double index_speedup{0.0};       ///< none_ms / with_ms。
+    double index_build_ms{0.0};      ///< CREATE INDEX 耗时（ms）。
+    std::string explain_none;        ///< 无索引时 EXPLAIN QUERY PLAN 的 detail。
+    std::string explain_with;        ///< 有索引时 EXPLAIN QUERY PLAN 的 detail。
+    std::string index_error;
+};
+
+/// KV 基准的一个阶段快照（用于展示 compaction 触发前后的段数变化）。
+struct KvStage {
+    std::string name;              ///< write / flush / extra-write / final-flush
+    std::uint64_t sstable_count{0};
+    std::uint64_t compactions{0};
+    std::uint64_t memtable_flushes{0};
+    std::uint64_t wal_bytes{0};
+    std::uint64_t memtable_bytes{0};
+    double elapsed_ms{0.0};        ///< 该阶段本身的耗时（ms）。
 };
 
 /// KV 基准结果。
@@ -282,6 +333,15 @@ struct KvResult {
     std::uint64_t put_ops{0};
     std::uint64_t bloom_negatives{0};
     std::string error;
+
+    // ---- Compaction 观测 ----
+    // 基座 KV 没有公开的 Compact()（合并由内部 MaybeCompactLocked 在写入/
+    // 刷盘时自动触发），这里通过多次 GetStats() 如实记录 SSTable 段数与
+    // Compaction 计数在「初始写 / Flush / 追加写 / 最终 Flush」四个阶段的变化。
+    std::size_t written_extra{0};   ///< 追加写入的键数。
+    double extra_put_ms{0.0};       ///< 追加写入耗时（ms）。
+    std::uint64_t dir_bytes{0};     ///< KV 目录内所有文件总字节数（SST/WAL 等）。
+    std::vector<KvStage> stages;    ///< 阶段快照（至少 4 条）。
 };
 
 /// 公网 TCP 探针结果（只做 connect，不发应用层数据）。
@@ -293,6 +353,14 @@ struct PublicProbe {
     std::string note;
     std::string error;
     std::string at;
+
+    // ---- TLS 握手探测（connect 后发真实 ClientHello，读 ServerHello 记录头）----
+    // 30001 对外是 TLS；基座 http::Client 只有明文 http:// 入口，所以这里
+    // 不做 https GET，只用真实字节证明「该端口确实在讲 TLS」，不伪造结果。
+    bool tls_ok{false};
+    double tls_ms{0.0};            ///< 从 connect 完成到读到 ServerHello 记录头。
+    std::string tls_version;       ///< 记录层版本，如 "TLS1.2/TLS1.3 (0x0303)"。
+    std::string tls_error;         ///< 失败原因（未发送/超时/非 TLS 响应）。
 };
 
 /// 一键全跑的一步记录。

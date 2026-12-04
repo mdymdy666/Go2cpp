@@ -7,8 +7,10 @@
  * - 所有请求都用 `./api/...` 相对路径：直接访问 30306 与反向代理到
  *   `/demo/06/` 都能工作；
  * - 首屏是静态 HTML，不用等 JS 就有内容（不白屏）；JS 只做增量更新；
- * - 6 张卡片：HTTP/1.1、HTTP/2、epoll、SQLite、KV、公网探针；
- *   底部是请求日志表 + 延迟分布柱状图。
+ * - 6 张卡片：HTTP/1.1、HTTP/2（含多路复用对照）、epoll、SQLite（含索引
+ *   前后对比）、KV（含 compaction 阶段）、公网探针（含 TLS 记录探测）；
+ * - 每张卡片都标注**数据来源 file:line**，方便评审对照基座源码；
+ * - 底部是请求日志表 + 延迟分布柱状图 + 一键全跑汇总表。
  *
  * ## 数据流
  * `refresh()` 每 500ms 并行拉 `./api/state` 与 `./api/logs`，整页只改
@@ -66,7 +68,10 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(76
   border-radius:14px;padding:14px 16px;box-shadow:0 8px 28px rgba(0,0,0,.28);min-width:0}
 .card h2{margin:0;font-size:13px;letter-spacing:1.2px;text-transform:uppercase;color:var(--muted);
   font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:8px}
-.card .hint{color:var(--dim);font-size:11.5px;margin:6px 0 10px;line-height:1.55;min-height:30px}
+.card .hint{color:var(--dim);font-size:11.5px;margin:6px 0 4px;line-height:1.55;min-height:30px}
+.src{color:var(--dim);font-size:10.5px;margin:0 0 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  letter-spacing:.1px;opacity:.9;word-break:break-all}
+.src b{color:#7f9bc0;font-weight:500;font-family:inherit}
 .metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .metric{background:rgba(255,255,255,.018);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
 .metric .k{font-size:10.5px;color:var(--muted);letter-spacing:.4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -96,13 +101,15 @@ canvas{width:100%;height:200px;display:block}
 .panel{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);
   border-radius:14px;padding:16px 18px;box-shadow:0 8px 28px rgba(0,0,0,.25);min-width:0}
 .panel h2{margin:0 0 12px;font-size:13px;letter-spacing:1.4px;text-transform:uppercase;color:var(--muted);font-weight:600}
-.steps{display:flex;flex-direction:column;gap:6px;max-height:180px;overflow:auto}
-.step{display:grid;grid-template-columns:62px 1fr 64px;gap:8px;font-size:11.5px;color:var(--muted);
-  border-bottom:1px dashed var(--line);padding-bottom:5px}
-.step b{color:var(--text);font-weight:600}
+.steps{max-height:340px;overflow:auto;margin-top:6px}
+.summary td.detail{white-space:normal;color:#c9d6e8;max-width:260px}
 .footer{margin-top:16px;color:var(--dim);font-size:11.5px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
 code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:#9fd6ff;font-size:11.5px}
 .note{color:var(--dim);font-size:11px;line-height:1.6;margin-top:8px}
+.plan{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:#9fd6ff;
+  background:#080e18;border:1px solid var(--line);border-radius:7px;padding:5px 7px;margin-top:6px;
+  line-height:1.5;word-break:break-all}
+.plan span{color:var(--dim)}
 .err{color:var(--red);font-size:11.5px;margin-top:6px;min-height:15px;word-break:break-all}
 @media(max-width:1100px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:720px){.cards{grid-template-columns:1fr}.big{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -112,7 +119,7 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
 <header>
   <div>
     <h1>Go2Cpp <span>· 网络 + 存储演示台</span></h1>
-    <div class="sub">HTTP/1.1 · HTTP/2 · epoll · SQLite · KV —— 全部调用项目基座，无 mock</div>
+    <div class="sub">HTTP/1.1 · HTTP/2 · epoll · SQLite · KV —— 全部调用项目基座，无 mock；每卡标注数据来源</div>
   </div>
   <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
     <span class="badge"><i id="dot" class="dot"></i><span id="stage">idle</span></span>
@@ -134,6 +141,7 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
     <div class="card">
       <h2>① HTTP/1.1 并发矩阵 <span class="badge" id="netState">idle</span></h2>
       <div class="hint">基座 <code>http::Client</code> 打真实目标；每档分别跑 keep-alive 与 close，比较 P50/P99。</div>
+      <div class="src"><b>数据来源</b> net_bench.cpp:501 RunHttp1Matrix · <b>基座</b> http.hpp:487 http::Client（get:494）</div>
       <div class="metrics">
         <div class="metric"><div class="k">完成 / 计划</div><div class="v accent" id="netDone">0<small>/0</small></div></div>
         <div class="metric"><div class="k">成功</div><div class="v good" id="netOk">0</div></div>
@@ -156,10 +164,11 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
       <div class="bars" id="netBars"></div>
     </div>
 
-    <!-- 2. HTTP/2 -->
+    <!-- 2. HTTP/2 + 多路复用 -->
     <div class="card">
       <h2>② HTTP/2 vs HTTP/1.1 <span class="badge" id="h2State">idle</span></h2>
-      <div class="hint">基座 <code>http2::Connection</code> 客户端+服务端经 <code>MemoryTransport</code> 回环；HTTP/1.1 用 <code>http::Parser</code> 内存对照（均不含 TCP）。</div>
+      <div class="hint">基座 <code>http2::Connection</code> 客户端+服务端经 <code>MemoryTransport</code> 回环；同一连接开多流，对照 HTTP/1.1 单连接串行的队头阻塞。</div>
+      <div class="src"><b>数据来源</b> net_bench.cpp:872 RunH2Comparison · :558 RunH2MuxExperiment · <b>基座</b> http2/connection.hpp:243 · transport.hpp:140</div>
       <div class="metrics">
         <div class="metric"><div class="k">HTTP/1.1 平均</div><div class="v" id="h1Avg">-<small>ms</small></div></div>
         <div class="metric"><div class="k">HTTP/2 平均</div><div class="v accent" id="h2Avg">-<small>ms</small></div></div>
@@ -167,19 +176,27 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
         <div class="metric"><div class="k">HTTP/2 线上字节</div><div class="v violet" id="h2Bytes">-</div></div>
         <div class="metric"><div class="k">头压缩收益</div><div class="v good" id="h2Ratio">-<small>x</small></div></div>
         <div class="metric"><div class="k">请求数</div><div class="v" id="h2Reqs">0</div></div>
+        <div class="metric"><div class="k">H1 快请求完成</div><div class="v bad" id="muxH1">-<small>ms</small></div></div>
+        <div class="metric"><div class="k">H2 快流完成</div><div class="v good" id="muxH2">-<small>ms</small></div></div>
+        <div class="metric"><div class="k">快流完成提速</div><div class="v warn" id="muxSpeed">-<small>x</small></div></div>
       </div>
       <div class="row">
-        <label>每侧请求</label><input id="h2Count" type="number" style="width:72px" value="600" min="1" max="20000">
+        <label>每侧请求</label><input id="h2Count" type="number" style="width:66px" value="600" min="1" max="20000">
+        <label>流数</label><input id="h2Streams" type="number" style="width:52px" value="8" min="2" max="16">
+        <label>快流 KiB</label><input id="h2Body" type="number" style="width:52px" value="8" min="1" max="16">
+        <label>慢流 KiB</label><input id="h2Slow" type="number" style="width:56px" value="128" min="1" max="256">
         <button class="small" id="h2Run">跑对比</button>
       </div>
       <div class="err" id="h2Err"></div>
       <div class="note" id="h2Note">等待运行…</div>
+      <div class="note" id="h2MuxNote">多路复用：等待运行…</div>
     </div>
 
     <!-- 3. epoll -->
     <div class="card">
       <h2>③ epoll IO 多路复用 <span class="badge" id="ioState">idle</span></h2>
       <div class="hint">真实 <code>io::IOBackend</code>：注册一对本地 socket，每轮写 1 字节后统计 <code>wait()</code> 唤醒延迟。</div>
+      <div class="src"><b>数据来源</b> net_bench.cpp:1021 RunIoProbe · <b>基座</b> io_backend.hpp:28 io::IOBackend</div>
       <div class="metrics">
         <div class="metric"><div class="k">后端</div><div class="v accent" id="ioBackend" style="font-size:15px">-</div></div>
         <div class="metric"><div class="k">wait 次数</div><div class="v" id="ioWaits">0</div></div>
@@ -198,8 +215,9 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
 
     <!-- 4. SQLite -->
     <div class="card">
-      <h2>④ SQLite 事务 vs 逐条 <span class="badge" id="sqlState">idle</span></h2>
-      <div class="hint">基座 <code>storage::DB</code>（WAL + NORMAL）：单事务 1 万条 vs 逐条自动提交 1 万条，并读 PRAGMA / WAL 文件统计。</div>
+      <h2>④ SQLite 事务 + 索引 <span class="badge" id="sqlState">idle</span></h2>
+      <div class="hint">基座 <code>storage::DB</code>（WAL）：单事务 vs 逐条写入；再对同一聚合查询对比「无索引全表扫描 → 建覆盖索引 → 走索引」，并展示 <code>EXPLAIN QUERY PLAN</code>。</div>
+      <div class="src"><b>数据来源</b> storage_bench.cpp:196 RunSqliteBench · :300 索引对比 · <b>基座</b> storage/db.hpp:676 storage::DB（Begin:749 / Commit:754）</div>
       <div class="metrics">
         <div class="metric"><div class="k">单事务</div><div class="v good" id="sqlTx">-<small>ms</small></div></div>
         <div class="metric"><div class="k">逐条</div><div class="v bad" id="sqlRow">-<small>ms</small></div></div>
@@ -207,6 +225,9 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
         <div class="metric"><div class="k">WAL 大小</div><div class="v violet" id="sqlWal">-</div></div>
         <div class="metric"><div class="k">表内行数</div><div class="v" id="sqlTotal">0</div></div>
         <div class="metric"><div class="k">页数 × 页大小</div><div class="v" id="sqlPages" style="font-size:14px">-</div></div>
+        <div class="metric"><div class="k">无索引 P50</div><div class="v bad" id="idxNone">-<small>ms</small></div></div>
+        <div class="metric"><div class="k">有索引 P50</div><div class="v good" id="idxWith">-<small>ms</small></div></div>
+        <div class="metric"><div class="k">索引提速</div><div class="v warn" id="idxSpeed">-<small>x</small></div></div>
       </div>
       <div class="row">
         <label>每种条数</label><input id="sqlRows" type="number" style="width:82px" value="10000" min="100" max="50000">
@@ -214,6 +235,8 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
         <button class="small ghost" id="sqlPageRun">查第 1 页</button>
       </div>
       <div class="err" id="sqlErr"></div>
+      <div class="plan"><span>无索引：</span><span id="explainNone">-</span></div>
+      <div class="plan"><span>有索引：</span><span id="explainWith">-</span></div>
       <div class="tbl-wrap" style="max-height:150px">
         <table><thead><tr><th>id</th><th>kind</th><th>ms</th><th>payload</th><th>ts</th></tr></thead>
         <tbody id="sqlPage"><tr><td colspan="5" class="pill idle">尚未分页查询</td></tr></tbody></table>
@@ -224,31 +247,42 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
     <!-- 5. KV -->
     <div class="card">
       <h2>⑤ 自研 KV 引擎 <span class="badge" id="kvState">idle</span></h2>
-      <div class="hint">基座 <code>storage::KV</code>：写入 / 随机读 / 全量遍历 / Flush（MemTable→SSTable），数字直接来自引擎 Stats。</div>
+      <div class="hint">基座 <code>storage::KV</code>：写入 / 随机读 / 遍历 / Flush（MemTable→SSTable）；追加写触发自动 compaction，分阶段展示段数变化。</div>
+      <div class="src"><b>数据来源</b> storage_bench.cpp:436 RunKvBench · <b>基座</b> storage/kv.hpp:195 storage::KV（GetStats:157）</div>
       <div class="metrics">
         <div class="metric"><div class="k">写入</div><div class="v accent" id="kvPut">-<small>ms</small></div></div>
         <div class="metric"><div class="k">随机读</div><div class="v" id="kvGet">-<small>ms</small></div></div>
         <div class="metric"><div class="k">遍历</div><div class="v" id="kvScan">-<small>ms</small></div></div>
         <div class="metric"><div class="k">Flush</div><div class="v warn" id="kvFlush">-<small>ms</small></div></div>
+        <div class="metric"><div class="k">追写</div><div class="v" id="kvExtra">-<small>ms</small></div></div>
         <div class="metric"><div class="k">SSTable 段</div><div class="v good" id="kvSst">0</div></div>
-        <div class="metric"><div class="k">Compaction</div><div class="v" id="kvComp">0</div></div>
+        <div class="metric"><div class="k">Compaction</div><div class="v violet" id="kvComp">0</div></div>
+        <div class="metric"><div class="k">目录字节</div><div class="v" id="kvDir">-</div></div>
+        <div class="metric"><div class="k">写键数</div><div class="v" id="kvWritten">0</div></div>
       </div>
       <div class="row">
         <label>键数</label><input id="kvKeys" type="number" style="width:82px" value="20000" min="100" max="200000">
         <button class="small" id="kvRun">跑 KV</button>
       </div>
       <div class="err" id="kvErr"></div>
+      <div class="tbl-wrap" style="max-height:170px">
+        <table><thead><tr><th>阶段</th><th>SST 段</th><th>compaction</th><th>flush</th><th>WAL</th><th>耗时</th></tr></thead>
+        <tbody id="kvStages"><tr><td colspan="6" class="pill idle">等待运行</td></tr></tbody></table>
+      </div>
       <div class="note" id="kvNote">等待运行…</div>
     </div>
 
-    <!-- 6. 公网 + 步骤 -->
+    <!-- 6. 公网 + 汇总 -->
     <div class="card">
       <h2>⑥ 公网只读探针 <span class="badge" id="pubState">idle</span></h2>
-      <div class="hint">真实 <code>net::DialTCP</code> 连 8.148.80.173:30001；只做 TCP 连接并立即关闭，<b>不发送应用层字节</b>（该端口是 TLS）。</div>
+      <div class="hint">真实 <code>net::DialTCP</code> 连 8.148.80.173:30001；随后发送真实 TLS ClientHello 并读 ServerHello 记录头，证明该端口在讲 TLS（不做 https GET）。</div>
+      <div class="src"><b>数据来源</b> net_bench.cpp:1164 RunPublicProbe · :356 TLS ClientHello · <b>基座</b> socket.hpp:499 net::DialTCP</div>
       <div class="metrics">
-        <div class="metric"><div class="k">结果</div><div class="v" id="pubOk" style="font-size:15px">-</div></div>
-        <div class="metric"><div class="k">连接延迟</div><div class="v accent" id="pubMs">-<small>ms</small></div></div>
-        <div class="metric"><div class="k">次数</div><div class="v" id="pubCount">0</div></div>
+        <div class="metric"><div class="k">TCP 结果</div><div class="v" id="pubOk" style="font-size:15px">-</div></div>
+        <div class="metric"><div class="k">TCP 延迟</div><div class="v accent" id="pubMs">-<small>ms</small></div></div>
+        <div class="metric"><div class="k">TLS 记录</div><div class="v" id="pubTls" style="font-size:15px">-</div></div>
+        <div class="metric"><div class="k">TLS 耗时</div><div class="v good" id="pubTlsMs">-<small>ms</small></div></div>
+        <div class="metric"><div class="k">版本</div><div class="v" id="pubTlsVer" style="font-size:11.5px">-</div></div>
       </div>
       <div class="row">
         <button class="small" id="pubRun">探测公网</button>
@@ -256,7 +290,7 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
       </div>
       <div class="err" id="pubErr"></div>
       <div class="note" id="pubNote">未运行。</div>
-      <div class="step-title" style="margin-top:10px;color:var(--muted);font-size:11px;letter-spacing:.6px">一键全跑步骤</div>
+      <div style="margin-top:10px;color:var(--muted);font-size:11px;letter-spacing:.6px">一键全跑汇总表</div>
       <div class="steps" id="steps"><div class="note">尚未运行。</div></div>
     </div>
   </section>
@@ -290,8 +324,6 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
   var $ = function(id){ return document.getElementById(id); };
   var lastHistogram = [];
   var lastGen = -1;
-  var batching = false;
-  var busy = false;
 
   function fmt(v, d){ return (v===null||v===undefined||!isFinite(v)) ? '-' : Number(v).toFixed(d===undefined?1:d); }
   function setText(id, text){ var el=$(id); if(el && el.textContent!==text) el.textContent=text; }
@@ -403,7 +435,11 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
     setText('h2Bytes', bytes(h.h2_bytes||0));
     setText('h2Ratio', (h.hpack_ratio? h.hpack_ratio.toFixed(2)+'x':'-'));
     setText('h2Reqs', String(h.requests||0));
+    $('muxH1').innerHTML = h.mux_ok ? fmt(h.mux_h1_fast_avg_ms,3)+'<small>ms</small>' : '-';
+    $('muxH2').innerHTML = h.mux_ok ? fmt(h.mux_h2_fast_avg_ms,3)+'<small>ms</small>' : '-';
+    setText('muxSpeed', h.mux_speedup ? h.mux_speedup.toFixed(2)+'x' : '-');
     setText('h2Note', h.note || '等待运行…');
+    setText('h2MuxNote', h.mux_note || '多路复用：等待运行…');
     setText('h2Err', h.error || '');
     if(h.error) $('h2State').className='badge dot off';
   }
@@ -429,10 +465,15 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
     setText('sqlWal', bytes(sq.wal_bytes||0));
     setText('sqlTotal', String(sq.total_rows||0));
     setText('sqlPages', (sq.page_count||0)+' × '+(sq.page_size||0)+' B');
+    $('idxNone').innerHTML = sq.index_ok ? fmt(sq.index_none_p50_ms,3)+'<small>ms</small>' : '-';
+    $('idxWith').innerHTML = sq.index_ok ? fmt(sq.index_with_p50_ms,3)+'<small>ms</small>' : '-';
+    setText('idxSpeed', sq.index_speedup ? sq.index_speedup.toFixed(2)+'x' : '-');
+    setText('explainNone', sq.explain_none || '-');
+    setText('explainWith', sq.explain_with || '-');
     var note = '';
-    if(sq.journal_mode) note = 'journal='+sq.journal_mode+' · synchronous='+(sq.synchronous||'?')+' · DB 文件 '+bytes(sq.db_bytes||0)+' · freelist='+(sq.freelist||0);
+    if(sq.journal_mode) note = 'journal='+sq.journal_mode+' · synchronous='+(sq.synchronous||'?')+' · DB 文件 '+bytes(sq.db_bytes||0)+' · freelist='+(sq.freelist||0)+' · 索引构建 '+fmt(sq.index_build_ms,2)+' ms';
     setText('sqlNote', note || sq.error || '等待运行…');
-    setText('sqlErr', sq.error || '');
+    setText('sqlErr', sq.error || (sq.index_error || ''));
     if(sq.error) $('sqlState').className='badge dot off';
     var page = sq.page || [];
     if(page.length){
@@ -450,17 +491,25 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
     $('kvGet').innerHTML = fmt(kv.get_ms,1)+'<small>ms</small>';
     $('kvScan').innerHTML = fmt(kv.scan_ms,1)+'<small>ms</small>';
     $('kvFlush').innerHTML = fmt(kv.flush_ms,1)+'<small>ms</small>';
+    $('kvExtra').innerHTML = fmt(kv.extra_put_ms,1)+'<small>ms</small>';
     setText('kvSst', String(kv.sstable_count||0));
     setText('kvComp', String(kv.compactions||0));
+    setText('kvDir', bytes(kv.dir_bytes||0));
+    setText('kvWritten', String(kv.written||0));
     var note = '';
     if(kv.written){
-      note = '写入 '+(kv.written)+' 键 · 命中 '+(kv.hits||0)+' / 未命中 '+(kv.misses||0)+' · 遍历 '+(kv.scanned||0)+
-             ' 条 · WAL '+bytes(kv.wal_bytes||0)+' · MemTable '+bytes(kv.memtable_bytes||0)+
+      note = '写入 '+(kv.written)+' 键 · 追加 '+(kv.written_extra||0)+' 键 · 命中 '+(kv.hits||0)+' / 未命中 '+(kv.misses||0)+
+             ' · 遍历 '+(kv.scanned||0)+' 条 · WAL '+bytes(kv.wal_bytes||0)+' · MemTable '+bytes(kv.memtable_bytes||0)+
              ' · flush '+(kv.memtable_flushes||0)+' 次';
     }
     setText('kvNote', note || kv.error || '等待运行…');
     setText('kvErr', kv.error || '');
     if(kv.error) $('kvState').className='badge dot off';
+    var stages = kv.stages || [];
+    $('kvStages').innerHTML = stages.length ? stages.map(function(s){
+      return '<tr><td><b>'+esc(s.name)+'</b></td><td>'+s.sstable_count+'</td><td>'+s.compactions+'</td><td>'+
+             s.memtable_flushes+'</td><td>'+bytes(s.wal_bytes)+'</td><td>'+fmt(s.elapsed_ms,2)+' ms</td></tr>';
+    }).join('') : '<tr><td colspan="6" class="pill idle">等待运行</td></tr>';
   }
 
   function renderPub(pub){
@@ -468,7 +517,10 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
     setText('pubOk', pub.ok ? '可达' : (pub.error ? '失败' : '-'));
     $('pubOk').className = 'v ' + (pub.ok ? 'good' : (pub.error?'bad':''));
     $('pubMs').innerHTML = fmt(pub.connect_ms,2)+'<small>ms</small>';
-    setText('pubCount', String(pub.at ? 1 : 0));
+    setText('pubTls', pub.tls_ok ? 'TLS OK' : (pub.tls_error ? 'TLS 失败' : '-'));
+    $('pubTls').className = 'v ' + (pub.tls_ok ? 'good' : (pub.tls_error?'bad':''));
+    $('pubTlsMs').innerHTML = pub.tls_ok ? fmt(pub.tls_ms,2)+'<small>ms</small>' : '-';
+    setText('pubTlsVer', pub.tls_version || '-');
     setText('pubNote', pub.note || '未运行。');
     setText('pubErr', pub.error || '');
     if(pub.error) $('pubState').className='badge dot off';
@@ -477,9 +529,11 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
   function renderSteps(steps){
     var el = $('steps');
     if(!steps || !steps.length){ el.innerHTML='<div class="note">尚未运行。</div>'; return; }
-    el.innerHTML = steps.map(function(s){
-      return '<div class="step"><span>'+esc(s.at)+'</span><b>'+esc(s.step)+' · '+fmt(s.ms,0)+'ms</b><span class="pill '+(s.ok?'ok':'fail')+'">'+(s.ok?'OK':'FAIL')+'</span></div>';
+    var rows = steps.map(function(s){
+      return '<tr><td><b>'+esc(s.step)+'</b></td><td class="detail">'+esc(s.detail||'')+'</td><td>'+fmt(s.ms,0)+' ms</td>'+
+             '<td><span class="pill '+(s.ok?'ok':'fail')+'">'+(s.ok?'OK':'FAIL')+'</span></td></tr>';
     }).join('');
+    el.innerHTML = '<table class="summary"><thead><tr><th>卡片</th><th>关键数字</th><th>耗时</th><th>结果</th></tr></thead><tbody>'+rows+'</tbody></table>';
   }
 
   function renderState(s){
@@ -534,7 +588,15 @@ code{background:#080e18;border:1px solid var(--line);border-radius:5px;padding:1
   $('runAll').addEventListener('click', function(){ post('./api/run-all?'+netQuery(), this); });
   $('reset').addEventListener('click', function(){ post('./api/reset', this); });
   $('netRun').addEventListener('click', function(){ post('./api/net/run?'+netQuery(), this); });
-  $('h2Run').addEventListener('click', function(){ post('./api/h2/run?count='+encodeURIComponent($('h2Count').value), this); });
+  $('h2Run').addEventListener('click', function(){
+    var q = new URLSearchParams({
+      count: $('h2Count').value,
+      streams: $('h2Streams').value,
+      body: $('h2Body').value,
+      slow: $('h2Slow').value
+    });
+    post('./api/h2/run?'+q.toString(), this);
+  });
   $('ioRun').addEventListener('click', function(){ post('./api/io/run?rounds='+encodeURIComponent($('ioRounds').value), this); });
   $('sqlRun').addEventListener('click', function(){ post('./api/sqlite/run?rows='+encodeURIComponent($('sqlRows').value), this); });
   $('sqlPageRun').addEventListener('click', function(){ post('./api/sqlite/page?offset=0&limit=20', this); });

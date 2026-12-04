@@ -33,8 +33,17 @@ void RunHttp1Matrix(NetConfig cfg);
  * 两侧都不含 TCP 往返，只测协议栈自身开销，UI 会如实标注。
  *
  * @param requests 每种协议的请求数（1..20000）。
+ * @param streams  多路复用子实验的并发流数（2..16，含 1 条慢流）。
+ * @param body_kb  每条快流的响应体大小（1..16 KiB）。
+ * @param slow_kb  慢流响应体大小（1..256 KiB）。
+ *
+ * 除固定请求数的协议栈回环对比外，还会在**同一个** HTTP/2 连接上开
+ * `streams` 条流做「多路复用 vs HTTP/1.1 队头阻塞」对照：慢流排在最前，
+ * 统计快请求的平均完成时刻；HTTP/1.1 侧是同一条连接串行。两侧都在内存
+ * 回环里跑真实协议栈，不含 TCP，结果可复算。
  */
-void RunH2Comparison(std::size_t requests);
+void RunH2Comparison(std::size_t requests, std::size_t streams,
+                     std::size_t body_kb, std::size_t slow_kb);
 
 /**
  * @brief epoll 后端探针：真实创建 `io::IOBackend`，注册一对本地 socket。

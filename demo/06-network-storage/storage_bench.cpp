@@ -86,8 +86,7 @@ bool EnsureSchema(storage::DB& db, std::string* error) {
         "kind TEXT NOT NULL,"
         "payload TEXT NOT NULL,"
         "latency_ms REAL NOT NULL,"
-        "ts INTEGER NOT NULL);"
-        "CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind);";
+        "ts INTEGER NOT NULL);";
     auto result = db.Exec(sql);
     if (!result.ok()) {
         *error = ErrorText(result.Err());
@@ -102,6 +101,90 @@ std::string PayloadFor(std::size_t i) {
     payload[0] = static_cast<char>('a' + (i % 26));
     payload[1] = static_cast<char>('0' + (i % 10));
     return payload;
+}
+
+/// @brief 统计目录内所有普通文件的总字节数（KV 的 SST/WAL 等）。
+std::uint64_t DirBytes(const std::string& dir) {
+    std::error_code ec;
+    std::uint64_t total = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (entry.is_regular_file(ec)) {
+            total += entry.file_size(ec);
+        }
+    }
+    return total;
+}
+
+/**
+ * @brief 重复执行一条聚合查询 `runs` 次，返回每次的墙钟耗时（ms）。
+ * @param db    已打开的数据库。
+ * @param sql   带一个 `?` 参数的查询。
+ * @param param 参数值（绑定到 `?`）。
+ * @param runs  执行次数。
+ * @param error [out] 失败原因；失败时返回已采集的样本。
+ * @note 计时包含 `Query()` 与逐行 `Next()` 消费——SQLite 的结果集是惰性的，
+ *       只调 Query 不消费不算真正执行。
+ */
+std::vector<double> TimeQuery(storage::DB& db, const std::string& sql,
+                              const std::string& param, int runs,
+                              std::string* error) {
+    std::vector<double> samples;
+    samples.reserve(static_cast<std::size_t>(runs));
+    for (int i = 0; i < runs; ++i) {
+        const auto t0 = Clock::now();
+        auto result = db.Query(sql, param);
+        if (!result.ok()) {
+            *error = "查询失败：" + ErrorText(result.Err());
+            break;
+        }
+        auto& rows = result.Value();
+        while (rows.Next()) {
+            (void)rows.Int64(0);
+            (void)rows.Double(1);
+            (void)rows.Double(2);
+            (void)rows.Double(3);
+        }
+        if (rows.Err()) {
+            *error = "遍历结果失败：" + ErrorText(rows.Err());
+            break;
+        }
+        samples.push_back(MsSince(t0));
+    }
+    return samples;
+}
+
+/// @brief 读取 EXPLAIN QUERY PLAN 的 detail 列，多行用 " | " 连接。
+std::string ExplainPlan(storage::DB& db, const std::string& sql,
+                        const std::string& param, std::string* error) {
+    auto result = db.Query("EXPLAIN QUERY PLAN " + sql, param);
+    if (!result.ok()) {
+        *error = "EXPLAIN QUERY PLAN 失败：" + ErrorText(result.Err());
+        return {};
+    }
+    std::string detail;
+    auto& rows = result.Value();
+    while (rows.Next()) {
+        if (!detail.empty()) {
+            detail += " | ";
+        }
+        detail += rows.Text(3);
+    }
+    if (rows.Err()) {
+        *error = "EXPLAIN 结果遍历失败：" + ErrorText(rows.Err());
+    }
+    return detail;
+}
+
+/// @brief 样本平均值；空样本返回 0。
+double Average(const std::vector<double>& values) {
+    if (values.empty()) {
+        return 0.0;
+    }
+    double sum = 0.0;
+    for (const double value : values) {
+        sum += value;
+    }
+    return sum / static_cast<double>(values.size());
 }
 
 }  // namespace
@@ -138,6 +221,9 @@ void RunSqliteBench(std::size_t rows) {
     (void)db.SetSynchronous("NORMAL");
 
     std::string error;
+    // 先删掉历史索引：本次要对比「无索引 vs 有索引」，插入阶段也必须无索引，
+    // 否则插入耗时会被索引维护污染。
+    (void)db.Exec("DROP INDEX IF EXISTS idx_events_kind");
     if (!EnsureSchema(db, &error)) {
         std::lock_guard<std::mutex> lock(State().mu);
         State().sqlite.error = "建表失败：" + error;
@@ -196,6 +282,43 @@ void RunSqliteBench(std::size_t rows) {
         per_row_ms = MsSince(t0);
     }
 
+    // ---- 索引前后对比 ----
+    // 同一条聚合查询：先全表扫描（无索引），再建覆盖索引，最后走索引。
+    // 查询列只含 kind 与 latency_ms，对 (kind, latency_ms) 索引是覆盖查询，
+    // 能真实体现「少读 200B payload、少扫一半行」的差异。
+    constexpr int kIndexRuns = 30;
+    const std::string index_sql =
+        "SELECT COUNT(*), AVG(latency_ms), MIN(latency_ms), MAX(latency_ms) "
+        "FROM events WHERE kind = ?";
+    std::string index_error;
+    std::vector<double> none_samples;
+    std::vector<double> with_samples;
+    double index_build_ms = 0.0;
+    std::string explain_none;
+    std::string explain_with;
+    if (error.empty()) {
+        explain_none = ExplainPlan(db, index_sql, "row", &index_error);
+        none_samples = TimeQuery(db, index_sql, "row", kIndexRuns, &index_error);
+        if (index_error.empty()) {
+            const auto index_start = Clock::now();
+            auto created = db.Exec(
+                "CREATE INDEX IF NOT EXISTS idx_events_kind "
+                "ON events(kind, latency_ms)");
+            index_build_ms = MsSince(index_start);
+            if (!created.ok()) {
+                index_error = "CREATE INDEX 失败：" + ErrorText(created.Err());
+            } else {
+                explain_with = ExplainPlan(db, index_sql, "row", &index_error);
+                with_samples =
+                    TimeQuery(db, index_sql, "row", kIndexRuns, &index_error);
+            }
+        }
+    }
+    const double index_none_ms = Average(none_samples);
+    const double index_with_ms = Average(with_samples);
+    const double index_none_p50 = Percentile(none_samples, 0.50);
+    const double index_with_p50 = Percentile(with_samples, 0.50);
+
     // ---- 统计（不持锁做 IO）----
     std::int64_t total_rows = 0;
     auto count = db.Query("SELECT COUNT(*) FROM events");
@@ -228,6 +351,19 @@ void RunSqliteBench(std::size_t rows) {
     result.freelist = freelist;
     result.journal_mode = journal_mode;
     result.synchronous = synchronous;
+    result.index_ok = index_error.empty() &&
+                      none_samples.size() == static_cast<std::size_t>(kIndexRuns) &&
+                      with_samples.size() == static_cast<std::size_t>(kIndexRuns);
+    result.index_runs = static_cast<std::size_t>(kIndexRuns);
+    result.index_none_ms = index_none_ms;
+    result.index_with_ms = index_with_ms;
+    result.index_none_p50_ms = index_none_p50;
+    result.index_with_p50_ms = index_with_p50;
+    result.index_speedup = index_with_ms > 0.0 ? index_none_ms / index_with_ms : 0.0;
+    result.index_build_ms = index_build_ms;
+    result.explain_none = explain_none;
+    result.explain_with = explain_with;
+    result.index_error = index_error;
 }
 
 void RunSqlitePage(std::size_t offset, std::size_t limit) {
@@ -326,7 +462,10 @@ void RunKvBench(std::size_t keys) {
     options.create_if_missing = true;
     // 小 MemTable：让 2 万条约触发几次真实刷盘，而不是全留在内存里。
     options.memtable_size = 1u << 20;
-    options.max_sstables = 4;
+    // 2 段就触发合并：2 万键 ≈ 2.4MB，会刷出 3 段，足以观测到真实 compaction。
+    // 基座没有公开的 Compact()，合并由写入/刷盘路径里的 MaybeCompactLocked
+    // 自动触发；这里只观测 Stats，不伪造手动压缩接口。
+    options.max_sstables = 2;
     options.block_size = 4096;
 
     auto kv = storage::KV::Open(dir, options);
@@ -339,33 +478,40 @@ void RunKvBench(std::size_t keys) {
     std::string error;
     std::size_t written = 0;
 
-    // ---- 写：每 500 条一个 WriteBatch ----
-    const auto put_start = Clock::now();
-    storage::WriteBatch batch;
-    for (std::size_t i = 0; i < keys; ++i) {
-        char key[32];
-        std::snprintf(key, sizeof(key), "key-%08llu",
-                      static_cast<unsigned long long>(i));
-        std::string value(120, 'v');
-        value[0] = static_cast<char>('a' + (i % 26));
-        batch.Put(key, value);
-        if (batch.Count() >= 500) {
-            if (!kv->Write(batch)) {
-                error = "Write 失败：" + kv->LastError();
-                break;
+    // 写一段 key：prefix 区分初始写与追加写，每 500 条一个 WriteBatch。
+    auto write_range = [&](const char* prefix, std::size_t count,
+                           std::size_t* accepted) {
+        storage::WriteBatch batch;
+        for (std::size_t i = 0; i < count; ++i) {
+            char key[48];
+            std::snprintf(key, sizeof(key), "%s-%08llu", prefix,
+                          static_cast<unsigned long long>(i));
+            std::string value(120, 'v');
+            value[0] = static_cast<char>('a' + (i % 26));
+            batch.Put(key, value);
+            if (batch.Count() >= 500) {
+                if (!kv->Write(batch)) {
+                    error = "Write 失败：" + kv->LastError();
+                    return;
+                }
+                *accepted += batch.Count();
+                batch.Clear();
             }
-            written += batch.Count();
-            batch.Clear();
         }
-    }
-    if (error.empty() && !batch.Empty()) {
-        if (!kv->Write(batch)) {
-            error = "末批 Write 失败：" + kv->LastError();
-        } else {
-            written += batch.Count();
+        if (!batch.Empty()) {
+            if (!kv->Write(batch)) {
+                error = "末批 Write 失败：" + kv->LastError();
+            } else {
+                *accepted += batch.Count();
+            }
         }
-    }
+    };
+
+    // ---- 阶段 1：初始写入 ----
+    const auto put_start = Clock::now();
+    write_range("key", keys, &written);
     const double put_ms = MsSince(put_start);
+    const storage::Stats stats_write = kv->GetStats();
 
     // ---- 读：随机 2000 条（固定 LCG，结果可复现）----
     std::size_t hits = 0;
@@ -407,25 +553,63 @@ void RunKvBench(std::size_t keys) {
         scan_ms = MsSince(scan_start);
     }
 
-    // ---- Flush：MemTable -> SSTable（真实落盘）----
+    // ---- 阶段 2：Flush（MemTable -> SSTable）----
     double flush_ms = 0.0;
     if (error.empty()) {
         const auto flush_start = Clock::now();
         kv->Flush();
         flush_ms = MsSince(flush_start);
-        // Flush 后再遍历一次，确认数据在 SSTable 上仍完整。
+    }
+    const storage::Stats stats_flush = kv->GetStats();
+
+    // ---- 阶段 3：追加写入，把 SSTable 段数推过 max_sstables ----
+    // 基座没有公开 Compact()，合并由内部 MaybeCompactLocked 自动触发；
+    // 这里写够数据让它真实发生，并记录前后的 Stats 变化。
+    const std::size_t extra_keys =
+        std::clamp<std::size_t>(keys, 20000, 60000);
+    std::size_t written_extra = 0;
+    double extra_put_ms = 0.0;
+    if (error.empty()) {
+        const auto extra_start = Clock::now();
+        write_range("extra", extra_keys, &written_extra);
+        extra_put_ms = MsSince(extra_start);
+    }
+    const storage::Stats stats_extra = kv->GetStats();
+
+    // ---- 阶段 4：最终 Flush + 全量遍历（确认数据在 SSTable 上仍完整）----
+    double final_flush_ms = 0.0;
+    if (error.empty()) {
+        const auto final_flush_start = Clock::now();
+        kv->Flush();
+        final_flush_ms = MsSince(final_flush_start);
+    }
+    const storage::Stats stats_final = kv->GetStats();
+    std::size_t scanned_total = 0;
+    if (error.empty()) {
         auto iterator = kv->NewIterator();
         if (iterator) {
             for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next()) {
-                scanned += 1;
+                scanned_total += 1;
             }
         }
     }
-
-    const storage::Stats stats = kv->GetStats();
+    const std::uint64_t dir_bytes = DirBytes(dir);
     if (error.empty() && !kv->ok()) {
         error = kv->LastError();
     }
+
+    auto make_stage = [](const char* name, const storage::Stats& stats,
+                         double elapsed_ms) {
+        KvStage stage;
+        stage.name = name;
+        stage.sstable_count = stats.sstable_count;
+        stage.compactions = stats.compactions;
+        stage.memtable_flushes = stats.memtable_flushes;
+        stage.wal_bytes = stats.wal_bytes;
+        stage.memtable_bytes = stats.memtable_bytes;
+        stage.elapsed_ms = elapsed_ms;
+        return stage;
+    };
 
     std::lock_guard<std::mutex> lock(State().mu);
     KvResult& result = State().kv;
@@ -434,19 +618,27 @@ void RunKvBench(std::size_t keys) {
     result.put_ms = put_ms;
     result.get_ms = get_ms;
     result.scan_ms = scan_ms;
-    result.flush_ms = flush_ms;
+    result.flush_ms = flush_ms + final_flush_ms;  // 两次 Flush 的总耗时
     result.written = written;
+    result.written_extra = written_extra;
+    result.extra_put_ms = extra_put_ms;
     result.hits = hits;
     result.misses = misses;
-    result.scanned = scanned;
-    result.wal_bytes = stats.wal_bytes;
-    result.sstable_count = stats.sstable_count;
-    result.memtable_bytes = stats.memtable_bytes;
-    result.memtable_flushes = stats.memtable_flushes;
-    result.compactions = stats.compactions;
-    result.gets = stats.gets;
-    result.put_ops = stats.puts;
-    result.bloom_negatives = stats.bloom_negatives;
+    result.scanned = scanned + scanned_total;
+    result.dir_bytes = dir_bytes;
+    result.wal_bytes = stats_final.wal_bytes;
+    result.sstable_count = stats_final.sstable_count;
+    result.memtable_bytes = stats_final.memtable_bytes;
+    result.memtable_flushes = stats_final.memtable_flushes;
+    result.compactions = stats_final.compactions;
+    result.gets = stats_final.gets;
+    result.put_ops = stats_final.puts;
+    result.bloom_negatives = stats_final.bloom_negatives;
+    result.stages.clear();
+    result.stages.push_back(make_stage("write", stats_write, put_ms));
+    result.stages.push_back(make_stage("flush", stats_flush, flush_ms));
+    result.stages.push_back(make_stage("extra-write", stats_extra, extra_put_ms));
+    result.stages.push_back(make_stage("final-flush", stats_final, final_flush_ms));
 }
 
 }  // namespace demo06

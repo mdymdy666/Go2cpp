@@ -95,9 +95,13 @@ def main() -> int:
     check("GET / = 200", status == 200, str(status))
     check("GET / 字节数 > 5000", html_bytes > 5000, str(html_bytes))
     for token in ("HTTP/1.1 并发矩阵", "HTTP/2 vs HTTP/1.1", "epoll IO 多路复用",
-                  "SQLite 事务 vs 逐条", "自研 KV 引擎", "公网只读探针",
-                  "canvas", "./api/state", "./api/run-all"):
+                  "SQLite 事务 + 索引", "自研 KV 引擎", "公网只读探针",
+                  "canvas", "./api/state", "./api/run-all",
+                  "数据来源", "h2Streams", "kvStages", "explainNone",
+                  "一键全跑汇总表"):
         check(f"页面包含 {token}", token in html)
+    check("页面给出 6 处 file:line 来源标注", html.count('class="src"') >= 6,
+          str(html.count('class="src"')))
 
     print("[2] 健康检查与状态 JSON")
     status, health, raw = fetch_json("/healthz")
@@ -170,6 +174,17 @@ def main() -> int:
           str(h2.get("h2_bytes")))
     check("头压缩收益 > 1", h2.get("hpack_ratio", 0) > 1.0,
           str(h2.get("hpack_ratio")))
+    check("多路复用实验 ok", h2.get("mux_ok") is True, str(h2.get("mux_note")))
+    check("多路复用流数 = 8", h2.get("mux_streams") == 8,
+          str(h2.get("mux_streams")))
+    check("HTTP/1.1 快请求完成 > HTTP/2 快流",
+          h2.get("mux_h1_fast_avg_ms", 0) > h2.get("mux_h2_fast_avg_ms", 0),
+          f"h1={h2.get('mux_h1_fast_avg_ms')} h2={h2.get('mux_h2_fast_avg_ms')}")
+    check("多路复用提速 > 1x", h2.get("mux_speedup", 0) > 1.0,
+          str(h2.get("mux_speedup")))
+    check("多路复用线上字节 > 0", h2.get("mux_h2_bytes", 0) > 0,
+          str(h2.get("mux_h2_bytes")))
+    check("多路复用结论非空", bool(h2.get("mux_note")), str(h2.get("mux_note")))
 
     print("[5] epoll IO 多路复用探针")
     status, started, raw = fetch_json("/api/io/run?rounds=60")
@@ -205,6 +220,25 @@ def main() -> int:
     check("分页总数为 20000",
           ((state2 or {}).get("sqlite", {}) or {}).get("page_total") == 20000,
           str(((state2 or {}).get("sqlite", {}) or {}).get("page_total")))
+    check("索引实验 ok", sq.get("index_ok") is True, str(sq.get("index_error")))
+    check("索引实验跑了 30 次", sq.get("index_runs") == 30,
+          str(sq.get("index_runs")))
+    check("无索引 P50 > 有索引 P50",
+          sq.get("index_none_p50_ms", 0) > sq.get("index_with_p50_ms", 0),
+          f"none={sq.get('index_none_p50_ms')} with={sq.get('index_with_p50_ms')}")
+    check("索引提速 > 1x", sq.get("index_speedup", 0) > 1.0,
+          str(sq.get("index_speedup")))
+    check("建索引耗时 > 0", sq.get("index_build_ms", 0) > 0,
+          str(sq.get("index_build_ms")))
+    check("无索引 EXPLAIN 是全表扫描",
+          "SCAN" in str(sq.get("explain_none", "")).upper(),
+          str(sq.get("explain_none")))
+    check("有索引 EXPLAIN 走索引",
+          "INDEX" in str(sq.get("explain_with", "")).upper(),
+          str(sq.get("explain_with")))
+    check("有索引 EXPLAIN 含 COVERING",
+          "COVERING" in str(sq.get("explain_with", "")).upper(),
+          str(sq.get("explain_with")))
 
     print("[7] 自研 KV 引擎")
     status, started, raw = fetch_json("/api/kv/run?keys=5000")
@@ -218,6 +252,22 @@ def main() -> int:
     check("遍历条数 > 0", kv.get("scanned", 0) > 0, str(kv.get("scanned")))
     check("SSTable 段数 >= 1", kv.get("sstable_count", 0) >= 1,
           str(kv.get("sstable_count")))
+    stages = kv.get("stages", [])
+    check("Compaction 阶段快照 4 条", len(stages) == 4, str(len(stages)))
+    check("阶段名齐全",
+          [s.get("name") for s in stages] ==
+          ["write", "flush", "extra-write", "final-flush"],
+          str([s.get("name") for s in stages]))
+    check("追加写入 > 0", kv.get("written_extra", 0) > 0,
+          str(kv.get("written_extra")))
+    check("自动 Compaction 触发 > 0 次", kv.get("compactions", 0) > 0,
+          str(kv.get("compactions")))
+    check("Compaction 次数随阶段不减",
+          all(stages[i].get("compactions", 0) <= stages[i + 1].get("compactions", 0)
+              for i in range(len(stages) - 1)),
+          str([s.get("compactions") for s in stages]))
+    check("KV 目录字节 > 0", kv.get("dir_bytes", 0) > 0,
+          str(kv.get("dir_bytes")))
 
     print("[8] 只读护栏")
     status, _, raw = fetch_json("/api/net/run?url=http://127.0.0.1:30080/publish")
@@ -239,8 +289,33 @@ def main() -> int:
     if reachable:
         check("公网连接延迟 > 0", pub.get("connect_ms", 0) > 0,
               str(pub.get("connect_ms")))
+        check("TLS 探测有结论（成功或明确原因）",
+              pub.get("tls_ok") is True or bool(pub.get("tls_error")),
+              str(pub))
+        if pub.get("tls_ok") is True:
+            check("TLS 握手耗时 > 0", pub.get("tls_ms", 0) > 0,
+                  str(pub.get("tls_ms")))
+            check("TLS 记录版本是 0x03xx",
+                  "0x03" in str(pub.get("tls_version", "")),
+                  str(pub.get("tls_version")))
+            check("TLS 探测后如实说明不做 https GET",
+                  "https GET" in str(pub.get("note", "")), str(pub.get("note")))
 
-    print("[10] 清空")
+    print("[10] 一键全跑汇总表")
+    status, started, raw = fetch_json(
+        "/api/run-all?concs=1,10,50,100&count=20&timeout=2000")
+    check("启动一键全跑 = 200", status == 200, str(status))
+    final = wait_done(150)
+    steps = (final or {}).get("steps", [])
+    check("汇总表 5 步", len(steps) == 5, str(len(steps)))
+    check("每步都有 key 数字", all(bool(s.get("detail")) for s in steps),
+          str([s.get("detail") for s in steps]))
+    check("每步耗时 > 0", all(s.get("ms", 0) > 0 for s in steps),
+          str([s.get("ms") for s in steps]))
+    check("一键全跑结束 stage=done", (final or {}).get("stage") == "done",
+          str((final or {}).get("stage")))
+
+    print("[11] 清空")
     status, data, raw = fetch_json("/api/reset")
     check("reset = 200", status == 200, str(status))
     check("reset ok=true", isinstance(data, dict) and data.get("ok") is True)

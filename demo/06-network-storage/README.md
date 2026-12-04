@@ -1,155 +1,93 @@
 # demo 06 · 网络 + 存储演示台（端口 30306）
 
-一个**全部调用本项目基座、没有任何 mock** 的 C++ 演示台：
+一个**全部调用本项目基座、没有 mock** 的 C++ 演示台：
 
-- 用 `go2cpp::http::Server` + `Router` 提供自身 UI/API；
-- 用 `go2cpp::http::Client` 对真实目标做 **并发 1/10/50/100** 的 HTTP/1.1 压测，
-  对比 **keep-alive vs close**、超时/重试，展示 P50/P99 与延迟分布；
-- 用 `go2cpp::net::http2::Connection` 的客户端 + 服务端在内存 `Transport` 上
-  做 **HTTP/2 回环**，与基座 `http::Parser` 的 HTTP/1.1 内存回环对比；
-- 用 `go2cpp::io` 的 **epoll 后端**（`IOBackend`）注册/等待真实 socket fd，
-  统计 `wait()` 唤醒延迟；
-- 用 `go2cpp::storage::DB`（SQLite，WAL）做 **1 万条「单事务 vs 逐条」** 写入
-  对比、分页查询、WAL/页数统计；
-- 用 `go2cpp::storage::KV`（自研引擎）做写入/随机读/全量遍历/Flush，并读取
-  引擎内部 `Stats`。
+- 网络侧：`http::Server`/`Router` 提供自身 UI/API，`http::Client` 打真实 TCP，
+  `http2::Connection` 在同一连接上开多条流，`io::IOBackend`（epoll）等真实 fd，
+  `net::DialTCP` 连公网并发送真实 TLS ClientHello；
+- 存储侧：`storage::DB`（SQLite WAL）做事务/逐条/索引前后对比，
+  `storage::KV`（自研引擎）做写入/读取/遍历/Flush 并观测自动 Compaction；
+- 浏览器打开就是**暗色 6 卡演示台 + 一键全跑 + 请求日志 + 延迟柱状图 + 汇总表**，
+  每张卡片都标注数据来源 `file:line`。
 
-浏览器打开 `http://127.0.0.1:30306/` 就是暗色演示台：**6 张卡片 + 一键全跑 +
-实时请求日志表 + 延迟柱状图**，500ms 自刷新。
+**入口：**
 
-> 端口固定 **30306**。不要和其它 demo（30301–30305）同时抢。
-> 本 demo 只监听 `127.0.0.1`，不对外暴露，也不需要 root。
+| 方式 | 地址 |
+|------|------|
+| 本机（直连 demo 进程） | <http://127.0.0.1:30306/> |
+| 公网（网关 TLS 终止后反代到本机 30306） | <https://8.148.80.173:30001/demo/06/> |
+| 健康检查 | <http://127.0.0.1:30306/healthz> |
 
----
-
-## 1. 六张卡片分别演示什么
-
-| # | 卡片 | 真实调用的基座 | 核心指标 |
-|---|------|----------------|----------|
-| ① | HTTP/1.1 并发矩阵 | `http::Client`（真实 TCP） | 每档 keep-alive / close 的 P50、P99、吞吐、失败数 |
-| ② | HTTP/2 vs HTTP/1.1 | `http2::Connection`、`MemoryTransport`、`http::Parser` | 两侧平均/P99、HTTP/2 线上字节、HPACK 头压缩收益 |
-| ③ | epoll IO 多路复用 | `io::IOBackend`（epoll） | wait 次数、就绪事件、超时、唤醒延迟 P50/P99 |
-| ④ | SQLite 事务 vs 逐条 | `storage::DB`、`Begin/Commit/Exec/Query` | 1 万条耗时、加速比、WAL 字节、页数、分页 |
-| ⑤ | 自研 KV 引擎 | `storage::KV`、`WriteBatch`、`Iterator` | 写入/读取/遍历/Flush、SSTable 段数、compaction |
-| ⑥ | 公网只读探针 | `net::DialTCP` | 到 `8.148.80.173:30001` 的 TCP 连接延迟 |
+> demo 自身只监听 `127.0.0.1:30306`，不对外暴露；公网入口由 30001 的网关反代，
+> 实测 `curl -k https://8.148.80.173:30001/demo/06/` 返回 200。
 
 ---
 
-## 2. 用到了哪些基座文件（file:line）
+# A. 如何运行（保姆级）
 
-### 网络
+## A.1 前置条件
 
-| 基座 | 位置 | demo 里的用途 |
-|------|------|----------------|
-| `http::Server` | `include/go2cpp/network/http.hpp:743`，实现 `src/network/http.cpp`（2196 行） | 监听后的连接处理、路由分发 |
-| `http::Router` | `include/go2cpp/network/http.hpp:617` | `server.route(...)` 注册 15 条路由 |
-| `http::Request/Response` | `include/go2cpp/network/http.hpp:139` / `:223` | 所有 handler 的输入输出 |
-| `http::Client` | `include/go2cpp/network/http.hpp:487` | ① 的并发压测、真实 GET |
-| `http::Parser` | `include/go2cpp/network/http.hpp:309` | ② 的 HTTP/1.1 内存回环对照 |
-| `net::ListenTCP/DialTCP/accept/recv/send` | `include/go2cpp/network/socket.hpp:499-508`，实现 `src/network/socket.cpp`（2353 行） | 进程监听、③ 的本地 socket 对、⑥ 的公网连接 |
-| `net::http2::Connection` | `include/go2cpp/network/http2/connection.hpp:243`，实现 `src/network/http2/connection.cpp`（1509 行） | ② 的客户端/服务端握手、HEADERS/DATA、流状态机 |
-| `net::http2::MemoryTransport` | `include/go2cpp/network/http2/transport.hpp:121` | ② 的双向字节管道 |
-| `io::IOBackend` / `CreateBackend` / `DefaultBackendName` | `include/go2cpp/network/io_backend.hpp:28` / `:121` / `:136`，实现 `src/network/io_backend.cpp`（299 行） | ③ 的 epoll 注册/等待 |
+| 项 | 要求 / 说明 |
+|----|-------------|
+| 系统 | WSL2 Ubuntu（本机实测），g++ 13.x / CMake ≥ 3.20 |
+| 基座 | 主工程已能正常 configure；本 demo 依赖 `go2cpp_network`、`go2cpp_storage`、`go2cpp_kv` |
+| SQLite | 编译需要 `libsqlite3-dev`，用 `-DGO2CPP_WITH_SQLITE=ON` |
+| 端口 | **30306**（本 demo）；30306 被占时启动会报 `ListenTCP(...) 失败` |
+| 只读对照目标 | `127.0.0.1:30080`（本机 douyin 健康检查，只读 GET）；30001 是公网 TLS 探针；30200/30201 属于其它 demo，**不要写**，只读 |
+| 数据目录 | `demo/06-network-storage/data/`（SQLite 主库 + KV 目录）；**必须在仓库根目录启动** |
 
-### 存储
+## A.2 编译（两条路，任选一条）
 
-| 基座 | 位置 | demo 里的用途 |
-|------|------|----------------|
-| `storage::DB` | `include/go2cpp/storage/db.hpp:676`，实现 `src/storage/db.cpp`（1218 行） | ④ 的打开/建表/事务/查询/PRAGMA |
-| `storage::DB::Begin/Commit/Rollback` | `include/go2cpp/storage/db.hpp:749-758` | ④ 的单事务 1 万条 |
-| `storage::Rows` | `include/go2cpp/storage/db.hpp:556` | ④ 的分页与 COUNT(*) |
-| `storage::KV` | `include/go2cpp/storage/kv.hpp:195`，实现 `src/storage/kv.cpp`（2125 行） | ⑤ 的 Open/Put/Get/NewIterator/Flush |
-| `storage::WriteBatch` | `include/go2cpp/storage/kv.hpp:77` | ⑤ 每 500 条一批写入 |
-| `storage::Iterator` | `include/go2cpp/storage/kv.hpp:126` | ⑤ 的全量遍历 |
-| `storage::Stats` | `include/go2cpp/storage/kv.hpp:157` | ⑤ 的 SSTable/WAL/compaction 数字 |
-| `storage::Transaction` | `include/go2cpp/storage/db.hpp:836` | 说明文档中提及；④ 实际用 `DB::Begin/Commit` 以便精确计时 |
-
-### 本 demo 自身
-
-| 文件 | 行数 | 职责 |
-|------|------|------|
-| `common.hpp` | 约 380 | 公共类型、延迟统计、全局状态 |
-| `common.cpp` | 约 380 | JSON/时间/URL/护栏/分位数/日志环 |
-| `net_bench.hpp/.cpp` | 约 700 | HTTP/1.1 矩阵、HTTP/2 回环、epoll 探针、公网探针 |
-| `storage_bench.hpp/.cpp` | 约 560 | SQLite 与 KV 基准 |
-| `handlers.hpp/.cpp` | 约 830 | 15 条路由、JSON 序列化、后台线程启动器 |
-| `webui.hpp` | 约 760 | 内嵌暗色 UI（HTML/CSS/JS 全内联） |
-| `main.cpp` | 约 170 | 监听、accept、4 worker 连接池、优雅退出 |
-
-> 总行数用 `wc -l demo/06-network-storage/*.cpp demo/06-network-storage/*.hpp` 复核，
-> 当前约 **3500+ 行**（要求 ≥3000）。行数会随注释更新小幅变化。
-
----
-
-## 3. 编译
-
-### 3.1 主构建（验收路径）
+### 路线 1：主构建（验收路径）
 
 ```bash
 cd /UserData/CodexWorkSpace/Go2cpp
 
-# 首次或改了 CMake 之后：
+# 首次或改过 CMake 之后
 cmake -S . -B .build-gmp -DGO2CPP_BUILD_DEMOS=ON -DGO2CPP_WITH_SQLITE=ON
 
-# 只构建本 demo（依赖链已有缓存时是增量）：
-cmake --build .build-gmp --target demo06_netstorage -j8
+# 只构建本 demo（增量）
+cmake --build .build-gmp --target demo06_netstorage -j4
 ```
 
-产物：**`.build-gmp/demo06_netstorage`**（CMakeLists 里设置了
-`RUNTIME_OUTPUT_DIRECTORY=${CMAKE_BINARY_DIR}`，所以不在子目录里）。
+产物：`.build-gmp/demo06_netstorage`（CMake 里设置了 `RUNTIME_OUTPUT_DIRECTORY`，
+所以直接在构建根，不在子目录）。
 
-前置条件：
+编译选项带 `-Wall -Wextra`，当前 **0 error 0 warning**。
 
-- `GO2CPP_WITH_SQLITE=ON`：④ 需要 `go2cpp_storage`（系统 `libsqlite3-dev`）；
-- `GO2CPP_WITH_KV=ON`（默认）：⑤ 需要 `go2cpp_kv`；
-- 缺任一 target 时 demo 的 CMakeLists 会 **FATAL_ERROR 明确报错**，不静默降级。
-
-### 3.2 独立构建（不依赖其它 demo 的源码完整性）
-
-如果主工程的其它 demo 目录暂时缺源码导致 `cmake -S .` 失败，可以只构建本 demo：
+### 路线 2：独立构建（不依赖其它 demo 的源码完整性）
 
 ```bash
 cd /UserData/CodexWorkSpace/Go2cpp
 cmake -S demo/06-network-storage -B .build-demo06 -G Ninja \
       -DCMAKE_BUILD_TYPE=Release
-cmake --build .build-demo06 --target demo06_netstorage -j8
+cmake --build .build-demo06 --target demo06_netstorage -j4
 ```
 
-产物：**`.build-demo06/demo06_netstorage`**。这个模式会把主工程
-`add_subdirectory` 进来，但关闭测试/示例/其它 demo，只编依赖链。
+产物：`.build-demo06/demo06_netstorage`。
 
-### 3.3 常见编译问题
+## A.3 运行
 
-| 现象 | 原因 / 解决 |
-|------|-------------|
-| `No SOURCES given to target: demo02_...` | 其它 demo 的源码未写全；用 3.2 的独立构建，或等对方补齐 |
-| `需要 go2cpp_storage` | configure 时没开 `-DGO2CPP_WITH_SQLITE=ON`（且系统要装 `libsqlite3-dev`） |
-| `需要 go2cpp_kv` | 显式加了 `-DGO2CPP_WITH_KV=OFF`；改回 ON |
-| `ListenTCP(...) 失败（端口被占？）` | 30306 被别的进程占用，见第 10 节 |
+**必须在仓库根目录运行**（数据目录用的是相对路径 `demo/06-network-storage/data/`）。
 
----
-
-## 4. 运行
-
-**必须在仓库根目录运行**：数据目录用的是相对路径
-`demo/06-network-storage/data/`。
+前台：
 
 ```bash
 cd /UserData/CodexWorkSpace/Go2cpp
-
-# 主构建
 LD_LIBRARY_PATH=.build-gmp ./.build-gmp/demo06_netstorage
 ```
 
-或独立构建：
+后台（写日志，便于排障）：
 
 ```bash
-LD_LIBRARY_PATH=.build-demo06/go2cpp ./.build-demo06/demo06_netstorage
+cd /UserData/CodexWorkSpace/Go2cpp
+nohup env LD_LIBRARY_PATH=.build-gmp ./.build-gmp/demo06_netstorage \
+      > /tmp/demo06.log 2>&1 &
 ```
 
-看到下面几行即启动成功：
+启动成功会看到：
 
-```
+```text
 [demo06] 网络 + 存储演示台已启动
 [demo06] UI:     http://127.0.0.1:30306/
 [demo06] 健康检查: http://127.0.0.1:30306/healthz
@@ -157,294 +95,351 @@ LD_LIBRARY_PATH=.build-demo06/go2cpp ./.build-demo06/demo06_netstorage
 [demo06] Ctrl+C 停止
 ```
 
-后台运行（写日志，便于排障）：
+然后浏览器打开 <http://127.0.0.1:30306/>（或公网入口）。
 
-```bash
-nohup env LD_LIBRARY_PATH=.build-gmp ./.build-gmp/demo06_netstorage \
-      > /tmp/demo06.log 2>&1 &
-```
+可选参数：`--port 30307`（仅供临时排障；验收固定 30306）。
 
-可选参数：`--port 30307`（仅用于临时排查；验收固定 30306）。
+## A.4 每个按钮点下去会看到什么
 
----
+> 下面写的是**设计行为**；具体数字每次不同（机器、负载、磁盘都会影响）。
+> 任何一项如果显示红色错误，先看页面顶部错误徽标，再按 A.6 排障。
 
-## 5. 浏览器看什么
-
-打开 **<http://127.0.0.1:30306/>**：
-
-- 顶部：状态点（绿=空闲、黄=运行中、红=离线）、`:30306`、**一键全跑**、清空；
-- 中间：6 张卡片，每张都有数字卡 + 一个「跑」按钮；
-- 底部左：**最近 100 条请求日志**（时间/阶段/状态/耗时/尝试/结果/错误）；
-- 底部右：**延迟分布柱状图**（10ms 分桶，canvas）+ 并发矩阵表格。
-
-所有请求都是 `./api/...` 相对路径，因此直接访问 30306、或者反向代理到
-`/demo/06/` 都能工作。页面每 500ms 拉一次 `./api/state` + `./api/logs`。
-
----
-
-## 6. 每个按钮的预期（逐项）
-
-> 下面「预期」是设计行为；具体数字每次不同。任何一项显示 `FAIL`/红色错误，
-> 先看页面上的错误行，再按第 11 节排障。
-
-### 6.1 「一键全跑（5 张卡）」
-
-按顺序执行：HTTP/1.1 → HTTP/2 → epoll → SQLite → KV。
-
-- 状态点变黄，`stage` 依次显示 `net → h2 → io → sqlite → kv → done`；
-- ⑥ 卡片下方「一键全跑步骤」出现 5 行：`http1 / http2 / epoll / sqlite / kv`，
-  每行有耗时与 `OK/FAIL`；
-- 其它 5 张卡片都被填满真实数字；
-- 总耗时（本机实测）约 **1.5–3 秒**（SQLite 逐条 1 万条约 0.5s，占大头）。
-
-### 6.2 ① 「跑压测」
+### ① 「跑压测」——HTTP/1.1 并发矩阵
 
 默认 `并发=1,10,50,100`、每档 100、超时 3000ms、重试 0、目标
 `http://127.0.0.1:30080/healthz`。
 
-- 8 行结果（4 档 × keep-alive/close），每行 `done=100`、`fail=0`；
-- 延迟柱状图填充，P50/P99 为真实毫秒数；
-- 底部日志表出现请求，状态 200、`OK`；
+- 8 行结果（4 档 × keep-alive/close），每行 `完成=100`、`失败=0`；
+- 卡片左侧横条与底部表格出现 8 组 P50/P99/吞吐；
+- 延迟柱状图与「请求日志」表实时填充，状态 200、结果 `OK`；
 - **预期趋势**：keep-alive 的 P50 明显低于 close；并发越高，close 越慢
-  （每请求都要 TCP 三/四次握手）。本机示例：并发 100 时 keep-alive ≈0.16ms、
-  close ≈4.2ms。
-- 如果目标是本机 30080 且路径不在 `/healthz` 或 `/api/` 前缀，会被 **只读护栏**
-  以 HTTP 400 拒绝（页面顶部显示错误）。
+  （每请求都要重新 TCP 握手）。本机示例：并发 1 keepalive 0.14ms / close 0.34ms，
+  并发 100 keepalive 0.28ms / close 2.20ms。
 
-### 6.3 ② 「跑对比」
+### ② 「跑对比」——HTTP/2 协议栈 + 多路复用 / 队头阻塞
 
-默认每侧 120 或 600 次（输入框可改）。
+输入：每侧请求数（默认 600）、流数（默认 8，2..16）、快流 KiB（默认 8，1..16）、
+慢流 KiB（默认 128，1..256）。
 
-- `HTTP/1.1 平均`：基座 `Parser` 的内存序列化/解析耗时（通常是 0.001–0.01ms）；
-- `HTTP/2 平均`：真实 `Connection` 客户端+服务端的帧/HPACK/流状态机耗时；
-- `HTTP/2 线上字节` > 0；`头压缩收益` > 1（示例 2.6x，表示未压缩头字节是
-  实际上线字节的 2.6 倍）；
-- 卡片底部给出一句可读结论（两侧平均、线上字节、压缩收益）。
-- 注意：这是**内存回环**，不含 TCP；卡片 hint 与结论都会如实标注。
+- 上半部分：同一请求各跑 600 次，`HTTP/1.1 平均`（基座 `Parser` 内存序列化/解析）
+  对 `HTTP/2 平均`（基座 `Connection` 真实帧/HPACK/流状态机），并给出线上字节与
+  头压缩收益（示例 2.65x）；
+- 下半部分（**多路复用子实验**）：一个 HTTP/2 连接上开 8 条流（1 条 128KiB 慢流排最前
+  + 7 条 8KiB 快流）。HTTP/1.1 侧是同一条连接串行，慢请求在前时必须等它传完，
+  快请求被迫排队；HTTP/2 侧服务端先回快流。指标：
+  - `H1 快请求完成`：示例 0.410 ms；
+  - `H2 快流完成`：示例 0.052 ms；
+  - `快流完成提速`：示例 **7.95x**；
+- 下方两句 note 会如实写明：这是**内存回环**（基座 http2 只有 `MemoryTransport`，
+  没有 TCP Transport），不含 TCP RTT；不是伪造的 TCP HTTP/2 结果。
 
-### 6.4 ③ 「跑探针」
+### ③ 「跑探针」——epoll IO 多路复用
 
-默认 300 轮。
+默认 300 轮。真实创建 `io::IOBackend`（显式要 `epoll`），注册一对本地 socket，
+每轮从一端写 1 字节、在另一端等可读。
 
-- `后端=epoll`（Linux；其它平台若拿不到 epoll 会回落并写明）；
-- `wait 次数=300`、`就绪事件≥300`、`超时=0`；
-- `P50 唤醒` 以微秒显示（本机示例 ≈1µs，因为数据在 `wait` 前已进内核缓冲）；
-- 卡片 note 说明「注册一对本地 socket，每轮写 1 字节后等就绪」。
+- `后端=epoll`、`wait 次数=300`、`就绪事件=300`、`超时=0`；
+- `P50 唤醒` 以微秒显示（本机示例约 1.0µs）；
+- note 说明「注册一对本地 socket，每轮写 1 字节后等就绪」。
 
-### 6.5 ④ 「跑基准」
+### ④ 「跑基准」——SQLite 事务 / 逐条 / 索引前后
 
-默认每种 1 万条（输入框 100–50000）。
+默认每种 1 万条（100..50000）。
 
-- `单事务` 约 30ms、`逐条` 约 540ms（本机示例），`加速比` 约 17x；
-- `WAL 大小` > 0（示例 4.1 MB）、`表内行数=20000`（两种写法各 1 万）、
-  `页数 × 页大小` 来自 `PRAGMA page_count/page_size`；
-- note 显示 `journal=wal · synchronous=… · DB 文件大小 · freelist`；
-- **为什么逐条慢**：每条 INSERT 自动提交一次事务（WAL 帧 + 提交开销），
-  单事务只有一次提交。
-- 逐条 1 万条在新机器上可能需要 1–2 秒，属正常。
+- `单事务` 约 30ms、`逐条` 约 370ms，`加速比` 约 11–17x；
+- `WAL 大小` > 0（示例 5.0 MiB）、`表内行数 = 20000`、`页数 × 页大小` 来自
+  `PRAGMA page_count/page_size`；
+- **索引对比**（同一聚合查询 `COUNT/AVG/MIN/MAX ... WHERE kind='row'`
+  各跑 30 次）：
+  - `无索引 P50` 示例 2.269 ms（`EXPLAIN QUERY PLAN` → `SCAN events`）；
+  - `有索引 P50` 示例 0.900 ms（`SEARCH events USING COVERING INDEX
+    idx_events_kind (kind=?)`）；
+  - `索引提速` 示例 2.49x；`建索引` 耗时约 6.4ms；
+  - 两张 `plan` 小面板直接显示两条 `EXPLAIN QUERY PLAN` 原文；
+- 「查第 1 页」会执行 `ORDER BY id LIMIT ? OFFSET ?` 并显示 20 行 + 总数。
 
-### 6.6 ④ 「查第 1 页」
+### ⑤ 「跑 KV」——自研引擎 + Compaction 观测
 
-- 执行 `SELECT id,kind,latency_ms,substr(payload,1,24),ts ... LIMIT 20 OFFSET 0`；
-- 表格出现 20 行（没跑过基准时表为空，显示「该页无数据（总数 0）」）；
-- 分页总数显示在 JSON 的 `page_total`，页面 note 不变。
+默认 20000 键（100..200000）。
 
-### 6.7 ⑤ 「跑 KV」
+- `写入`（每 500 条一个 `WriteBatch`）、`随机读`（固定 LCG，2000 次）、
+  `遍历`、`Flush`（两次 Flush 合计）都有值；
+- `SSTable 段`、`Compaction` 直接来自 `KV::GetStats()`；
+- 阶段表 4 行：`write → flush → extra-write → final-flush`，每行给出
+  `SST 段 / compaction 次数 / flush 次数 / WAL 字节 / 耗时`；
+- 追加写一段 key（2 万～6 万，取决于输入）把段数推过 `max_sstables=2`，
+  触发**基座内部的自动 Compaction**（没有伪造手动 Compact 接口）；
+- 本机示例：写 30.0ms、随机读 1.5ms、遍历 2.3ms、Flush 56.5ms、追加写 81.9ms，
+  compaction 5 次，SST 2 段，目录 5.43 MiB。
 
-默认 2000–20000 键（输入框 100–200000）。
+### ⑥ 「探测公网」——真实 TCP + 真实 TLS 记录
 
-- `写入 / 随机读 / 遍历 / Flush` 四个耗时都有值（写 2 万键本机 ≈26ms，
-  Flush ≈11ms）；
-- `SSTable 段≥1`、`Compaction` 直接来自 `KV::GetStats()`；
-- note 显示写入键数、命中/未命中、遍历条数、WAL 字节、MemTable 字节、
-  flush 次数；
-- 每次运行前会清空 `data/demo06-kv/`（路径以 `demo06-kv` 结尾，删除前有校验）。
+对 `8.148.80.173:30001`：
 
-### 6.8 ⑥ 「探测公网」
+1. `net::DialTCP` 建 TCP 连接，记录 TCP 延迟（示例 56.4ms）；
+2. 发送**手写的 TLS 1.2 ClientHello**（带 SNI / supported_groups /
+   signature_algorithms 等扩展），读取服务端 ServerHello 的 TLS 记录头；
+3. 若记录类型是 `0x16`（handshake）→ `TLS 记录 = TLS OK`，并显示记录版本
+   `TLS record 0x0303` 与 TLS 耗时（示例 312.1ms）；
+4. 若失败，如实显示原因（alert / 超时 / 非 TLS），**不伪造 https 成功**；
+5. 卡片 note 明确写：「基座 `http::Client` 只有明文 `http://` 入口，因此不做
+   https GET」。
 
-- 对 `8.148.80.173:30001` 做真实 `DialTCP`（3s 超时），成功显示「可达 + 延迟」；
-- **只建立 TCP 连接并立即关闭，不发送任何应用层字节**；
-- 该端口是 TLS，而基座 `http::Client` 只有明文 `http://` 入口，因此不做
-  `https GET`；卡片 note 会如实写这一点；
-- 失败时显示「失败 + 原因」，不伪造成功。
+### 「一键全跑」——5 张卡 + 汇总表
 
-### 6.9 「清空结果」
+按顺序执行 HTTP/1.1 → HTTP/2（含多路复用）→ epoll → SQLite → KV。
 
-- `net.cells` 清空、5 张卡归零、日志表清空、步骤时间线清空；
-- 基准运行中会被拒绝（HTTP 409，页面顶部提示「基准运行中，拒绝清空」）。
+- 状态点变黄，`stage` 依次为 `net → h2 → io → sqlite → kv → done`；
+- ⑥ 卡下方的「一键全跑汇总表」出现 5 行（卡片 / 关键数字 / 耗时 / 结果），
+  例如 `http1 | 完成 400 · 失败 0 · 并发100 P50 keepalive 0.31ms / close 1.67ms | 84 ms | OK`；
+- 每轮开始会先清空上一轮步骤，汇总表始终只显示本轮；
+- 总耗时本机约 0.7–2 秒（SQLite 逐条占大头）。
 
----
+### 「清空结果」
 
-## 7. HTTP API 一览（全部可 curl 复现）
+清空 5 张卡、日志、步骤表、公网结果；基准运行中会返回 409
+（页面顶部提示「基准运行中，拒绝清空」）。
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/` | 暗色 UI |
-| GET | `/healthz` | 存活探针：`{"ok":true,"demo":"06-network-storage",...}` |
-| GET | `/api/state` | 全部卡片快照（UI 每 500ms 拉一次） |
-| GET | `/api/logs` | 最近 100 条网络请求日志 |
-| GET | `/api/net/run?concs=1,10,50,100&count=100&timeout=3000&retry=0&url=...` | 启动 HTTP/1.1 矩阵 |
-| GET | `/api/h2/run?count=600` | 启动 HTTP/2 对比 |
-| GET | `/api/io/run?rounds=300` | 启动 epoll 探针 |
-| GET | `/api/sqlite/run?rows=10000` | 启动 SQLite 基准 |
-| GET | `/api/sqlite/page?offset=0&limit=20` | 同步分页查询 |
-| GET | `/api/kv/run?keys=20000` | 启动 KV 基准 |
-| GET | `/api/pub/run` | 公网 TCP 探针 |
-| GET | `/api/pub/clear` | 清空公网探针结果 |
-| GET | `/api/run-all?concs=1,10,50,100&count=100` | 一键全跑 |
-| GET | `/api/reset` | 清空全部结果与日志 |
+## A.5 停止与清理
 
-示例（真实输出，2026-12-04 本机）：
+前台：`Ctrl+C`（SIGINT）→ 打印 `[demo06] 已停止` 后退出。
+
+后台：
 
 ```bash
-$ curl -s localhost:30306/healthz
-{"ok":true,"demo":"06-network-storage","port":30306,"backends":["http/1.1","http/2(memory)","epoll","sqlite","kv"]}
-
-$ curl -s 'localhost:30306/api/net/run?concs=1,10&count=20&timeout=2000'
-{"ok":true,"started":true,"url":"http://127.0.0.1:30080/healthz","count":20,"concs":2}
-
-$ curl -s localhost:30306/api/state | python3 -c 'import json,sys;d=json.load(sys.stdin);print([(c["conc"],c["mode"],c["stats"]["p50_ms"]) for c in d["net"]["cells"]])'
-[(1, 'keepalive', 0.12), (1, 'close', 0.315), (10, 'keepalive', 0.259), (10, 'close', 0.972)]
+pgrep -x demo06_netstora      # 进程名被截断到 15 字符
+kill <pid>                    # 不要 -9，先让它收尾
 ```
 
-> 注意 URL 里的 `&` 在 shell 中要加引号。
+服务退出前会等待正在跑的基准线程最多 2 秒。
 
----
-
-## 8. 验收脚本
+清理数据（服务停止后）：
 
 ```bash
 cd /UserData/CodexWorkSpace/Go2cpp
-# 先启动 demo（另一个终端），然后：
-python3 scripts/verify_demo06.py
-```
-
-脚本覆盖 10 组、70+ 项检查，包括：
-
-- UI 首屏 > 5000 字节 + 关键控件；
-- `/api/state` 结构；
-- HTTP/1.1 矩阵：8 行、每格 40 条、失败 0、P50/P99、直方图 25 桶、
-  keep-alive P50 < close P50、日志表；
-- HTTP/2：两侧完成数、线上字节、压缩收益；
-- epoll：`waits=60`、`ready>0`、`timeouts=0`；
-- SQLite：1 万条事务 vs 逐条、加速比、WAL>0、`journal_mode=wal`、
-  行数 20000、分页 5 行/总数 20000；
-- KV：写入 5000、读全命中、遍历、SST≥1；
-- 只读护栏：写语义路径/自压测/非 http 均 400；
-- 公网探针：可达或有明确原因；
-- reset 清空。
-
-结尾固定输出：
-
-```
-checks=76 failures=0
-```
-
-退出码：0 = 全过；1 = 有失败；2 = 服务未启动。
-
----
-
-## 9. 实测数据（2026-12-04，WSL2 / g++ 13.3 / -O3）
-
-| 项目 | 结果 |
-|------|------|
-| HTTP/1.1 P50 · 并发 1 keep-alive | 0.13 ms |
-| HTTP/1.1 P50 · 并发 1 close | 0.33 ms |
-| HTTP/1.1 P50 · 并发 100 keep-alive | 0.16 ms |
-| HTTP/1.1 P50 · 并发 100 close | 4.24 ms |
-| HTTP/2 平均（内存回环） | 0.007 ms（HTTP/1.1 Parser 对照 0.001 ms） |
-| HTTP/2 头压缩收益 | 2.65x |
-| epoll 唤醒 P50 | 约 1 µs（数据先到内核缓冲） |
-| SQLite 1 万条 · 单事务 | 31.7 ms |
-| SQLite 1 万条 · 逐条 | 543.1 ms（17.1x） |
-| SQLite WAL | 4,132,392 B |
-| KV 2 万键写入 / Flush | 26.0 ms / 10.9 ms |
-| KV SSTable 段 | 3 |
-| 公网 TCP 连接 | 50.6 ms |
-
-> 以上是**示例**，不是性能承诺；不同机器、负载、磁盘会明显不同。
-
----
-
-## 10. 数据落点与清理
-
-| 路径 | 内容 |
-|------|------|
-| `demo/06-network-storage/data/demo06.db` | SQLite 主库（WAL 模式） |
-| `demo/06-network-storage/data/demo06.db-wal` | WAL 文件 |
-| `demo/06-network-storage/data/demo06.db-shm` | WAL 共享内存 |
-| `demo/06-network-storage/data/demo06-kv/` | 自研 KV 的 WAL + SSTable |
-
-清理（服务停止后）：
-
-```bash
-rm -rf demo/06-network-storage/data/demo06.db*
+rm -f  demo/06-network-storage/data/demo06.db \
+       demo/06-network-storage/data/demo06.db-wal \
+       demo/06-network-storage/data/demo06.db-shm
 rm -rf demo/06-network-storage/data/demo06-kv
 ```
 
-注意：KV 基准每次启动都会自己清空 `demo06-kv/`；SQLite 每次基准会
-`DELETE FROM events` 再重写，所以正常使用不会无限增长。
+注意：KV 每次跑基准前会自己清空 `demo06-kv/`；SQLite 每次基准会
+`DELETE FROM events` 再重写，正常使用不会无限增长。
 
----
-
-## 11. 停止
-
-前台运行：`Ctrl+C`（SIGINT）→ 打印 `[demo06] 已停止` 后退出。
-
-后台运行：
-
-```bash
-pgrep -af 'demo06_netstorage'
-kill <pid>          # 不要用 -9，先让它收尾
-```
-
-服务退出前会等待正在跑的基准线程最多 2 秒（它们看到 `g_stop` 会提前结束）。
-
----
-
-## 12. 未做项 / 已知限制（如实列出）
-
-1. **HTTP/3 未演示**：仓库里有 `include/go2cpp/network/http3/client.hpp`，但它
-   依赖 picoquic（`GO2CPP_WITH_PICOQUIC` 默认 OFF），本构建没有启用；demo 不会
-   假装支持。② 卡片展示的是 **HTTP/2**。
-2. **公网 https GET 未做**：`8.148.80.173:30001` 是 TLS，基座 `http::Client`
-   只有明文 `http://` 入口；⑥ 只做 TCP 连通性探针，不发送应用层字节。
-3. **HTTP/2 对比是内存 Transport**：不含 TCP 握手/RTT；这是为了把
-   「协议栈自身开销」单独量出来。真实 TCP 上的 HTTP/2 需要 TLS/ALPN，
-   不在本 demo 范围。
-4. **KV 没有独立的 `Compact()` 公共 API**（当前只有 `Flush()` 触发
-   MemTable→SSTable 与内部自动 compaction）。⑤ 的「压缩」列展示的是
-   `Stats.compactions` 与 `sstable_count`，没有伪造一个手动压缩接口。
-5. **SQLite 的「逐条」是 NORMAL + WAL**：不是最坏情况（`synchronous=FULL`
-   会更慢）。想要更极端的对比，可自行把 `storage_bench.cpp` 里的
-   `SetSynchronous("NORMAL")` 改掉，再跑。
-6. **`--port` 参数仅供排障**：UI 里端口徽标与 README 固定写 30306。
-
----
-
-## 13. 排障
+## A.6 常见问题
 
 | 现象 | 排查 |
 |------|------|
 | 页面打不开 / 状态点红 | `curl -s localhost:30306/healthz`；看进程是否活着、30306 是否被占 |
 | `ListenTCP(127.0.0.1:30306) 失败` | `ss -ltnp \| grep 30306`；停掉占用进程，或临时 `--port 30307` 排障 |
-| 压测全失败 | 默认目标 30080 是否在跑：`curl -s localhost:30080/healthz`；也可把 URL 换成别的只读 `http://` 目标 |
+| 压测全失败 | 默认目标 30080 是否在跑：`curl -s localhost:30080/healthz`；可换成别的只读 `http://` 目标 |
 | SQLite 报 `code=14`（CantOpen） | 当前目录不是仓库根，或 `data/` 不可写；确认从仓库根启动 |
 | KV 报 `Open 返回 nullptr` | 目录权限/磁盘满/上一个进程还占着目录锁；停掉旧进程并清理 `data/demo06-kv` |
-| `checks=… failures>0` | 脚本会逐条打印 `FAIL`，按失败项回到对应卡片的 API 手工 curl |
 | 找不到 `.so` | 没设 `LD_LIBRARY_PATH`；主构建用 `.build-gmp`，独立构建用 `.build-demo06/go2cpp` |
+| 公网探针失败 | 目标网络不可达或 30001 变更；页面会显示具体原因，不伪造成功 |
+| `checks=… failures>0` | 按失败项回到对应卡片的 API 手工 curl，脚本会打印 `FAIL` 行与细节 |
 
 ---
 
-## 14. 设计备注（为什么这样写）
+# B. 讲解意义（给评委）
 
-- **每个 worker 独占一个 `http::Client`**：该类内部缓存一条空闲连接，
-  不可跨线程共享；keep-alive 的收益也只有在「同一实例连续请求」时才成立。
-- **HTTP/1.1 矩阵先铺满结果格再并行跑**：`net_cells` 只在启动时 `push_back`，
-  之后只改内容，避免 handler 读到半重建的 vector。
-- **耗时统计用 `steady_clock`**：不受系统时间跳变影响；日志时间戳才用
-  `system_clock`。
-- **存储基准不持锁做 IO**：`State().mu` 只在结果提交/单条样本时短暂持有，
-  SQLite/KV 的耗时循环全在锁外。
-- **UI 不重建 DOM**：500ms 刷新只改文本、宽度、表格 innerHTML；断网时保留
-  上一次内容，只把状态点变红（不白屏）。
+## B.1 这个 demo 展示了基座什么能力
+
+**网络栈（`src/network/**`）**
+
+1. **HTTP/1.1 服务端**：`http::Server` + `Router` 承担 UI/API 路由，4 个 worker
+   各跑一条连接的 `serve_connection()`，支持 keep-alive；
+2. **HTTP/1.1 客户端**：`http::Client` 做真实 TCP 请求，支持 keep-alive、
+   超时、重试；并发矩阵把「连接复用 vs 每请求新建」的代价量化出来；
+3. **HTTP/2 协议栈**：`http2::Connection` 的客户端/服务端做真实握手、
+   HEADERS/DATA 帧、HPACK、流状态机、流控（WINDOW_UPDATE）、多流并发；
+4. **IO 多路复用**：`io::IOBackend` 的 epoll 后端注册/等待真实 socket fd，
+   统计唤醒延迟；
+5. **公网探针**：`net::DialTCP` + 手写 TLS ClientHello，验证远端端口真的在讲 TLS。
+
+**存储（`src/storage/**`）**
+
+6. **SQLite 封装**：`storage::DB` 的 `Begin/Commit/Exec/Query`、`PRAGMA`、
+   WAL 模式、分页查询；用同一份数据对比「单事务 vs 逐条自动提交」和
+   「无索引全表扫描 vs 覆盖索引」；
+7. **自研 KV**：`storage::KV` 的 `WriteBatch`/`Get`/`NewIterator`/`Flush`/
+   `GetStats`，观测 MemTable→SSTable 刷盘与内部自动 Compaction 的段数/次数变化。
+
+## B.2 数据来源 file:line 表
+
+### 基座（只读，未改）
+
+| 基座 | 位置 | demo 里的用途 |
+|------|------|----------------|
+| `http::Server` | `include/go2cpp/network/http.hpp:743`，实现 `src/network/http.cpp` | 监听后的连接处理、路由分发 |
+| `http::Router` | `include/go2cpp/network/http.hpp:617` | 注册 14 条路由 |
+| `http::Request/Response` | `include/go2cpp/network/http.hpp:139` / `:223` | handler 输入输出、内存回环序列化 |
+| `http::Client` | `include/go2cpp/network/http.hpp:487`（`get` 在 `:494`） | ① 的并发压测、真实 GET |
+| `http::Parser` | `include/go2cpp/network/http.hpp:309` | ② 的 HTTP/1.1 内存回环 |
+| `net::DialTCP` / `ListenTCP` | `include/go2cpp/network/socket.hpp:499` / `:505` | 进程监听、③ 本地 socket 对、⑥ 公网连接 |
+| `http2::Connection` | `include/go2cpp/network/http2/connection.hpp:243`，实现 `src/network/http2/connection.cpp` | ② 握手、HEADERS/DATA、多流、流控 |
+| `http2::MemoryTransport` | `include/go2cpp/network/http2/transport.hpp:140` | ② 的双向字节管道（**没有 TCP transport**） |
+| `io::IOBackend` | `include/go2cpp/network/io_backend.hpp:28` | ③ epoll 注册/等待 |
+| `storage::DB` | `include/go2cpp/storage/db.hpp:676`，实现 `src/storage/db.cpp` | ④ 打开/建表/事务/查询/PRAGMA |
+| `storage::DB::Begin/Commit` | `include/go2cpp/storage/db.hpp:749` / `:754` | ④ 单事务 1 万条 |
+| `storage::Rows` | `include/go2cpp/storage/db.hpp:556` | ④ 分页与聚合 |
+| `storage::KV` | `include/go2cpp/storage/kv.hpp:195`，实现 `src/storage/kv.cpp` | ⑤ Open/Put/Get/Iterator/Flush |
+| `storage::Stats` | `include/go2cpp/storage/kv.hpp:157` | ⑤ SSTable/compaction/WAL 数字 |
+| `storage::WriteBatch` / `Iterator` | `include/go2cpp/storage/kv.hpp:77` / `:126` | ⑤ 批量写与遍历 |
+
+### 本 demo 自身
+
+| 文件 | 行数 | 职责 |
+|------|------|------|
+| `common.hpp` / `common.cpp` | 435 / 446 | 公共类型、JSON、时间、URL 护栏、分位数、`Fixed()`、全局状态 |
+| `net_bench.hpp` / `net_bench.cpp` | 67 / 1220 | HTTP/1.1 矩阵、HTTP/2 回环 + 多路复用、epoll、公网 TCP+TLS |
+| `storage_bench.hpp` / `storage_bench.cpp` | 54 / 644 | SQLite（事务/索引/EXPLAIN）与 KV（阶段/compaction） |
+| `handlers.hpp` / `handlers.cpp` | 58 / 846 | 14 条路由、JSON 序列化、后台启动器、一键全跑 |
+| `webui.hpp` | 617 | 内嵌暗色 UI（HTML/CSS/JS 全内联） |
+| `main.cpp` | 178 | 监听、accept、4 worker 连接池、优雅退出 |
+
+> 总行数用 `wc -l demo/06-network-storage/*.cpp demo/06-network-storage/*.hpp`
+> 复核，当前 **4562 行**（要求 ≥3000）。
+
+关键实现点：
+
+| 功能 | 位置 |
+|------|------|
+| HTTP/1.1 并发矩阵 | `demo/06-network-storage/net_bench.cpp:501` `RunHttp1Matrix` |
+| HTTP/2 协议栈对比 | `demo/06-network-storage/net_bench.cpp:872` `RunH2Comparison` |
+| 多路复用 / 队头阻塞 | `demo/06-network-storage/net_bench.cpp:558` `RunH2MuxExperiment` |
+| epoll 探针 | `demo/06-network-storage/net_bench.cpp:1021` `RunIoProbe` |
+| 公网 TCP + TLS 探测 | `demo/06-network-storage/net_bench.cpp:1164` `RunPublicProbe` |
+| TLS ClientHello 构造 | `demo/06-network-storage/net_bench.cpp:356` `BuildTlsClientHello` |
+| TLS 记录头解析 | `demo/06-network-storage/net_bench.cpp:449` `ProbeTlsHandshake` |
+| SQLite 事务 + 索引 | `demo/06-network-storage/storage_bench.cpp:196` `RunSqliteBench` |
+| 索引查询计时 | `demo/06-network-storage/storage_bench.cpp:128` `TimeQuery` |
+| EXPLAIN QUERY PLAN | `demo/06-network-storage/storage_bench.cpp:157` `ExplainPlan` |
+| KV 阶段 + compaction | `demo/06-network-storage/storage_bench.cpp:436` `RunKvBench` |
+| 状态 JSON 组装 | `demo/06-network-storage/handlers.cpp:135` `BuildStateJson` |
+| 一键全跑 | `demo/06-network-storage/handlers.cpp:734` `StartRunAll` |
+
+## B.3 技术难点与设计取舍
+
+### B.3.1 为什么「单事务」比「逐条」快 10–17 倍
+
+- 逐条 `INSERT` 时，每条语句自动提交一次事务。SQLite 每次提交要写 WAL 帧、
+  推进 WAL 索引、在 `synchronous=NORMAL` 下周期性 `fsync`；1 万条就是 1 万次
+  提交路径。
+- 单事务 `BEGIN` 后 1 万条只在最后 `COMMIT` 一次，提交开销从 1 万次降到 1 次。
+- 本机示例：单事务 31.9ms vs 逐条 369.1ms（11.6x）；机器安静时能到 17x。
+- 取舍：单事务期间持有写锁，事务越大，其它写者等待越久；演示选 1 万条是
+  「能明显看出差异、又不至于锁太久」的折中。
+
+### B.3.2 WAL 的写放大与空间回收
+
+- WAL 文件记录每一页的修改（本机 2 万行 + 索引后约 5 MiB），页大小 4 KiB；
+- WAL 不会无限增长：SQLite 默认在 WAL 超过约 1000 页时自动 checkpoint
+  （把页写回主库并截断 WAL），`PRAGMA wal_checkpoint` 可手动触发；
+- demo 的 `synchronous=NORMAL` 意味着提交时只保证 WAL 写入，崩溃可能丢最后
+  若干事务，但不会损坏数据库——这是「吞吐 vs 持久性」的取舍。
+
+### B.3.3 keep-alive 与 close 的差异
+
+- `close`：每个请求都 `connect → send → recv → close`，并发 100 时 100 次
+  TCP 三次握手/四次挥手，P50 2.20ms；
+- `keep-alive`：`http::Client` 在同一实例上复用一条连接，省掉建连与慢启动，
+  并发 100 时 P50 0.28ms；
+- 注意 `http::Client` 内部只缓存一条空闲连接，**不可跨线程共享**，所以每个
+  worker 独占一个实例；这也是 demo 里每个并发 worker 各 `new` 一个 Client 的原因。
+
+### B.3.4 HTTP/2 多路复用 vs HTTP/1.1 队头阻塞
+
+- HTTP/1.1 一条连接上请求是**串行**的：前一个响应没传完，后一个只能排队。
+  演示里慢流 128 KiB 排最前，7 个快请求被迫等它，快请求平均完成时刻 0.410ms。
+- HTTP/2 同一连接上 8 条流并发：服务端先回 7 条快流，再回慢流；快流平均
+  0.052ms，提速 **7.95x**。
+- 必须如实说明的边界：基座 `http2` 只有抽象 `Transport` 和 `MemoryTransport`，
+  **没有 TCP Transport**，所以这是内存级、可复算的协议行为对照，不含 TCP RTT；
+  真实 TCP 上的 HTTP/2 需要 TLS/ALPN，本 demo 不做（见 B.6）。
+- 多路复用不是免费的：所有流共享一条连接的拥塞窗口，一条流丢包会拖慢整条
+  连接（TCP 层 HOL），这正是 HTTP/3 over QUIC 要解决的问题。
+
+### B.3.5 索引：SCAN 到 COVERING INDEX
+
+- 查询 `SELECT COUNT(*), AVG(latency_ms), MIN(latency_ms), MAX(latency_ms)
+  FROM events WHERE kind = ?`；
+- 无索引：`EXPLAIN QUERY PLAN` → `SCAN events`，要扫 2 万行、每行带 200B payload；
+- 建 `(kind, latency_ms)` 覆盖索引后：`SEARCH events USING COVERING INDEX
+  idx_events_kind (kind=?)`，只读索引页、不回表；
+- 本机 P50 2.269ms → 0.900ms（2.49x）。索引不是越多越好：每次 INSERT 都要
+  维护索引，写入会变慢；demo 特意在插入阶段 `DROP INDEX`，让「事务 vs 逐条」
+  与「索引 vs 无索引」两个实验互不污染。
+
+### B.3.6 MemTable→SSTable 与自动 Compaction
+
+- `storage::KV` 写入先进 MemTable（本 demo 设 1 MiB），超过阈值刷成 SSTable；
+- `max_sstables=2`：段数超过 2 时，内部 `MaybeCompactLocked` 选相邻段合并
+  （默认 2 路），合并会重写数据——这就是写放大；
+- 段数变少后每次 `Get` 要检查的 Bloom/SSTable 变少，读放大下降；
+- 本机阶段观测：write（SST 0）→ flush（1）→ extra-write（2，compaction 2 次）
+  → final-flush（2，compaction 5 次）；
+- 基座**没有公开的 `Compact()`**，demo 不伪造手动压缩按钮，只如实展示
+  `Stats.compactions` 与 `sstable_count` 的变化。
+
+## B.4 与工业界对标
+
+| 主题 | 本项目 demo | 工业界 |
+|------|-------------|--------|
+| HTTP/1.1 服务端 | 基座 `http::Server` + 4 worker 连接池 | nginx / Go `net/http`：每连接一个 goroutine/事件循环；demo 的连接池是简化版 |
+| keep-alive | `http::Client::set_keep_alive` 单连接复用 | Go `http.Transport` 连接池；nginx upstream keepalive；差异是 demo 只缓存 1 条 |
+| HTTP/2 | 基座 `http2::Connection`：帧/HPACK/流状态机/流控 | nginx `ngx_http_v2`、Go `x/net/http2`；本 demo 的对照实验对应「多路复用消除应用层 HOL」 |
+| IO 多路复用 | 基座 `io::IOBackend`（epoll） | libevent/libuv/Go netpoll；demo 只量 wait 唤醒延迟，不做完整 reactor |
+| SQLite 事务 | `storage::DB`：`BEGIN/COMMIT`、WAL、`synchronous=NORMAL` | SQLite 官方 WAL 文档；demo 的 10–17x 与官方「批量事务」建议一致 |
+| SQLite 索引 | 覆盖索引 `(kind, latency_ms)` + `EXPLAIN QUERY PLAN` | SQLite 官方 `EXPLAIN QUERY PLAN`；覆盖索引避免回表是通用优化 |
+| 自研 KV | `storage::KV`：MemTable/WAL/SSTable/Bloom/2 路 compaction | LevelDB / RocksDB：同样 LSM 结构；差异是本项目**单版本、无多级 compaction、无快照**，目标是小 value 高吞吐嵌入式场景 |
+| Compaction | 自动触发、2 路合并、`max_sstables` 控制 | LevelDB 的 leveled compaction（7 层）；RocksDB 的 universal/leveled 可选；demo 更接近「简化版 universal」 |
+| 公网 TLS 探测 | 手写 ClientHello，只读 ServerHello 记录头 | `openssl s_client` / nginx `ssl_handshake`；demo 不完成握手，只验证「端口确实讲 TLS」 |
+
+## B.5 可复算的数字（2026-12-04，WSL2 / g++ 13.3 / Release）
+
+> 以下为**示例**，不是性能承诺；不同机器/负载/磁盘会明显不同。
+> 复跑方式：`python3 scripts/verify_demo06.py`（当前 `checks=111 failures=0`），
+> 或打开 UI 点「一键全跑」。
+
+| 项目 | 实测 |
+|------|------|
+| HTTP/1.1 P50 · 并发 1 keep-alive / close | 0.14 ms / 0.34 ms |
+| HTTP/1.1 P50 · 并发 100 keep-alive / close | 0.28 ms / 2.20 ms |
+| HTTP/2 平均（600 请求，内存回环） | 0.007 ms（HTTP/1.1 Parser 对照 0.001 ms） |
+| HTTP/2 头压缩收益 | 2.65x |
+| 多路复用（8 流：1×128KiB + 7×8KiB） | 快请求 0.410 ms → 0.052 ms，**7.95x** |
+| epoll 唤醒 P50 | 1.0 µs |
+| SQLite 1 万条 · 单事务 | 31.9 ms |
+| SQLite 1 万条 · 逐条 | 369.1 ms（11.6x；机器安静时 17x） |
+| SQLite 索引查询 P50 · 无 / 有 | 2.269 ms → 0.900 ms（2.49x） |
+| SQLite 建索引 | 6.4 ms |
+| SQLite WAL | 5.05 MiB（2 万行 + 索引） |
+| KV 2 万键：写 / 随机读 / 遍历 / Flush | 30.0 / 1.5 / 2.3 / 56.5 ms |
+| KV 追加写 2 万键 | 81.9 ms |
+| KV compaction / SSTable 段 | 5 次 / 2 段 |
+| KV 目录字节 | 5.43 MiB |
+| 公网 TCP / TLS ServerHello | 56.4 ms / 312.1 ms |
+| 一键全跑（http1/http2/epoll/sqlite/kv） | 120 / 6 / 4 / 554 / 181 ms |
+
+## B.6 未做项 / 已知限制（如实列出）
+
+1. **HTTP/3 未演示**：仓库有 `include/go2cpp/network/http3/client.hpp`，但依赖
+   picoquic（`GO2CPP_WITH_PICOQUIC` 默认 OFF），本构建没有启用；demo 不假装支持。
+2. **公网 https GET 未做**：基座 `http::Client` 的 `split_url` 只接受 `http://`
+   （`src/network/http.cpp:176`），遇到 `https://` 直接返回 `InvalidUrl`；
+   ⑥ 只做「TCP + TLS 记录探测」，不发送 HTTP 请求，也不伪造 https 结果。
+3. **HTTP/2 对比是内存 Transport**：基座 `http2` 只有 `Transport` 抽象与
+   `MemoryTransport`（`transport.hpp:140`），没有 TCP transport，因此不做真实
+   TCP 上的 HTTP/2（那需要 TLS/ALPN）。② 的多路复用结论仅代表「单连接内的
+   流调度」，不含 TCP RTT。
+4. **KV 没有公开的 `Compact()`**：合并由内部 `MaybeCompactLocked` 在写入/刷盘
+   路径自动触发（`src/storage/kv.cpp:1739`），⑤ 展示的是 `Stats` 变化，不是
+   伪造的手动压缩接口。
+5. **SQLite「逐条」是 NORMAL + WAL**：不是最坏情况（`synchronous=FULL` 会更慢）。
+   想要更极端的对比，可把 `storage_bench.cpp` 里的 `SetSynchronous("NORMAL")`
+   改掉再跑。
+6. **`--port` 参数仅供排障**：UI 端口徽标与 README 固定写 30306。
+7. **多路复用子实验是单线程回环**：服务端按「先快流、后慢流」调度，用来
+   量化「慢请求是否阻塞后续请求」；真实服务器还要考虑连接级流控、优先级、
+   TCP 拥塞窗口等，demo 不模拟这些。

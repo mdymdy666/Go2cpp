@@ -30,8 +30,9 @@ void RegisterRoutes(go2cpp::http::Server& server);
 /// @brief 启动 HTTP/1.1 并发矩阵（后台线程；已有基准时拒绝）。
 bool StartHttp1Matrix(const NetConfig& config);
 
-/// @brief 启动 HTTP/2 回环对比。
-bool StartH2Comparison(std::size_t requests);
+/// @brief 启动 HTTP/2 回环对比（含多路复用 / 队头阻塞子实验）。
+bool StartH2Comparison(std::size_t requests, std::size_t streams,
+                       std::size_t body_kb, std::size_t slow_kb);
 
 /// @brief 启动 epoll 探针。
 bool StartIoProbe(std::size_t rounds);
