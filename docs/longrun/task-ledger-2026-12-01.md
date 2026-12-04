@@ -1986,3 +1986,13 @@ et_bench.cpp:356/449）：手写 ClientHello + 读 ServerHello，	ls_ok=true、T
 - **验收**：Playwright 390×844 与 1280×800 截图（feed / 滚动 / 点赞 / 评论 / 桌面回退）、`scripts/verify_portrait_ui.py` ≥10 项 checks、截图存 `docs/demos/ui-shots/portrait/`。
 - **纪律**：生产 30080 只读验证，不重启/不杀进程，不改后端与 DB 结构。
 
+## 竖屏模式 UI 完成（`cd7eae78`，2026-12-04 22:2x）
+
+- **H86 交付 13 文件 +2389/−2**：新增 `static/portrait.css`（620 行）+ `static/portrait.js`（1073 行）；`index.html` 挂载 + 顶栏齿轮入口；`app.js` 设置页新增「界面模式 → 竖屏模式（手机版）」开关（游客可用，portrait.js 缺失时落盘兜底）。
+- **实现**：`100dvh` 全屏 + `scroll-snap-type: y mandatory`（滚轮/键盘↑↓/触摸切屏）；右侧头像/关注+/赞/评论/收藏/分享；底部 `@作者`/文案/话题/音乐；顶部「关注 | 推荐」（推荐高亮）；**双击红心**（鼠标 + 触摸双击）+ 单击暂停；**评论半屏抽屉 60%**（不遮视频顶部、可滚、×/遮罩/Esc 关闭、可发评论）；`localStorage douyin_ui_mode=portrait|desktop`，**默认 desktop**，切换立即生效、刷新保持；**桌面版零改动**。
+- **验收（父 agent 复跑）**：`python3 scripts/verify_portrait_ui.py` → **checks=29 failures=0**（覆盖默认桌面/切换生效/持久化/滚轮 254→249→248 三屏/键盘切屏/双击点赞 0→1 且 `fill=rgb(254,44,85)`/抽屉 top=0.40/桌面回退/1280×800 居中 440 手机画幅/无 console error）；公网 `/static/portrait.js` **200**、`portrait.css` **200**。
+- **截图**：`docs/demos/ui-shots/portrait/` 8 张（`00-settings`/`01-feed`/`02-scrolled`/`02b-scrolled-3`/`03-liked`/`04-comments`/`05-desktop`/`06-feed-1280x800`）。
+- **未做（如实）**：竖屏内作者/话题链接仍跳桌面版二级页（未做竖屏内主页）；评论 POST 验收用 mock（未往生产库写测试评论）；触摸滚动依赖原生 scroll-snap（触摸双击已用 Playwright touchscreen 实测）。
+- **风险/回滚**：纯前端新增，桌面版行为不变；`revert cd7eae78` 即可。
+- **入口**：设置（顶栏齿轮）→「界面模式」→ 竖屏模式；或直接 `localStorage.setItem('douyin_ui_mode','portrait')` 后刷新。
+
