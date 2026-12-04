@@ -276,7 +276,7 @@ if (GO2CPP_BUILD_DEMOS)
     # 6 个演示套件（每个 >=3000 行 C++，端口 30301-30306）；
     # 目录未就绪时 EXISTS 守卫会跳过，不会破坏 configure。
     foreach(_go2cpp_demo_dir IN ITEMS
-            01-gmp 02-mcp 03-media-webrtc 04-p2p 05-distributed 06-network-storage)
+            01-gmp 02-mcp-monitor 03-media-webrtc 04-p2p 05-distributed 06-network-storage)
         if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/demo/${_go2cpp_demo_dir}/CMakeLists.txt")
             add_subdirectory("demo/${_go2cpp_demo_dir}"
                              "${CMAKE_BINARY_DIR}/demo-${_go2cpp_demo_dir}")
