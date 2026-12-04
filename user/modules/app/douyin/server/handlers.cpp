@@ -292,6 +292,28 @@ std::string JsonField(std::string_view body, std::string_view key) {
                     else if (hex >= 'a' && hex <= 'f') cp |= static_cast<unsigned>(hex - 'a' + 10);
                     else if (hex >= 'A' && hex <= 'F') cp |= static_cast<unsigned>(hex - 'A' + 10);
                 }
+                // P1（H52）：JSON 的 \u 是 UTF-16 码元，emoji 等非 BMP 字符写成
+                // 代理对（\uD83C\uDFAC）。逐半编码会得到 CESU-8（响应体非法 UTF-8），
+                // 这里合并成单个码点；孤立代理项按 U+FFFD 替换，绝不产出非法字节。
+                if (cp >= 0xD800 && cp <= 0xDBFF && pos + 6 <= body.size() &&
+                    body[pos] == '\\' && body[pos + 1] == 'u') {
+                    unsigned int low = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        const char hex = body[pos + 2 + i];
+                        low <<= 4;
+                        if (hex >= '0' && hex <= '9') low |= static_cast<unsigned>(hex - '0');
+                        else if (hex >= 'a' && hex <= 'f') low |= static_cast<unsigned>(hex - 'a' + 10);
+                        else if (hex >= 'A' && hex <= 'F') low |= static_cast<unsigned>(hex - 'A' + 10);
+                    }
+                    if (low >= 0xDC00 && low <= 0xDFFF) {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                        pos += 6;
+                    } else {
+                        cp = 0xFFFD;
+                    }
+                } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+                    cp = 0xFFFD;
+                }
                 out += EncodeUtf8(cp);
                 break;
             }
@@ -1752,7 +1774,82 @@ void Api::DropUnplayableVideos(std::vector<Video>* videos) const {
     *videos = std::move(playable);
 }
 
+/// @brief 封禁闸门豁免：登录/注册是「换取新身份」，健康检查必须始终可达；
+///        静态文件由 HandleRequest 在 Router 之后处理，本来就不经过本闸门。
+bool BanGateExempt(std::string_view path) {
+    return path == "/api/auth/login" || path == "/api/auth/register" ||
+           path == "/healthz";
+}
+
+/// @brief 从 Authorization 头解析 token payload 的 uid（**不验签**）。
+/// @details 仅用于识别「已被封禁/注销的账号所持旧 token」：ban 时
+///          RevokeUserTokens 使 token 先于 status 检查失效，若不再解析 uid，
+///          旧 token 只能得到 401，无法给出明确的 403 封禁文案。
+///          该结果**绝不用于授权**（授权仍由 handler 的 Authenticate 决定）。
+std::int64_t TokenPayloadUserId(std::string_view authorization) {
+    constexpr std::string_view kPrefix = "Bearer ";
+    if (authorization.size() <= kPrefix.size() ||
+        authorization.substr(0, kPrefix.size()) != kPrefix) {
+        return 0;
+    }
+    std::string_view token = authorization.substr(kPrefix.size());
+    const auto dot = token.rfind('.');
+    if (dot == std::string_view::npos || dot == 0) {
+        return 0;
+    }
+    const std::string payload = Base64UrlDecode(token.substr(0, dot));
+    const auto bar = payload.find('|');
+    if (bar == std::string::npos || bar == 0) {
+        return 0;
+    }
+    const std::string uid_text = payload.substr(0, bar);
+    char* end = nullptr;
+    const long long uid = std::strtoll(uid_text.c_str(), &end, 10);
+    if (end == uid_text.c_str() || *end != '\0' || uid <= 0) {
+        return 0;
+    }
+    return static_cast<std::int64_t>(uid);
+}
+
 void Api::Register(Router& router) {
+    // P1（H52）：封禁账号统一闸门。banned/deleted 用户即使持有旧 token，
+    // 任何接口（含只读 feed/详情等带 token 请求）都返回 403；匿名请求不受影响
+    // （仍按游客口径可读），与「/api/feed 匿名可读」的既有语义区分开。
+    // 集中在此包装，避免 118 条路由各自漏检。
+    auto route_add = [this, &router](http::Method method, std::string pattern,
+                                     Handler handler) {
+        router.Add(method, std::move(pattern),
+                   [this, handler = std::move(handler)](
+                       const http::Request& request,
+                       const PathParams& params) -> http::Response {
+                       const std::string authorization =
+                           Header(request, "authorization");
+                       if (!authorization.empty() &&
+                           !BanGateExempt(request.path_view())) {
+                           const auto view = m_auth.Authenticate(authorization);
+                           // 验签成功用 uid；失败则解析 payload 的 uid（banned 旧
+                           // token 已被 RevokeUserTokens 吊销，需要仍返回 403）。
+                           const std::int64_t uid =
+                               view ? view->user_id
+                                    : TokenPayloadUserId(authorization);
+                           if (uid > 0) {
+                               const auto user = dao().GetUser(uid);
+                               if (!user || user->status != "active") {
+                                   const bool deleted =
+                                       user && user->status == "deleted";
+                                   return ErrorJson(
+                                       http::Status::Forbidden,
+                                       deleted ? "account_deleted"
+                                               : "account_banned",
+                                       deleted ? "账号已注销，无法继续操作"
+                                               : "账号已被封禁，如有疑问请联系管理员");
+                               }
+                           }
+                       }
+                       return handler(request, params);
+                   });
+    };
+
     // 本轮（C）：幂等补齐账号安全/隐私/运营所需列与表（启动时执行一次）。
     {
         std::string schema_error;
@@ -1796,11 +1893,11 @@ void Api::Register(Router& router) {
 
     // ---------------- 基础/只读 ----------------
 
-    router.Add(http::Method::Get, "/healthz", [](const http::Request&, const PathParams&) {
+    route_add(http::Method::Get, "/healthz", [](const http::Request&, const PathParams&) {
         return Json(http::Status::Ok, "{\"status\":\"ok\"}");
     });
 
-    router.Add(http::Method::Get, "/readyz", [this](const http::Request&, const PathParams&) {
+    route_add(http::Method::Get, "/readyz", [this](const http::Request&, const PathParams&) {
         const Counts counts = dao().Stats();
         const bool ready = counts.users > 0 && counts.videos > 0;
         return Json(ready ? http::Status::Ok : http::Status::ServiceUnavailable,
@@ -1809,7 +1906,7 @@ void Api::Register(Router& router) {
                         ",\"videos\":" + std::to_string(counts.videos) + "}");
     });
 
-    router.Add(http::Method::Get, "/api/stats", [this](const http::Request&, const PathParams&) {
+    route_add(http::Method::Get, "/api/stats", [this](const http::Request&, const PathParams&) {
         const Counts c = dao().Stats();
         return Json(http::Status::Ok,
                     "{\"users\":" + std::to_string(c.users) +
@@ -1823,13 +1920,13 @@ void Api::Register(Router& router) {
                         ",\"notifications\":" + std::to_string(c.notifications) + "}");
     });
 
-    router.Add(http::Method::Get, "/api/users", [this](const http::Request& request, const PathParams&) {
+    route_add(http::Method::Get, "/api/users", [this](const http::Request& request, const PathParams&) {
         const int limit = static_cast<int>(QueryInt(request, "limit", 30));
         const int offset = static_cast<int>(QueryInt(request, "offset", 0));
         return Json(http::Status::Ok, ListJson(dao().ListUsers(limit, offset)));
     });
 
-    router.Add(http::Method::Get, "/api/users/:id", [this](const http::Request& request, const PathParams& params) {
+    route_add(http::Method::Get, "/api/users/:id", [this](const http::Request& request, const PathParams& params) {
         const auto user = dao().GetUser(ParamInt(params, "id"));
         if (!user) {
             return ErrorJson(http::Status::NotFound, "user_not_found");
@@ -1849,12 +1946,12 @@ void Api::Register(Router& router) {
         return Json(http::Status::Ok, body);
     });
 
-    router.Add(http::Method::Get, "/api/tags", [this](const http::Request& request, const PathParams&) {
+    route_add(http::Method::Get, "/api/tags", [this](const http::Request& request, const PathParams&) {
         return Json(http::Status::Ok,
                     ListJson(dao().ListTags(static_cast<int>(QueryInt(request, "limit", 50)))));
     });
 
-    router.Add(http::Method::Get, "/api/videos", [this](const http::Request& request, const PathParams&) {
+    route_add(http::Method::Get, "/api/videos", [this](const http::Request& request, const PathParams&) {
         const int limit = static_cast<int>(QueryInt(request, "limit", 20));
         const auto before = QueryInt(request, "before_id", 0);
         std::vector<Video> videos = dao().ListVideos(limit, before);
@@ -1862,7 +1959,7 @@ void Api::Register(Router& router) {
         return Json(http::Status::Ok, VideoListJson(videos));
     });
 
-    router.Add(http::Method::Get, "/api/feed", [this](const http::Request& request,
+    route_add(http::Method::Get, "/api/feed", [this](const http::Request& request,
                                                       const PathParams&) {
         const std::string tab = LowerAscii(Trim(request.query_value("tab")));
         const int limit = std::max(
@@ -1942,7 +2039,7 @@ void Api::Register(Router& router) {
         }
     });
 
-    router.Add(http::Method::Get, "/api/search", [this](const http::Request& request,
+    route_add(http::Method::Get, "/api/search", [this](const http::Request& request,
                                                         const PathParams&) {
         std::int64_t viewer_id = 0;
         if (const auto auth =
@@ -2111,7 +2208,7 @@ void Api::Register(Router& router) {
         return Json(http::Status::Ok, body);
     });
 
-    router.Add(http::Method::Get, "/api/search/hot", [this](const http::Request& request,
+    route_add(http::Method::Get, "/api/search/hot", [this](const http::Request& request,
                                                             const PathParams&) {
         std::int64_t viewer_id = 0;
         if (const auto auth =
@@ -2153,7 +2250,7 @@ void Api::Register(Router& router) {
         return Json(http::Status::Ok, body);
     });
 
-    router.Add(http::Method::Get, "/api/search/suggest",
+    route_add(http::Method::Get, "/api/search/suggest",
                [this](const http::Request& request, const PathParams&) {
                    std::int64_t viewer_id = 0;
                    if (const auto auth = m_auth.Authenticate(
@@ -2181,7 +2278,7 @@ void Api::Register(Router& router) {
                                    SuggestionsJson(items) + "}");
                });
 
-    router.Add(http::Method::Get, "/api/videos/:id", [this](const http::Request& request, const PathParams& params) {
+    route_add(http::Method::Get, "/api/videos/:id", [this](const http::Request& request, const PathParams& params) {
         const auto video = dao().GetVideo(ParamInt(params, "id"));
         if (!video || video->status == "deleted") {
             return ErrorJson(http::Status::NotFound, "video_not_found");
@@ -2218,7 +2315,7 @@ void Api::Register(Router& router) {
         return Json(http::Status::Ok, detail);
     });
 
-    router.Add(http::Method::Get, "/api/videos/:id/comments",
+    route_add(http::Method::Get, "/api/videos/:id/comments",
                [this](const http::Request& request, const PathParams& params) {
                    const int limit = static_cast<int>(QueryInt(request, "limit", 50));
                    const std::int64_t video_id = ParamInt(params, "id");
@@ -2282,7 +2379,7 @@ void Api::Register(Router& router) {
     // 与直播弹幕（/api/live/:id/messages）分开：视频弹幕按视频内时间点 time_ms
     // 回放，after_id 只用于增量同步，不参与播放时序。
 
-    router.Add(http::Method::Get, "/api/videos/:id/danmaku",
+    route_add(http::Method::Get, "/api/videos/:id/danmaku",
                [this](const http::Request& request, const PathParams& params) {
                    const std::int64_t video_id = ParamInt(params, "id");
                    const std::int64_t after_id = QueryInt(request, "after_id", 0);
@@ -2309,7 +2406,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, body);
                });
 
-    router.Add(http::Method::Post, "/api/videos/:id/danmaku",
+    route_add(http::Method::Post, "/api/videos/:id/danmaku",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth =
                        m_auth.Authenticate(Header(request, "authorization"));
@@ -2387,7 +2484,7 @@ void Api::Register(Router& router) {
     // ---------------- 创作者数据中心（H46） ----------------
     // 必须注册在 /api/users/:id/stats 之前：Router 先命中者生效，否则 "me" 会被
     // 当成用户 id 解析（404）。
-    router.Add(http::Method::Get, "/api/users/me/stats",
+    route_add(http::Method::Get, "/api/users/me/stats",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth =
                        m_auth.Authenticate(Header(request, "authorization"));
@@ -2428,7 +2525,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, std::move(body));
                });
 
-    router.Add(http::Method::Get, "/api/users/:id/stats", [this](const http::Request&, const PathParams& params) {
+    route_add(http::Method::Get, "/api/users/:id/stats", [this](const http::Request&, const PathParams& params) {
         const auto user_id = ParamInt(params, "id");
         if (!dao().GetUser(user_id)) {
             return ErrorJson(http::Status::NotFound, "user_not_found");
@@ -2444,7 +2541,7 @@ void Api::Register(Router& router) {
 
     // ---------------- 鉴权（S9） ----------------
 
-    router.Add(http::Method::Post, "/api/auth/register",
+    route_add(http::Method::Post, "/api/auth/register",
                [this](const http::Request& request, const PathParams&) {
                    const auto limit = m_auth.AllowRegister(ClientKey(request));
                    if (!limit.allowed) {
@@ -2491,7 +2588,7 @@ void Api::Register(Router& router) {
                                    (user ? ToJson(*user) : std::string("null")) + "}");
                });
 
-    router.Add(http::Method::Post, "/api/auth/login",
+    route_add(http::Method::Post, "/api/auth/login",
                [this](const http::Request& request, const PathParams&) {
                    const auto limit = m_auth.AllowLogin(ClientKey(request));
                    if (!limit.allowed) {
@@ -2560,7 +2657,7 @@ void Api::Register(Router& router) {
                                    "\",\"unusual_login\":" + unusual + "}");
                });
 
-    router.Add(http::Method::Post, "/api/auth/logout",
+    route_add(http::Method::Post, "/api/auth/logout",
                [this](const http::Request& request, const PathParams&) {
                    const std::string header = Header(request, "authorization");
                    const auto view = m_auth.Authenticate(header);
@@ -2572,7 +2669,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, "{\"ok\":true}");
                });
 
-    router.Add(http::Method::Get, "/api/auth/me",
+    route_add(http::Method::Get, "/api/auth/me",
                [this](const http::Request& request, const PathParams&) {
                    const auto view = m_auth.Authenticate(Header(request, "authorization"));
                    if (!view) {
@@ -2591,7 +2688,7 @@ void Api::Register(Router& router) {
 
     // ---------------- 上传 / 草稿 / 发布（S4.2 + S6.2） ----------------
 
-    router.Add(http::Method::Post, "/api/videos",
+    route_add(http::Method::Post, "/api/videos",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -2779,7 +2876,7 @@ void Api::Register(Router& router) {
                                std::move(body));
                });
 
-    router.Add(http::Method::Post, "/api/videos/draft",
+    route_add(http::Method::Post, "/api/videos/draft",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -2820,7 +2917,7 @@ void Api::Register(Router& router) {
                                "{\"video\":" + VideoJson(*created, false) + "}");
                });
 
-    router.Add(http::Method::Post, "/api/videos/:id/publish",
+    route_add(http::Method::Post, "/api/videos/:id/publish",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -2847,7 +2944,7 @@ void Api::Register(Router& router) {
 
     // ---------------- 转码任务状态 + 分片上传（S6.3 / 500MB） ----------------
 
-    router.Add(http::Method::Get, "/api/transcode/queue",
+    route_add(http::Method::Get, "/api/transcode/queue",
                [this](const http::Request&, const PathParams&) {
                    if (m_queue == nullptr) {
                        return Json(http::Status::Ok,
@@ -2869,7 +2966,7 @@ void Api::Register(Router& router) {
                });
 
     // 转码进度/状态：先查内存任务快照，查不到回落 DB 的 transcode_status。
-    router.Add(http::Method::Get, "/api/videos/:id/status",
+    route_add(http::Method::Get, "/api/videos/:id/status",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -2910,7 +3007,7 @@ void Api::Register(Router& router) {
                });
 
     // 分片上传 1/4：创建会话（客户端切 ≤8 MiB 分片，绕开 bento body 上限）。
-    router.Add(http::Method::Post, "/api/videos/uploads",
+    route_add(http::Method::Post, "/api/videos/uploads",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -2978,7 +3075,7 @@ void Api::Register(Router& router) {
                });
 
     // 分片上传 2/4：写一个分片（body 是原始二进制，≤8 MiB）。
-    router.Add(http::Method::Put, "/api/videos/uploads/:id/parts/:index",
+    route_add(http::Method::Put, "/api/videos/uploads/:id/parts/:index",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3028,7 +3125,7 @@ void Api::Register(Router& router) {
                });
 
     // 分片上传 3/4：按序拼接（64 KiB 缓冲，不整文件进内存）+ 入队转码。
-    router.Add(http::Method::Post, "/api/videos/uploads/:id/complete",
+    route_add(http::Method::Post, "/api/videos/uploads/:id/complete",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3194,7 +3291,7 @@ void Api::Register(Router& router) {
                });
 
     // 分片上传 4/4：取消并清理会话。
-    router.Add(http::Method::Delete, "/api/videos/uploads/:id",
+    route_add(http::Method::Delete, "/api/videos/uploads/:id",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3222,7 +3319,7 @@ void Api::Register(Router& router) {
 
     // ---------------- 评论（S4.1 + 敏感词） ----------------
 
-    router.Add(http::Method::Post, "/api/videos/:id/comments",
+    route_add(http::Method::Post, "/api/videos/:id/comments",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3297,7 +3394,7 @@ void Api::Register(Router& router) {
 
     // ---------------- 收藏（S4.1 幂等） ----------------
 
-    router.Add(http::Method::Post, "/api/videos/:id/favorite",
+    route_add(http::Method::Post, "/api/videos/:id/favorite",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3324,7 +3421,7 @@ void Api::Register(Router& router) {
                                    "}");
                });
 
-    router.Add(http::Method::Delete, "/api/videos/:id/favorite",
+    route_add(http::Method::Delete, "/api/videos/:id/favorite",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3350,7 +3447,7 @@ void Api::Register(Router& router) {
                                    "}");
                });
 
-    router.Add(http::Method::Get, "/api/users/me/favorites",
+    route_add(http::Method::Get, "/api/users/me/favorites",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3367,7 +3464,7 @@ void Api::Register(Router& router) {
     // 语义：合集 = 多视频 + 顺序 + 标题/描述的公开陈列；收藏 = 单视频布尔。
     // 读接口匿名可访问（他人主页只读）；写接口要求登录且必须是合集 owner。
 
-    router.Add(http::Method::Get, "/api/collections",
+    route_add(http::Method::Get, "/api/collections",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth =
                        m_auth.Authenticate(Header(request, "authorization"));
@@ -3379,7 +3476,10 @@ void Api::Register(Router& router) {
                        return ErrorJson(http::Status::BadRequest, "invalid_user",
                                         "缺少 user_id");
                    }
-                   const auto items = dao().ListCollections(user_id);
+                   const std::int64_t viewer_id =
+                       auth ? auth->user_id : 0;
+                   const auto items =
+                       dao().ListCollections(user_id, viewer_id);
                    std::string body = "{\"count\":" +
                                       std::to_string(items.size()) +
                                       ",\"user_id\":" + std::to_string(user_id) +
@@ -3394,7 +3494,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, std::move(body));
                });
 
-    router.Add(http::Method::Post, "/api/collections",
+    route_add(http::Method::Post, "/api/collections",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth =
                        m_auth.Authenticate(Header(request, "authorization"));
@@ -3435,20 +3535,23 @@ void Api::Register(Router& router) {
                                    "}");
                });
 
-    router.Add(http::Method::Get, "/api/collections/:id",
+    route_add(http::Method::Get, "/api/collections/:id",
                [this](const http::Request& request, const PathParams& params) {
                    const std::int64_t collection_id = ParamInt(params, "id");
-                   const auto collection = dao().GetCollection(collection_id);
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   const std::int64_t viewer_id =
+                       auth ? auth->user_id : 0;
+                   const auto collection =
+                       dao().GetCollection(collection_id, viewer_id);
                    if (!collection) {
                        return ErrorJson(http::Status::NotFound,
                                         "collection_not_found", "合集不存在");
                    }
-                   const auto auth =
-                       m_auth.Authenticate(Header(request, "authorization"));
                    const bool is_owner =
                        auth && auth->user_id == collection->user_id;
                    const auto videos =
-                       dao().ListCollectionVideos(collection_id);
+                       dao().ListCollectionVideos(collection_id, viewer_id);
                    const auto owner = dao().GetUser(collection->user_id);
                    std::string body = "{\"collection\":" +
                                       CollectionJson(*collection) +
@@ -3469,7 +3572,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, std::move(body));
                });
 
-    router.Add(http::Method::Post, "/api/collections/:id/videos",
+    route_add(http::Method::Post, "/api/collections/:id/videos",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth =
                        m_auth.Authenticate(Header(request, "authorization"));
@@ -3477,7 +3580,8 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const std::int64_t collection_id = ParamInt(params, "id");
-                   const auto collection = dao().GetCollection(collection_id);
+                   const auto collection =
+                       dao().GetCollection(collection_id, auth->user_id);
                    if (!collection) {
                        return ErrorJson(http::Status::NotFound,
                                         "collection_not_found", "合集不存在");
@@ -3505,7 +3609,8 @@ void Api::Register(Router& router) {
                                         error.empty() ? "add_failed" : error,
                                         "");
                    }
-                   const auto fresh = dao().GetCollection(collection_id);
+                   const auto fresh =
+                       dao().GetCollection(collection_id, auth->user_id);
                    return Json(
                        http::Status::Ok,
                        "{\"ok\":true,\"added\":" +
@@ -3516,7 +3621,7 @@ void Api::Register(Router& router) {
                            "}");
                });
 
-    router.Add(http::Method::Delete,
+    route_add(http::Method::Delete,
                "/api/collections/:id/videos/:video_id",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth =
@@ -3525,7 +3630,8 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const std::int64_t collection_id = ParamInt(params, "id");
-                   const auto collection = dao().GetCollection(collection_id);
+                   const auto collection =
+                       dao().GetCollection(collection_id, auth->user_id);
                    if (!collection) {
                        return ErrorJson(http::Status::NotFound,
                                         "collection_not_found", "合集不存在");
@@ -3542,7 +3648,8 @@ void Api::Register(Router& router) {
                        return ErrorJson(http::Status::InternalError,
                                         "remove_failed", error);
                    }
-                   const auto fresh = dao().GetCollection(collection_id);
+                   const auto fresh =
+                       dao().GetCollection(collection_id, auth->user_id);
                    return Json(
                        http::Status::Ok,
                        "{\"ok\":true,\"removed\":" +
@@ -3555,7 +3662,7 @@ void Api::Register(Router& router) {
 
     // H49：删除合集（H48 的 P2 缺口——空合集无法删除）。仅 owner；
     // 同事务先删 collection_videos 再删 collections，返回 {deleted:true}。
-    router.Add(http::Method::Delete, "/api/collections/:id",
+    route_add(http::Method::Delete, "/api/collections/:id",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth =
                        m_auth.Authenticate(Header(request, "authorization"));
@@ -3586,7 +3693,7 @@ void Api::Register(Router& router) {
 
     // ---------------- 通知已读 ----------------
 
-    router.Add(http::Method::Get, "/api/notifications",
+    route_add(http::Method::Get, "/api/notifications",
                [this](const http::Request& request, const PathParams&) {
                    std::int64_t user_id = QueryInt(request, "user_id", 0);
                    if (auto auth = m_auth.Authenticate(Header(request, "authorization"))) {
@@ -3622,7 +3729,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, body);
                });
 
-    router.Add(http::Method::Post, "/api/notifications/read-all",
+    route_add(http::Method::Post, "/api/notifications/read-all",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3638,7 +3745,7 @@ void Api::Register(Router& router) {
                                    ",\"unread\":0}");
                });
 
-    router.Add(http::Method::Post, "/api/notifications/:id/read",
+    route_add(http::Method::Post, "/api/notifications/:id/read",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3658,7 +3765,7 @@ void Api::Register(Router& router) {
 
     // ---------------- 资料编辑（S9.2 只能改自己） ----------------
 
-    router.Add(http::Method::Patch, "/api/users/me",
+    route_add(http::Method::Patch, "/api/users/me",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3708,7 +3815,7 @@ void Api::Register(Router& router) {
 
     // ---------------- 点赞/关注（改为必须登录） ----------------
 
-    router.Add(http::Method::Post, "/api/videos/:id/like",
+    route_add(http::Method::Post, "/api/videos/:id/like",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3729,7 +3836,7 @@ void Api::Register(Router& router) {
                                    (video ? std::to_string(video->like_count) : "null") + "}");
                });
 
-    router.Add(http::Method::Delete, "/api/videos/:id/like",
+    route_add(http::Method::Delete, "/api/videos/:id/like",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3750,7 +3857,7 @@ void Api::Register(Router& router) {
                                    (video ? std::to_string(video->like_count) : "null") + "}");
                });
 
-    router.Add(http::Method::Post, "/api/users/:id/follow",
+    route_add(http::Method::Post, "/api/users/:id/follow",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3778,7 +3885,7 @@ void Api::Register(Router& router) {
 
     // BUG-2：取消关注（幂等）。与 POST /api/users/:id/follow 对称，
     // 供前端「已关注」按钮点击后真正删除 follows 行。
-    router.Add(http::Method::Delete, "/api/users/:id/follow",
+    route_add(http::Method::Delete, "/api/users/:id/follow",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3806,7 +3913,7 @@ void Api::Register(Router& router) {
 
     // ================= 本轮（C）：1.4 账号安全 / 1.5 注销 =================
 
-    router.Add(http::Method::Put, "/api/auth/password",
+    route_add(http::Method::Put, "/api/auth/password",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3854,7 +3961,7 @@ void Api::Register(Router& router) {
                                "{\"ok\":true,\"reauth_required\":true}");
                });
 
-    router.Add(http::Method::Post, "/api/auth/logout-all",
+    route_add(http::Method::Post, "/api/auth/logout-all",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3868,7 +3975,7 @@ void Api::Register(Router& router) {
                                "\"reauth_required\":true}");
                });
 
-    router.Add(http::Method::Post, "/api/auth/delete-account",
+    route_add(http::Method::Post, "/api/auth/delete-account",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3907,7 +4014,7 @@ void Api::Register(Router& router) {
 
     // ================= 本轮（C）：7.2–7.5 隐私 =================
 
-    router.Add(http::Method::Get, "/api/users/me/privacy",
+    route_add(http::Method::Get, "/api/users/me/privacy",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3921,7 +4028,7 @@ void Api::Register(Router& router) {
                                "{\"privacy\":" + PrivacyJson(privacy) + "}");
                });
 
-    router.Add(http::Method::Put, "/api/users/me/privacy",
+    route_add(http::Method::Put, "/api/users/me/privacy",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3963,7 +4070,7 @@ void Api::Register(Router& router) {
                                "{\"ok\":true,\"privacy\":" + PrivacyJson(privacy) + "}");
                });
 
-    router.Add(http::Method::Put, "/api/videos/:id/pin",
+    route_add(http::Method::Put, "/api/videos/:id/pin",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -3989,7 +4096,7 @@ void Api::Register(Router& router) {
                                    (pinned ? "true" : "false") + "}");
                });
 
-    router.Add(http::Method::Put, "/api/videos/:id/visibility",
+    route_add(http::Method::Put, "/api/videos/:id/visibility",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4018,7 +4125,7 @@ void Api::Register(Router& router) {
                                    JsonEscape(visibility) + "\"}");
                });
 
-    router.Add(http::Method::Get, "/api/users/:id/videos",
+    route_add(http::Method::Get, "/api/users/:id/videos",
                [this](const http::Request& request, const PathParams& params) {
                    const auto user_id = ParamInt(params, "id");
                    if (!dao().GetUser(user_id)) {
@@ -4042,7 +4149,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, std::move(body));
                });
 
-    router.Add(http::Method::Get, "/api/users/:id/likes",
+    route_add(http::Method::Get, "/api/users/:id/likes",
                [this](const http::Request& request, const PathParams& params) {
                    const auto user_id = ParamInt(params, "id");
                    Dao::PrivacySettings privacy;
@@ -4071,7 +4178,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, std::move(body));
                });
 
-    router.Add(http::Method::Get, "/api/users/:id/followers",
+    route_add(http::Method::Get, "/api/users/:id/followers",
                [this](const http::Request& request, const PathParams& params) {
                    const auto user_id = ParamInt(params, "id");
                    if (!dao().GetUser(user_id)) {
@@ -4083,7 +4190,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, ListJson(users));
                });
 
-    router.Add(http::Method::Get, "/api/users/:id/following",
+    route_add(http::Method::Get, "/api/users/:id/following",
                [this](const http::Request& request, const PathParams& params) {
                    const auto user_id = ParamInt(params, "id");
                    if (!dao().GetUser(user_id)) {
@@ -4095,7 +4202,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, ListJson(users));
                });
 
-    router.Add(http::Method::Delete, "/api/users/me/followers/:id",
+    route_add(http::Method::Delete, "/api/users/me/followers/:id",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4121,7 +4228,7 @@ void Api::Register(Router& router) {
 
     // ================= 本轮（C）：10.1–10.5 运营后台 =================
 
-    router.Add(http::Method::Get, "/api/admin/users",
+    route_add(http::Method::Get, "/api/admin/users",
                [this](const http::Request& request, const PathParams&) {
                    std::optional<TokenView> admin;
                    http::Response denied;
@@ -4148,7 +4255,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, std::move(body));
                });
 
-    router.Add(http::Method::Post, "/api/admin/users/:id/ban",
+    route_add(http::Method::Post, "/api/admin/users/:id/ban",
                [this](const http::Request& request, const PathParams& params) {
                    std::optional<TokenView> admin;
                    http::Response denied;
@@ -4175,6 +4282,11 @@ void Api::Register(Router& router) {
                                             &error)) {
                        return ErrorJson(http::Status::InternalError, "ban_failed", error);
                    }
+                   if (banned) {
+                       // P1（H52）：封禁立即吊销该用户全部 token（epoch 递增），
+                       // 旧 token 不再可用；解封后需重新登录，无法复活旧 token。
+                       m_auth.RevokeUserTokens(target);
+                   }
                    dao().AddAuditLog(admin->user_id,
                                      banned ? "ban_user" : "unban_user", "user",
                                      target, reason);
@@ -4184,7 +4296,7 @@ void Api::Register(Router& router) {
                                    (banned ? "banned" : "active") + "\"}");
                });
 
-    router.Add(http::Method::Get, "/api/admin/videos",
+    route_add(http::Method::Get, "/api/admin/videos",
                [this](const http::Request& request, const PathParams&) {
                    std::optional<TokenView> admin;
                    http::Response denied;
@@ -4214,7 +4326,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, std::move(body));
                });
 
-    router.Add(http::Method::Post, "/api/admin/videos/:id/take-down",
+    route_add(http::Method::Post, "/api/admin/videos/:id/take-down",
                [this](const http::Request& request, const PathParams& params) {
                    std::optional<TokenView> admin;
                    http::Response denied;
@@ -4238,7 +4350,7 @@ void Api::Register(Router& router) {
                                    (down ? "true" : "false") + "}");
                });
 
-    router.Add(http::Method::Get, "/api/admin/stats",
+    route_add(http::Method::Get, "/api/admin/stats",
                [this](const http::Request& request, const PathParams&) {
                    std::optional<TokenView> admin;
                    http::Response denied;
@@ -4250,7 +4362,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, StatsJson(stats, daily));
                });
 
-    router.Add(http::Method::Get, "/api/admin/audit",
+    route_add(http::Method::Get, "/api/admin/audit",
                [this](const http::Request& request, const PathParams&) {
                    std::optional<TokenView> admin;
                    http::Response denied;
@@ -4275,7 +4387,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, std::move(body));
                });
 
-    router.Add(http::Method::Post, "/api/events",
+    route_add(http::Method::Post, "/api/events",
                [this](const http::Request& request, const PathParams&) {
                    const std::string event = Trim(JsonField(request.body, "event"));
                    const std::string target = Trim(JsonField(request.body, "target"));
@@ -4327,7 +4439,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Created, std::move(body));
                });
 
-    router.Add(http::Method::Get, "/api/ab/variant",
+    route_add(http::Method::Get, "/api/ab/variant",
                [this](const http::Request& request, const PathParams&) {
                    std::string key;
                    if (const auto auth =
@@ -4350,7 +4462,7 @@ void Api::Register(Router& router) {
 
     // ================= 本轮：2.6 编辑/删除/回收站 =================
 
-    router.Add(http::Method::Patch, "/api/videos/:id",
+    route_add(http::Method::Patch, "/api/videos/:id",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4419,7 +4531,7 @@ void Api::Register(Router& router) {
                                             : std::string("null")) + "}");
                });
 
-    router.Add(http::Method::Delete, "/api/videos/:id",
+    route_add(http::Method::Delete, "/api/videos/:id",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4449,7 +4561,7 @@ void Api::Register(Router& router) {
                                    ",\"recycle_days\":7}");
                });
 
-    router.Add(http::Method::Post, "/api/videos/:id/restore",
+    route_add(http::Method::Post, "/api/videos/:id/restore",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4475,7 +4587,7 @@ void Api::Register(Router& router) {
                                           : std::string("null")) + "}");
                });
 
-    router.Add(http::Method::Get, "/api/users/me/recycle-bin",
+    route_add(http::Method::Get, "/api/users/me/recycle-bin",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4487,7 +4599,7 @@ void Api::Register(Router& router) {
                });
 
     // H40：草稿箱。只按 token 本人查询，不接受 user_id 参数，避免越权读他人草稿。
-    router.Add(http::Method::Get, "/api/users/me/drafts",
+    route_add(http::Method::Get, "/api/users/me/drafts",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4509,7 +4621,7 @@ void Api::Register(Router& router) {
 
     // ================= 6.3 私信 =================
 
-    router.Add(http::Method::Post, "/api/messages",
+    route_add(http::Method::Post, "/api/messages",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4545,7 +4657,7 @@ void Api::Register(Router& router) {
                                    DirectMessageJson(*message) + "}");
                });
 
-    router.Add(http::Method::Get, "/api/messages/conversations",
+    route_add(http::Method::Get, "/api/messages/conversations",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4567,7 +4679,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, body);
                });
 
-    router.Add(http::Method::Get, "/api/messages/:user_id",
+    route_add(http::Method::Get, "/api/messages/:user_id",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4604,7 +4716,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, body);
                });
 
-    router.Add(http::Method::Post, "/api/messages/:user_id/read",
+    route_add(http::Method::Post, "/api/messages/:user_id/read",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4621,7 +4733,7 @@ void Api::Register(Router& router) {
 
     // ================= 6.5 直播（L1 MVP：房间 + 弹幕 + 开播状态） =================
 
-    router.Add(http::Method::Get, "/api/live/rooms",
+    route_add(http::Method::Get, "/api/live/rooms",
                [this](const http::Request& request, const PathParams&) {
                    int limit = static_cast<int>(QueryInt(request, "limit", 20));
                    if (limit < 1) limit = 1;
@@ -4648,7 +4760,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, std::move(body));
                });
 
-    router.Add(http::Method::Post, "/api/live/rooms",
+    route_add(http::Method::Post, "/api/live/rooms",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth =
                        m_auth.Authenticate(Header(request, "authorization"));
@@ -4676,7 +4788,7 @@ void Api::Register(Router& router) {
                                    "}");
                });
 
-    router.Add(http::Method::Post, "/api/live/:id/end",
+    route_add(http::Method::Post, "/api/live/:id/end",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth =
                        m_auth.Authenticate(Header(request, "authorization"));
@@ -4724,7 +4836,7 @@ void Api::Register(Router& router) {
     // 查询/列表时把超过 100 分钟（6000s）没有心跳的 live 场次惰性标记为 ended。
     // 注意：刷新/关页/断网不结束直播，只有主播主动 end 或超时才结束。
     // 只有本场主播可以刷新：非主播 403、房间不存在 404、已结束 409。
-    router.Add(http::Method::Post, "/api/live/:id/heartbeat",
+    route_add(http::Method::Post, "/api/live/:id/heartbeat",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth =
                        m_auth.Authenticate(Header(request, "authorization"));
@@ -4749,7 +4861,7 @@ void Api::Register(Router& router) {
                });
 
     // 观众心跳（L2）：同用户重复 join 只刷新 last_seen，不增计数。
-    router.Add(http::Method::Post, "/api/live/:id/join",
+    route_add(http::Method::Post, "/api/live/:id/join",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth =
                        m_auth.Authenticate(Header(request, "authorization"));
@@ -4775,7 +4887,7 @@ void Api::Register(Router& router) {
                                    "}");
                });
 
-    router.Add(http::Method::Get, "/api/live/:id",
+    route_add(http::Method::Get, "/api/live/:id",
                [this](const http::Request&, const PathParams& params) {
                    const auto session = dao().GetLiveSession(ParamInt(params, "id"));
                    if (!session) {
@@ -4786,7 +4898,7 @@ void Api::Register(Router& router) {
 
     // 在线列表（L4）：60s 窗口内活跃观众，供房间页头像条与「查看全部」弹层使用。
     // 直播已结束的房间返回空列表（200），房间不存在才 404，避免观众页轮询报错。
-    router.Add(http::Method::Get, "/api/live/:id/viewers",
+    route_add(http::Method::Get, "/api/live/:id/viewers",
                [this](const http::Request& request, const PathParams& params) {
                    const std::int64_t session_id = ParamInt(params, "id");
                    const auto session = dao().GetLiveSession(session_id);
@@ -4813,7 +4925,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, body);
                });
 
-    router.Add(http::Method::Get, "/api/live/:id/messages",
+    route_add(http::Method::Get, "/api/live/:id/messages",
                [this](const http::Request& request, const PathParams& params) {
                    const std::int64_t session_id = ParamInt(params, "id");
                    const std::int64_t after_id = QueryInt(request, "after_id", 0);
@@ -4830,7 +4942,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, body);
                });
 
-    router.Add(http::Method::Post, "/api/live/:id/messages",
+    route_add(http::Method::Post, "/api/live/:id/messages",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth =
                        m_auth.Authenticate(Header(request, "authorization"));
@@ -4865,7 +4977,7 @@ void Api::Register(Router& router) {
 
     // ================= 6.4 免打扰（只存储 + 查询） =================
 
-    router.Add(http::Method::Get, "/api/users/me/notifications",
+    route_add(http::Method::Get, "/api/users/me/notifications",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4876,7 +4988,7 @@ void Api::Register(Router& router) {
                                    dao().GetNotificationSettings(auth->user_id)));
                });
 
-    router.Add(http::Method::Put, "/api/users/me/notifications",
+    route_add(http::Method::Put, "/api/users/me/notifications",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4913,7 +5025,7 @@ void Api::Register(Router& router) {
 
     // ================= 9.2 人审队列（仅管理员） =================
 
-    router.Add(http::Method::Get, "/api/admin/whoami",
+    route_add(http::Method::Get, "/api/admin/whoami",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4930,7 +5042,7 @@ void Api::Register(Router& router) {
                                    "\"}");
                });
 
-    router.Add(http::Method::Get, "/api/admin/review/queue",
+    route_add(http::Method::Get, "/api/admin/review/queue",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4961,7 +5073,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, body);
                });
 
-    router.Add(http::Method::Get, "/api/admin/review/reasons",
+    route_add(http::Method::Get, "/api/admin/review/reasons",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -4986,7 +5098,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, body);
                });
 
-    router.Add(http::Method::Post, "/api/admin/review/:id/approve",
+    route_add(http::Method::Post, "/api/admin/review/:id/approve",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5011,7 +5123,7 @@ void Api::Register(Router& router) {
                                          : std::string("null")) + "}");
                });
 
-    router.Add(http::Method::Post, "/api/admin/review/:id/reject",
+    route_add(http::Method::Post, "/api/admin/review/:id/reject",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5047,7 +5159,7 @@ void Api::Register(Router& router) {
 
     // ================= 9.3 举报 + 回执 =================
 
-    router.Add(http::Method::Post, "/api/reports",
+    route_add(http::Method::Post, "/api/reports",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5082,7 +5194,7 @@ void Api::Register(Router& router) {
                                    "\",\"sla_hours\":24}");
                });
 
-    router.Add(http::Method::Get, "/api/reports/:id",
+    route_add(http::Method::Get, "/api/reports/:id",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5101,7 +5213,7 @@ void Api::Register(Router& router) {
                                "{\"report\":" + ReportJson(*report) + "}");
                });
 
-    router.Add(http::Method::Get, "/api/admin/reports",
+    route_add(http::Method::Get, "/api/admin/reports",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5131,7 +5243,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, body);
                });
 
-    router.Add(http::Method::Post, "/api/admin/reports/:id/handle",
+    route_add(http::Method::Post, "/api/admin/reports/:id/handle",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5182,7 +5294,7 @@ void Api::Register(Router& router) {
 
     // ================= 9.4 拉黑 =================
 
-    router.Add(http::Method::Post, "/api/users/:id/block",
+    route_add(http::Method::Post, "/api/users/:id/block",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5203,7 +5315,7 @@ void Api::Register(Router& router) {
                                    std::string(created ? "true" : "false") + "}");
                });
 
-    router.Add(http::Method::Delete, "/api/users/:id/block",
+    route_add(http::Method::Delete, "/api/users/:id/block",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5220,7 +5332,7 @@ void Api::Register(Router& router) {
                                    std::string(removed ? "true" : "false") + "}");
                });
 
-    router.Add(http::Method::Get, "/api/users/me/blocks",
+    route_add(http::Method::Get, "/api/users/me/blocks",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5232,7 +5344,7 @@ void Api::Register(Router& router) {
 
     // ================= 9.5 青少年模式（简单版） =================
 
-    router.Add(http::Method::Get, "/api/users/me/teen-mode",
+    route_add(http::Method::Get, "/api/users/me/teen-mode",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5242,7 +5354,7 @@ void Api::Register(Router& router) {
                                TeenModeJson(dao().GetTeenMode(auth->user_id)));
                });
 
-    router.Add(http::Method::Put, "/api/users/me/teen-mode",
+    route_add(http::Method::Put, "/api/users/me/teen-mode",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5274,7 +5386,7 @@ void Api::Register(Router& router) {
 
     // ============ 10. 功能扩展（2026-11-30）：历史/稍后再看/评论点赞/话题 ============
 
-    router.Add(http::Method::Get, "/api/history",
+    route_add(http::Method::Get, "/api/history",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5296,7 +5408,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, body);
                });
 
-    router.Add(http::Method::Post, "/api/history",
+    route_add(http::Method::Post, "/api/history",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5324,7 +5436,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, "{\"ok\":true}");
                });
 
-    router.Add(http::Method::Delete, "/api/history",
+    route_add(http::Method::Delete, "/api/history",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5339,7 +5451,7 @@ void Api::Register(Router& router) {
                                    "}");
                });
 
-    router.Add(http::Method::Delete, "/api/history/:video_id",
+    route_add(http::Method::Delete, "/api/history/:video_id",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5352,7 +5464,7 @@ void Api::Register(Router& router) {
                                    std::string(removed ? "true" : "false") + "}");
                });
 
-    router.Add(http::Method::Get, "/api/videos/:id/watch-state",
+    route_add(http::Method::Get, "/api/videos/:id/watch-state",
                [this](const http::Request& request, const PathParams& params) {
                    const std::int64_t video_id = ParamInt(params, "id");
                    bool watch_later = false;
@@ -5375,7 +5487,7 @@ void Api::Register(Router& router) {
                                    "}");
                });
 
-    router.Add(http::Method::Post, "/api/videos/:id/watch-later",
+    route_add(http::Method::Post, "/api/videos/:id/watch-later",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5395,7 +5507,7 @@ void Api::Register(Router& router) {
                                    std::string(created ? "true" : "false") + "}");
                });
 
-    router.Add(http::Method::Delete, "/api/videos/:id/watch-later",
+    route_add(http::Method::Delete, "/api/videos/:id/watch-later",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5413,7 +5525,7 @@ void Api::Register(Router& router) {
                                    std::string(removed ? "true" : "false") + "}");
                });
 
-    router.Add(http::Method::Get, "/api/watch-later",
+    route_add(http::Method::Get, "/api/watch-later",
                [this](const http::Request& request, const PathParams&) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5426,7 +5538,7 @@ void Api::Register(Router& router) {
                                VideoListJson(dao().ListWatchLater(auth->user_id, limit)));
                });
 
-    router.Add(http::Method::Post, "/api/comments/:id/like",
+    route_add(http::Method::Post, "/api/comments/:id/like",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5448,7 +5560,7 @@ void Api::Register(Router& router) {
                                    std::to_string(like_count) + "}");
                });
 
-    router.Add(http::Method::Delete, "/api/comments/:id/like",
+    route_add(http::Method::Delete, "/api/comments/:id/like",
                [this](const http::Request& request, const PathParams& params) {
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
                    if (!auth) {
@@ -5471,7 +5583,7 @@ void Api::Register(Router& router) {
                });
 
     // 话题页：按标签名聚合已发布作品 + 视频数/播放量（需求 5.2）。
-    router.Add(http::Method::Get, "/api/topics/:name",
+    route_add(http::Method::Get, "/api/topics/:name",
                [this](const http::Request& request, const PathParams& params) {
                    const std::string name = http::UrlDecode(params.at("name"));
                    if (name.empty()) {
@@ -5513,7 +5625,7 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok, body);
                });
 
-    router.Add(http::Method::Get, "/api/routes", [&router](const http::Request&, const PathParams&) {
+    route_add(http::Method::Get, "/api/routes", [&router](const http::Request&, const PathParams&) {
         return Json(http::Status::Ok, "{\"routes\":\"" + JsonEscape(router.Describe()) + "\"}");
     });
 
@@ -5524,10 +5636,10 @@ void Api::Register(Router& router) {
         const auto hls_proxy = [](const http::Request& request, const PathParams&) {
             return ProxyHls(request);
         };
-        router.Add(http::Method::Get, "/hls/:a/:b/:c", hls_proxy);
-        router.Add(http::Method::Get, "/hls/:a/:b/:c/:d", hls_proxy);
-        router.Add(http::Method::Head, "/hls/:a/:b/:c", hls_proxy);
-        router.Add(http::Method::Head, "/hls/:a/:b/:c/:d", hls_proxy);
+        route_add(http::Method::Get, "/hls/:a/:b/:c", hls_proxy);
+        route_add(http::Method::Get, "/hls/:a/:b/:c/:d", hls_proxy);
+        route_add(http::Method::Head, "/hls/:a/:b/:c", hls_proxy);
+        route_add(http::Method::Head, "/hls/:a/:b/:c/:d", hls_proxy);
     }
 }
 

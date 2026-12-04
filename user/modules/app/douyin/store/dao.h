@@ -561,8 +561,12 @@ public:
     /// @brief 幂等补齐 collections / collection_videos（schema.sql 已含，旧库兜底）。
     bool EnsureCollectionsSchema(std::string* error);
     /// @brief 某人的合集列表（created_at 倒序），含 video_count 与回退后的封面。
-    std::vector<Collection> ListCollections(std::int64_t user_id);
-    std::optional<Collection> GetCollection(std::int64_t collection_id);
+    /// @param viewer_id 查看者（0=游客）；video_count/cover 只统计该查看者可见的视频。
+    std::vector<Collection> ListCollections(std::int64_t user_id,
+                                            std::int64_t viewer_id);
+    /// @param viewer_id 查看者（0=游客）；与 ListCollections 同口径。
+    std::optional<Collection> GetCollection(std::int64_t collection_id,
+                                            std::int64_t viewer_id);
     /// @brief 新建合集（标题/描述由 handler 校验长度与敏感词）。
     std::optional<Collection> CreateCollection(std::int64_t user_id,
                                                std::string_view title,
@@ -576,8 +580,9 @@ public:
     bool RemoveCollectionVideo(std::int64_t collection_id,
                                std::int64_t video_id, bool* removed,
                                std::string* error);
-    /// @brief 合集内视频（按 position 升序，只含已发布视频）。
-    std::vector<Video> ListCollectionVideos(std::int64_t collection_id);
+    /// @brief 合集内视频（按 position 升序，只含该查看者可见的视频）。
+    std::vector<Video> ListCollectionVideos(std::int64_t collection_id,
+                                            std::int64_t viewer_id);
     /// @brief H49：删除合集（仅 owner）；同一事务内先清成员再删本体。
     /// @param error collection_not_found / forbidden / SQL 错误。
     bool DeleteCollection(std::int64_t collection_id, std::int64_t user_id,

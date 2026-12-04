@@ -1955,20 +1955,32 @@ Collection ReadCollection(const storage::Rows& row) {
     return item;
 }
 
-/// @brief 合集查询的公共 SELECT：cover 为空回退第一个已发布视频封面，
-///        video_count 只数已发布视频（与 ListCollectionVideos 的过滤一致）。
-const char* kCollectionSelect =
-    "SELECT c.id, c.user_id, c.title, c.description,"
-    " COALESCE(NULLIF(c.cover, ''), ("
-    "   SELECT v.cover_path FROM collection_videos cv"
-    "   JOIN videos v ON v.id = cv.video_id"
-    "   WHERE cv.collection_id = c.id AND v.status = 'published'"
-    "   ORDER BY cv.position ASC, cv.added_at ASC LIMIT 1), ''),"
-    " (SELECT COUNT(*) FROM collection_videos cv"
-    "  JOIN videos v ON v.id = cv.video_id"
-    "  WHERE cv.collection_id = c.id AND v.status = 'published'),"
-    " c.created_at, c.updated_at"
-    " FROM collections c";
+/// @brief 合集内视频对 viewer 的可见性条件，与 handler 的 VideoVisibleToViewer 等价：
+///        owner（视频作者）看全部；他人/游客只看 published 且未下架，并且
+///        public 或「followers 档 + 已关注作者」。片段含 2 个 ?（viewer 各一次）。
+std::string CollectionVideoVisible() {
+    return "(v.author_id = ? OR (v.status = 'published' AND v.taken_down = 0"
+           " AND (v.visibility = 'public' OR (v.visibility = 'followers'"
+           " AND EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = ?"
+           " AND f.followee_id = v.author_id)))))";
+}
+
+/// @brief 合集查询的公共 SELECT：cover 为空回退第一个**查看者可见**视频封面；
+///        video_count 与详情 videos 同口径（只数查看者可见的视频）。
+std::string CollectionSelectForViewer() {
+    const std::string visible = CollectionVideoVisible();
+    return "SELECT c.id, c.user_id, c.title, c.description,"
+           " COALESCE(NULLIF(c.cover, ''), ("
+           "   SELECT v.cover_path FROM collection_videos cv"
+           "   JOIN videos v ON v.id = cv.video_id"
+           "   WHERE cv.collection_id = c.id AND " + visible +
+           "   ORDER BY cv.position ASC, cv.added_at ASC LIMIT 1), ''),"
+           " (SELECT COUNT(*) FROM collection_videos cv"
+           "  JOIN videos v ON v.id = cv.video_id"
+           "  WHERE cv.collection_id = c.id AND " + visible + "),"
+           " c.created_at, c.updated_at"
+           " FROM collections c";
+}
 
 }  // namespace
 
@@ -1991,15 +2003,17 @@ bool Dao::EnsureCollectionsSchema(std::string* error) {
     return true;
 }
 
-std::vector<Collection> Dao::ListCollections(std::int64_t user_id) {
+std::vector<Collection> Dao::ListCollections(std::int64_t user_id,
+                                             std::int64_t viewer_id) {
     std::vector<Collection> items;
     if (!EnsureCollectionsSchema(nullptr)) {
         return items;
     }
-    const std::string sql = std::string(kCollectionSelect) +
+    const std::string sql = CollectionSelectForViewer() +
                             " WHERE c.user_id = ?"
                             " ORDER BY c.created_at DESC, c.id DESC";
-    auto result = m_db.raw()->Query(sql, user_id);
+    auto result = m_db.raw()->Query(sql, viewer_id, viewer_id, viewer_id,
+                                    viewer_id, user_id);
     if (!result) {
         m_last_error = result.Err().ToString();
         return items;
@@ -2011,12 +2025,14 @@ std::vector<Collection> Dao::ListCollections(std::int64_t user_id) {
     return items;
 }
 
-std::optional<Collection> Dao::GetCollection(std::int64_t collection_id) {
+std::optional<Collection> Dao::GetCollection(std::int64_t collection_id,
+                                             std::int64_t viewer_id) {
     if (!EnsureCollectionsSchema(nullptr)) {
         return std::nullopt;
     }
-    const std::string sql = std::string(kCollectionSelect) + " WHERE c.id = ?";
-    auto result = m_db.raw()->Query(sql, collection_id);
+    const std::string sql = CollectionSelectForViewer() + " WHERE c.id = ?";
+    auto result = m_db.raw()->Query(sql, viewer_id, viewer_id, viewer_id,
+                                    viewer_id, collection_id);
     if (!result) {
         m_last_error = result.Err().ToString();
         return std::nullopt;
@@ -2050,7 +2066,7 @@ std::optional<Collection> Dao::CreateCollection(std::int64_t user_id,
         }
         return std::nullopt;
     }
-    return GetCollection(m_db.raw()->LastInsertRowId());
+    return GetCollection(m_db.raw()->LastInsertRowId(), user_id);
 }
 
 bool Dao::AddCollectionVideo(std::int64_t collection_id, std::int64_t video_id,
@@ -2179,7 +2195,8 @@ bool Dao::RemoveCollectionVideo(std::int64_t collection_id,
     return true;
 }
 
-std::vector<Video> Dao::ListCollectionVideos(std::int64_t collection_id) {
+std::vector<Video> Dao::ListCollectionVideos(std::int64_t collection_id,
+                                             std::int64_t viewer_id) {
     std::vector<Video> videos;
     if (!EnsureCollectionsSchema(nullptr)) {
         return videos;
@@ -2188,9 +2205,9 @@ std::vector<Video> Dao::ListCollectionVideos(std::int64_t collection_id) {
         std::string("SELECT ") + kVideoColumns +
         " FROM collection_videos cv JOIN videos v ON v.id = cv.video_id"
         " JOIN users u ON u.id = v.author_id"
-        " WHERE cv.collection_id = ? AND v.status = 'published'"
+        " WHERE cv.collection_id = ? AND " + CollectionVideoVisible() +
         " ORDER BY cv.position ASC, cv.added_at ASC";
-    auto result = m_db.raw()->Query(sql, collection_id);
+    auto result = m_db.raw()->Query(sql, collection_id, viewer_id, viewer_id);
     if (!result) {
         m_last_error = result.Err().ToString();
         return videos;
