@@ -2019,3 +2019,10 @@ et_bench.cpp:356/449）：手写 ClientHello + 读 ServerHello，	ls_ok=true、T
 - **说明**：Gitea 的 `/archive/master.zip` 在本站返回 `text/html`（不是 zip），故改用**浅克隆 + zipfile 重新打包**，效果等价于"仓库下载包 + 视频 + 说明"。
 - **验证**：zip 内 `douyin-today.mp4` / `README-douyin-today.md` / `ClassExamProject/go2cpp/README.md` / `demo/README.md` / `src`（268 条）均存在。
 
+
+## 关闭远程 douyin 服务（2026-12-04 23:3x）
+
+- 按用户要求停止公网可访问的 douyin 服务：**douyin(30080)、TLS 代理(30081)、MediaMTX(8888/8889/1935/30003)、公网隧道(30001/30003)**。
+- 方式：按 PID 精确 SIGTERM（未使用 pkill -x）。
+- 验证：**30080/30081/8888/8889/1935/30003 全部 closed**；公网 https://8.148.80.173:30001/healthz → **000**（不可达）。
+- 恢复方式：ash scripts/restart_stack.sh（会重新拉起 douyin + 代理 + MediaMTX + 隧道，并跑 18 项验证）。
