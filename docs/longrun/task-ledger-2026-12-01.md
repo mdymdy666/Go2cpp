@@ -1224,3 +1224,10 @@ o-letsencrypt）、一直自签。
   - H45 自测：ui_matrix 109/0、e2e 0/0/0@30198、fuzz_user 53/0、变异 29/2→31/0。
 - **未做（记录）**：密度调节、弹幕屏蔽/举报管理（MVP 用静态敏感词兜底）。
 - **遗留**：`app.js` 随本次一并提交了 H43 的 8 行 `cameraHlsSrc`（已注明）。
+
+## H46 派单：创作者数据面板（2026-12-04 14:3x，能力加强第 2 项）
+
+- 前置：H45 视频弹幕已上线（`4d3bf217`，31/0，30080 已重启生效，`v=20261203z`）。
+- **任务**：`GET /api/users/me/stats`（summary + 最近 7 天 trend + top5 作品）+ 前端 `#/creator-stats`（4 数字卡 + 纯 CSS 柱状图 + top5 列表）+ `verify_creator_stats.py`；bump `v=20261204a`。
+- **约束**：算不出的数据必须返回 0 并在报告里标注缺口，**禁止伪造**；隔离 30198 + `/var/tmp/douyin-h46`；不动 30080/MediaMTX/隧道。
+- 验收：`verify_creator_stats` 全绿 + `ui_matrix 109/0` + `e2e 0/0/0` + `verify_danmaku 31/0` 不回归。
