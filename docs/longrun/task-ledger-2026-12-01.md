@@ -1575,3 +1575,21 @@ o-letsencrypt）、一直自签。
 - **生产数据**（真实演示写入）：user01 点赞视频 249（0→1）、关注作者 27；**未直接改 DB 文件、未重启服务**。
 - **踩坑**：开工时 30080 无监听（父 agent 20:0x 重启前的窗口），H57 先起隔离实例，随后用父 agent 的 `/tmp/douyin-pub.ini` 实例（真库）录制——**数据真实**；首次旧脚本误给视频 248 点赞，重录改用 249（录制前 user01/user02 均未点赞）。
 - **未做**：直播段（按用户要求由后续轮次单独录）；搜索/评论/上传不在本段。
+
+## H59 完成（`1d9a2526`）：独立 GMP demo 服务（2026-12-04 20:2x）
+
+- **交付**：`examples/gmp_demo/main.cpp`（**628 行**）、`cmake/Go2CppModules.cmake`（末尾 +14 行仅追加）、`docs/demos/gmp-demo-service.md`（272 行）；**零 douyin 依赖**。
+- **运行**：pid 10851；业务 **0.0.0.0:30200**，debug **127.0.0.1:30201**（`GO2CPP_DEBUG_HTTP_PORT=30201`；默认 39101）——**未触碰 30080/39115**。
+- **业务端点真实输出**（父 agent 复验 200）：
+  - `/work?n=1000000` → **1.490ms**（1.49 ns/iter）；
+  - `/spawn?n=100` → **100 fibers / 3.194ms / 31,308.9 fibers/s**，`wait_group_joined=true`；
+  - `/park?ms=50` → **50.450ms（drift 0.45）/ `migrated=true`**（G 确实换了 M）；
+  - `/hold?ms=20` → lock_hold 22.314ms、contenders 2。
+- **debug 端点真实输出**：
+  - `/debug/scheduler` → `processor_count=4 / worker_count=4 / runqueue{local,global} / event_seq`；`/hold?ms=400&contenders=3` 进行中可列出 **5 个 kWaiting G**；
+  - `/debug/sync` → **`primitives=1`（demo-hold）**，hold 中 `held=true / waiters=3 / fiber_waiters=3 / state_bits=0x3`——**锁的可监控性成立**；
+  - `/debug/resources` → threads=8、vm_rss_kb=15408、kMutex=1；
+  - `/debug/events` → **park_total=205 / wake_total=204 / steal_ok_total=13 / dropped_threads=0**——**park/wake/steal 全可观测**。
+- **诚实记录**：`/debug/scheduler` 的 G 列表字段名是 **`tasks`**（`src/debug/debug_dump.cpp:341-357`），不是 `fibers`（`/debug/fibers` 未 RegisterFiber 时为空数组）；H59 **未伪造字段**，文档 §6.8 写明映射。
+- **未做**（后续阶段）：GMP vs bento 压测对照、MCP 监控工具、录屏；HTTP 鉴权/TLS；未注册 ctest。
+- **停止**：`kill "$(cat /tmp/gmp-demo.pid)"`。
