@@ -1208,3 +1208,19 @@ o-letsencrypt）、一直自签。
   `static/app.js`（弹幕层/输入/开关，67 处 danmaku 引用）、`static/styles.css`、`static/index.html`。
 - `scripts/verify_danmaku.py` 已写（未提交）；报告 `danmaku-2026-12-04.md` 待出。
 - 定时任务 `schedule-a89aee87` 首轮；等 H45 提交后验收（ui_matrix 109/0、e2e 0/0/0、verify_danmaku）。
+
+## H45 完成（`4d3bf217`）：视频弹幕最小可用 + 30080 重启复验（2026-12-04 14:3x）
+
+- **交付**（9 文件 +1000+ 行）：
+  - `store/schema.sql`：`danmaku` 表（video_id/user_id/content/time_ms/color/created_at，索引）；
+  - `store/dao.h`/`dao.cpp`：`AddDanmaku`/`ListDanmakuAfter`（增量 after_id）；
+  - `server/handlers.cpp`：`GET /api/videos/:id/danmaku?after_id=`、`POST`（登录 + 50 字 + `SensitiveWord`）；
+  - `static/app.js`（+275）：播放器 `.danmaku-layer` + `timeupdate` 驱动 + 输入框 + 开关 + 2s 轮询（sessionStorage token）；
+  - `static/styles.css`（+59）：弹幕样式与轨道避让；
+  - `scripts/verify_danmaku.py`（273 行）；`docs/reports/danmaku-2026-12-04.md`（42 行）；`v=20261203z`。
+- **验收**（父 agent 复验，@ `4d3bf217` + 重启后）：
+  - `verify_danmaku.py` → **checks=31 failures=0**（3s 内上屏 1.11s；关闭→「弹幕 关」→ 再开恢复；全程无 pageerror）；
+  - `verify_stack.sh` → **STACK OK**（30080 已重启加载新 API，`GET /api/videos/170/danmaku`=200）；
+  - H45 自测：ui_matrix 109/0、e2e 0/0/0@30198、fuzz_user 53/0、变异 29/2→31/0。
+- **未做（记录）**：密度调节、弹幕屏蔽/举报管理（MVP 用静态敏感词兜底）。
+- **遗留**：`app.js` 随本次一并提交了 H43 的 8 行 `cameraHlsSrc`（已注明）。
