@@ -742,8 +742,46 @@ function setupFeedObserver() {
 
 /* ---------------- 视频详情 ---------------- */
 
+/* H47：评论里的 @昵称 -> 用户主页链接；昵称来自 state.users（真实用户），
+   匹配不到用户时保持纯文本（与后端「找不到昵称忽略」一致）。
+   最长昵称优先，避免 @小食 抢先命中 @山野小食光。 */
+function commentContentHtml(content) {
+  const text = String(content || '');
+  const users = state.users ? Array.from(state.users.values()) : [];
+  const names = users
+    .map((user) => ({ id: Number(user.id) || 0, name: String(user.nickname || '') }))
+    .filter((user) => user.id > 0 && user.name)
+    .sort((left, right) => right.name.length - left.name.length);
+  let out = '';
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] === '@') {
+      const hit = names.find((user) => text.startsWith(user.name, index + 1));
+      if (hit) {
+        out += `<a class="mention" href="#/user/${hit.id}" data-uid="${hit.id}">@${esc(hit.name)}</a>`;
+        index += 1 + hit.name.length;
+        continue;
+      }
+    }
+    const next = text.indexOf('@', index + 1);
+    const end = next < 0 ? text.length : next;
+    out += esc(text.slice(index, end));
+    index = end;
+  }
+  return out;
+}
+
 function commentHtml(comment, replies = [], orphan = false) {
   const reply = Number(comment.parent_id) > 0;
+  // H47：非本人且未关注的评论作者显示「关注」小按钮。following 由后端
+  // GET /api/videos/:id/comments 注入；旧后端没有该字段时保持不显示。
+  const uid = Number(comment.user_id) || 0;
+  const me = AUTH.user ? Number(AUTH.user.id) : 0;
+  const canFollow = me > 0 && uid > 0 && uid !== me && comment.following === false;
+  const followButton = canFollow
+    ? `<button class="link-btn comment-follow" type="button" data-action="follow"
+        data-id="${uid}" data-following="false" aria-label="关注 ${esc(comment.user)}">关注</button>`
+    : '';
   const parentUser = reply ? String(comment.parent_user || '').trim() : '';
   // BUG-6：回复自己也要带 @昵称，不能因为 parentUser 等于当前用户就省略。
   const showAt = Boolean(parentUser);
@@ -758,8 +796,8 @@ function commentHtml(comment, replies = [], orphan = false) {
     <div class="comment-row">
       ${avatar(comment.user, '')}
       <div class="comment-body">
-        <div class="comment-top"><b>${esc(comment.user)}</b><time>${timeAgo(comment.created_at)}</time></div>
-        <p>${target}${esc(comment.content)}</p>
+        <div class="comment-top"><b>${esc(comment.user)}</b>${followButton}<time>${timeAgo(comment.created_at)}</time></div>
+        <p>${target}${commentContentHtml(comment.content)}</p>
         <button class="link-btn comment-like${comment.liked ? ' liked' : ''}" type="button"
           data-action="like-comment" data-id="${comment.id}"
           data-liked="${comment.liked ? 'true' : 'false'}"
@@ -2593,6 +2631,8 @@ const NOTIFY_META = {
   follow: { icon: '关', label: '关注' },
   system: { icon: '系', label: '系统' },
   review: { icon: '审', label: '审核' },
+  // H47：评论里 @我 的通知
+  mention: { icon: '@', label: '提及' },
   // P2-1：审核通知在上游/历史数据里也可能叫 audit/approve，展示与跳转按同一类处理。
   audit: { icon: '审', label: '审核' },
   approve: { icon: '审', label: '审核' },

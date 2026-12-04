@@ -299,6 +299,10 @@ public:
 
     /// @brief 幂等补齐本轮所需的列/表（启动时调用一次）。
     bool EnsureAccountSchema(std::string* error);
+    /// @brief H47：幂等扩展 notifications.type 的 CHECK，允许 `mention`。
+    /// @note schema.sql 只读（多 agent 共用），SQLite 又无法 ALTER CHECK，
+    ///       故仅在检测到旧表定义时重建一次；新库由 schema.sql 先建、本方法兜底。
+    bool EnsureMentionSchema(std::string* error);
 
     // 直播 MVP（L1）
     bool EnsureLiveSchema(std::string* error);

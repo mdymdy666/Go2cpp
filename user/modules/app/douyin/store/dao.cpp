@@ -854,6 +854,72 @@ bool Dao::EnsureAccountSchema(std::string* error) {
 }
 
 
+bool Dao::EnsureMentionSchema(std::string* error) {
+    // H47：评论 @提及通知需要 type='mention'，但 store/schema.sql 的 CHECK 未含该值，
+    // 且该文件只读（多 agent 共用）。SQLite 不能 ALTER CHECK，只能重建表：
+    // 仅在检测到旧定义时执行一次，表为空/有新行都按列名搬运，保持 AUTOINCREMENT 序列。
+    auto existing = m_db.raw()->Query(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notifications'");
+    if (!existing) {
+        if (error != nullptr) {
+            *error = existing.Err().ToString();
+        }
+        return false;
+    }
+    std::string create_sql;
+    {
+        auto rows = std::move(existing).Value();
+        if (!rows.Next()) {
+            return true;  // 表不存在：首次建库由 schema.sql 负责
+        }
+        create_sql = rows.Text(0);
+    }
+    if (create_sql.find("'mention'") != std::string::npos) {
+        return true;  // 已扩展，幂等退出
+    }
+    storage::Transaction transaction(*m_db.raw());
+    if (auto begin = transaction.Begin()) {
+        if (error != nullptr) {
+            *error = begin.ToString();
+        }
+        return false;
+    }
+    const char* rebuild =
+        "CREATE TABLE notifications_h47 ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  user_id INTEGER NOT NULL REFERENCES users(id),"
+        "  type TEXT NOT NULL CHECK (type IN ('like', 'comment', 'reply', 'follow',"
+        " 'system', 'review', 'mention')),"
+        "  actor_id INTEGER REFERENCES users(id),"
+        "  video_id INTEGER REFERENCES videos(id),"
+        "  content TEXT NOT NULL DEFAULT '',"
+        "  is_read INTEGER NOT NULL DEFAULT 0,"
+        "  created_at INTEGER NOT NULL);"
+        "INSERT INTO notifications_h47"
+        "(id, user_id, type, actor_id, video_id, content, is_read, created_at) "
+        "SELECT id, user_id, type, actor_id, video_id, content, is_read, created_at "
+        "FROM notifications;"
+        "DROP TABLE notifications;"
+        "ALTER TABLE notifications_h47 RENAME TO notifications;"
+        "CREATE INDEX IF NOT EXISTS idx_notifications_user "
+        "ON notifications(user_id, is_read, created_at);";
+    auto rebuilt = m_db.raw()->Exec(rebuild);
+    if (!rebuilt) {
+        transaction.Rollback();
+        if (error != nullptr) {
+            *error = rebuilt.Err().ToString();
+        }
+        return false;
+    }
+    if (auto commit = transaction.Commit()) {
+        if (error != nullptr) {
+            *error = commit.ToString();
+        }
+        return false;
+    }
+    return true;
+}
+
 bool Dao::EnsureLiveSchema(std::string* error) {
     const char* tables =
         "CREATE TABLE IF NOT EXISTS live_sessions ("

@@ -471,6 +471,17 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .comment.orphan { margin-left: 0; padding-left: 0; border-left: 0; }
 .orphan-note { padding: 2px 0 6px; font-size: 11px; }
 .reply-target { color: var(--muted); font-weight: 600; }
+/* H47：评论 @提及与「关注」快捷按钮 */
+.mention { color: var(--accent); text-decoration: none; font-weight: 600; }
+.mention:hover { text-decoration: underline; }
+.comment .comment-top .link-btn { margin-top: 0; }
+.comment-follow {
+  color: var(--accent); border: 1px solid rgba(254, 44, 85, 0.45);
+  border-radius: 10px; padding: 0 8px; font-size: 11px; line-height: 18px;
+}
+.comment-follow.done, .comment-follow:disabled {
+  color: var(--faint); border-color: var(--line-strong);
+}
 .comment.just-added { animation: comment-flash 1.4s ease-out; }
 @keyframes comment-flash {
   0% { background: rgba(254, 44, 85, 0.16); }

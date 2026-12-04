@@ -836,6 +836,78 @@ std::string ListJson(const std::vector<T>& items) {
     return body;
 }
 
+/// @brief H47：按 UTF-8 字符截断（避免 substr 切断中文），超长补省略号。
+std::string Utf8Prefix(std::string_view text, std::size_t max_chars) {
+    std::size_t chars = 0;
+    std::size_t pos = 0;
+    while (pos < text.size() && chars < max_chars) {
+        const unsigned char lead = static_cast<unsigned char>(text[pos]);
+        std::size_t width = 1;
+        if ((lead & 0x80) == 0) {
+            width = 1;
+        } else if ((lead & 0xE0) == 0xC0) {
+            width = 2;
+        } else if ((lead & 0xF0) == 0xE0) {
+            width = 3;
+        } else if ((lead & 0xF8) == 0xF0) {
+            width = 4;
+        }
+        if (pos + width > text.size()) {
+            break;
+        }
+        pos += width;
+        ++chars;
+    }
+    std::string out(text.substr(0, pos));
+    if (pos < text.size()) {
+        out += "…";
+    }
+    return out;
+}
+
+/// @brief H47：解析评论里的 @昵称（昵称来自 users.nickname，最长 20 字）。
+/// @note 按昵称长度降序做最长前缀匹配，避免 `@小食` 抢先命中 `@山野小食光`；
+///       匹配不到用户的 @ 保持纯文本（不报错）。
+std::vector<std::int64_t> ParseMentionUserIds(std::string_view content,
+                                              const std::vector<User>& users) {
+    std::vector<std::pair<std::string, std::int64_t>> names;
+    names.reserve(users.size());
+    for (const User& user : users) {
+        if (!user.nickname.empty() && user.id > 0) {
+            names.emplace_back(user.nickname, user.id);
+        }
+    }
+    std::sort(names.begin(), names.end(),
+              [](const auto& left, const auto& right) {
+                  return left.first.size() > right.first.size();
+              });
+    std::vector<std::int64_t> ids;
+    std::size_t pos = 0;
+    while (pos < content.size()) {
+        if (content[pos] != '@') {
+            ++pos;
+            continue;
+        }
+        bool matched = false;
+        for (const auto& name_id : names) {
+            const std::string& name = name_id.first;
+            if (content.compare(pos + 1, name.size(), name) == 0) {
+                const std::int64_t id = name_id.second;
+                if (std::find(ids.begin(), ids.end(), id) == ids.end()) {
+                    ids.push_back(id);
+                }
+                pos += 1 + name.size();
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            ++pos;
+        }
+    }
+    return ids;
+}
+
 std::int64_t QueryInt(const http::Request& request, std::string_view key,
                       std::int64_t fallback) {
     const std::string text = request.query_value(key);
@@ -1678,6 +1750,14 @@ void Api::Register(Router& router) {
         }
     }
     {
+        // H47：notifications.type 扩展 mention（schema.sql 只读，运行时幂等重建）。
+        std::string mention_schema_error;
+        if (!dao().EnsureMentionSchema(&mention_schema_error)) {
+            std::fprintf(stderr, "[douyin] 提及通知 schema 补齐失败: %s\n",
+                         mention_schema_error.c_str());
+        }
+    }
+    {
         std::string live_schema_error;
         if (!dao().EnsureLiveSchema(&live_schema_error)) {
             std::fprintf(stderr, "[douyin] 直播 schema 补齐失败: %s\n",
@@ -2149,7 +2229,33 @@ void Api::Register(Router& router) {
                        }
                        visible.push_back(comment);
                    }
-                   return Json(http::Status::Ok, ListJson(visible));
+                   // H47：评论旁快捷关注需要「当前查看者是否已关注评论作者」；
+                   // 一次取出关注集合，序列化时逐条注入 following（不改 models.h）。
+                   std::set<std::int64_t> following;
+                   if (auth) {
+                       for (const std::int64_t followee :
+                            dao().ListFollowingIds(auth->user_id)) {
+                           following.insert(followee);
+                       }
+                   }
+                   std::string body =
+                       "{\"count\":" + std::to_string(visible.size()) +
+                       ",\"items\":[";
+                   for (std::size_t i = 0; i < visible.size(); ++i) {
+                       if (i != 0) {
+                           body += ',';
+                       }
+                       std::string item = ToJson(visible[i]);
+                       item.pop_back();  // 去掉结尾 '}'，追加 following 字段
+                       item += ",\"following\":" +
+                               std::string(following.count(visible[i].user_id) != 0
+                                               ? "true"
+                                               : "false") +
+                               "}";
+                       body += item;
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, body);
                });
 
     // ---------------- H45 视频弹幕（增量拉取 + 登录发送） ----------------
@@ -3134,6 +3240,18 @@ void Api::Register(Router& router) {
                                                       : http::Status::BadRequest;
                        return ErrorJson(status,
                                         error.empty() ? "comment_failed" : error, "");
+                   }
+                   // H47：解析 @昵称并给被提及者写 mention 通知；找不到昵称忽略。
+                   // 自己 @ 自己不通知；通知失败不影响评论写入。
+                   const std::vector<User> mention_users = dao().ListUsers(200, 0);
+                   for (const std::int64_t mentioned :
+                        ParseMentionUserIds(content, mention_users)) {
+                       if (mentioned == auth->user_id) {
+                           continue;
+                       }
+                       dao().AddNotification(
+                           mentioned, "mention", auth->user_id, video_id,
+                           "在评论里提到了你：" + Utf8Prefix(content, 30));
                    }
                    const auto video = dao().GetVideo(video_id);
                    return Json(http::Status::Created,
