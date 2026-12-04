@@ -1811,3 +1811,11 @@ o-letsencrypt）、一直自签。
 - **统一审查清单（10 项）**：① `wc -l` ≥3000 ② 编译 0 error 0 warning ③ 端口可访问 `curl /` >5000 ④ **真实调用 `src/**` 并给 file:line（最重要）** ⑤ 数据可复算（改输入要变） ⑥ UI 暗色/数字卡/表格/曲线/不白屏/无灰边（Playwright 截图） ⑦ README 保姆级（含 file:line 表） ⑧ verify ≥20 项 ⑨ 无 mock ⑩ 无临时文件、不碰其它 demo 与生产。
 - **自驱动要求**：不达标**直接改**（不请示）；**每个 demo 至少 2–3 项增强**（示例：数据来源 file:line 展示、一键全跑汇总表、故障注入按钮、事件日志导出、索引前后对比、UI 曲线暂停/清空）。
 - **环境**：30200/30201 已起（pid 89055）供只读；端口 30301–30306；不碰 30080/39115/MediaMTX/隧道/生产 DB。
+
+## 审查/修复进度（2026-12-04 21:3x）
+
+- **最新提交 `32f1c270`**：**demo02 MCP**（C++ + `mcp_core` + 30302 UI + 39 项 verify）已提交——**H81 先落地**。
+- **6 个 demo 目录齐**：`01-gmp` / `02-mcp-monitor` / `03-media-webrtc` / `04-p2p` / `05-distributed` / `06-network-storage`；旧目录（`01-gmp-scheduler`/`03-concurrency`/`05-network`/`06-gmp-vs-bento`）待清理。
+- **端口**：3030X 有 **5 个在监听**（demo 服务已起）。
+- **在跑的审查 agent**：H80（01）、H81（02，已提交待复审）、H82（03）、H83（04）、H84（05）、H85（06）。
+- **接下来（父 agent）**：逐个复验 10 项清单（`wc -l`/编译/端口/curl/verify/UI 截图/README/file:line 表/无 mock/干净），生成 `demo/README.md`，清理旧目录，再按画质规范录屏。
