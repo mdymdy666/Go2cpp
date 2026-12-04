@@ -1895,7 +1895,8 @@ o-letsencrypt）、一直自签。
 
 ## 完整服务栈确认（2026-12-04 21:5x）
 
-- **estart_stack.sh → STACK OK**（18 项全过）。
+- **
+estart_stack.sh → STACK OK**（18 项全过）。
 - 端口：**30080（douyin）/ 30081（TLS 代理）/ 8888（HLS）/ 8889（WebRTC）/ 30003（TCP ICE）/ 1935（RTMP）全部 up**；进程 douyin + tls_proxy + 双隧道全在。
 - 公网：https://8.148.80.173:30001/healthz **200**、/（index）**200**、/whep/live/demo/whep **405**（正确，只接受 POST）。
 - 说明：此前的 douyin 二进制丢失事件已恢复（重编 + 启动），当前 STACK OK。
@@ -1906,7 +1907,9 @@ o-letsencrypt）、一直自签。
 - **新增**：src/baseline_probe.*（536 行，真实 http::Client+json::Parser 拉 30201 的 /debug/scheduler、/debug/events，逐字段 provenance、结构化错误、stale 保留）、src/all_scenarios.*（535 行，一键 7 行并排表：ops/P50/吞吐/错误率 + params 回显）。
 - **UI**：每卡显示 file:line 来源、基座 30201 卡、暂停/清空曲线、全场景表。
 - **修复真 bug**：AllScenarios 重复 Start 的 joinable 线程移动赋值 → std::terminate（ll_scenarios.cpp:214-219）；Fiber 串行样本 <0.25ms 批量标定（iber_lab.cpp:112-140）。
-- **基座 file:line**：scheduler.hpp:1000/1160/420/201、iber.hpp:283、sync.hpp:294/449/509、wmutex.hpp:117、channel_data_plane.hpp:666、uture.hpp:1345、http.hpp:743/487、io.hpp:231、ento http_server.hpp:176、debug_server.hpp:107、hook.hpp:397；调用点 scheduler_probe.cpp:426、iber_lab.cpp:161、primitives_lab.cpp:77/189/250/323、lock_compare.cpp:165/186、untime_bench.cpp:199、aseline_probe.cpp:142。
+- **基座 file:line**：scheduler.hpp:1000/1160/420/201、iber.hpp:283、sync.hpp:294/449/509、
+wmutex.hpp:117、channel_data_plane.hpp:666、uture.hpp:1345、http.hpp:743/487、io.hpp:231、ento http_server.hpp:176、debug_server.hpp:107、hook.hpp:397；调用点 scheduler_probe.cpp:426、iber_lab.cpp:161、primitives_lab.cpp:77/189/250/323、lock_compare.cpp:165/186、
+untime_bench.cpp:199、aseline_probe.cpp:142。
 - **未做（如实）**：未停 30201 测真实断连（遵守只读，错误路径用 /api/baseline/selftest 坏端点证明）。
 
 ## demo06 H85 完成验收（196b3f88）（2026-12-04 21:5x）
@@ -1933,3 +1936,25 @@ et_bench.cpp:356/449）：手写 ClientHello + 读 ServerHello，	ls_ok=true、T
 | 05-distributed | 4,924 | 待 | — | 200 | ⏳ README（H84） |
 | 06-netstorage | 4,562 | **111/0** | 36,108 | 200 | ✅ 验收 |
 | **合计** | **30,907** | | | | 5/6 验收 |
+
+## demo05 完成验收（`a92eb7f4`）——**6/6 全部验收完毕**（2026-12-04 22:0x）
+
+- **5,060 行**、UI **46,352 B**、**`verify_demo05` → 49/0**、公网 `/demo/05/` **200**。
+- **修复真 bug**：`reset` 在 HTTP fiber 内持 `m_life_mutex` 写锁 → 同线程快照 fiber 再取读锁 → glibc `PREFER_WRITER_NONRECURSIVE` 抛 **EDEADLK** → 空体 500、reset 挂死 60s、verify 超时；改为 `ResetAsync` 后台线程（`cluster.cpp:441`）+ 动作函数移除多余 life 锁（`action_mutex` 已串行化）→ 压测 10 轮 reset：**1ms 返回、snapshot 0 错误**。
+- **3 项增强**：① SVG 拓扑实时 leader/term/复制链路；② **一键故障注入**（kill leader → 等重选并显示耗时）；③ 事件日志导出 JSON。
+- **基座 file:line**：`cluster.cpp:498/661`（LeaderElection::Join）、`552`（Candidate::Renew）、`507/685`（ServiceRegistry::Register）、`569`（Registration::Renew）、`740`（DistributedLock::Acquire）、`721/799`（LockHandle::Renew/Release）、`876/1080/1226/1280`（QueryElection）、`930/1087/1791`（LookupService）、`1524/1543/1617`（MetadataStore::Put/Get）、`1667`（ExportSnapshot）、`1684`（InstallSnapshot）、`259-263`（CoordinatorServer）、`484-486`（CoordinatorClient）。
+- **未做（如实）**：3 节点模式未单独截图；verify 沿用 49 项未新增。
+
+### 6 demo 最终汇总（全部验收）
+| demo | 行数 | verify | UI 字节 | 公网 |
+|---|---|---|---|---|
+| 01-gmp | 6,018 | 69/0 | 38,588 | 200 |
+| 02-mcp | 5,428 | 49/0 | 31,737 | 200 |
+| 03-media | 5,214 | 87/0 | 32,448 | 200 |
+| 04-p2p | 4,761 | 60/0 | 25,404 | 200 |
+| 05-distributed | **5,060** | **49/0** | **46,352** | 200 |
+| 06-netstorage | 4,562 | **111/0** | 36,108 | 200 |
+| **合计** | **31,043** | **425 项** | | **6/6 公网 200** |
+
+- **旧 demo 目录已清理**（`01-gmp-scheduler`/`03-concurrency`/`05-network`/`06-gmp-vs-bento` + 旧 `demo/CMakeLists.txt`），`demo/` 只剩 6 个新 demo + `README.md`，`git status` 干净。
+
