@@ -1437,3 +1437,13 @@ o-letsencrypt）、一直自签。
 - **P1-1 缺口**：`DELETE /api/comments/:id` 路由不存在（前端若有删除入口则 404）——待确认前端是否暴露。
 - **fuzz_user 62/1**：唯一失败 `route/feed 卡片关注态刷新后保持`（依赖生产视频 252 的 feed 排序，`3bf8516c` 与 `.build-h48` 均复现，**非本轮引入**，待单独定位）。
 - 回归：ui_matrix 109/0、e2e 0/0/0；30196 实例保留（pid 112537）供复跑。
+
+## H52 完成（`81c0f681`/`e0a05597`/`42c72da2`）：三个旧 P1 全修 + H54 派单（2026-12-04 16:3x）
+
+- **H52 验收**（父 agent 生产复验）：`H50_PORT=30199 BASE=http://127.0.0.1:30080 verify_h50_findings.py` → **checks=25 failures=0**（封禁后点赞/评论/建合集均被拒、管理员解封清理、port_free）。
+  - 修前 25/12 → 产品修复后 25/2 → H50 脚本 falsy 修正后 **25/0**；**产品修复 12 条与测试修正 2 条分开计数**（按父 agent 批复执行）。
+  - 变异：去掉可见性过滤 → **25/6** → 还原 **25/0**。
+  - 回归：collections 53/0、comments 69/0、danmaku 31/0、creator_stats 30/0、ui 109/0、e2e 0/0/0、fuzz 62/0；`STACK OK`（只重启 30080，未动 MediaMTX/隧道）。
+  - 实现要点：`CollectionVideoVisible()`（`dao.cpp:1961`）SQL 等价过滤、7 处 handler 传 viewer；118 条路由 `route_add` 闸门（`handlers.cpp:1819`）+ ban `RevokeUserTokens`（`:4288`）+ payload uid 兜底判 status（`:1789`）；`\u` 代理对合并（`:277`）。
+- **H54（`df465295`）**：修 H53 的 3 条新 P1——① 已删视频禁止写评论/弹幕（`handlers.cpp:3335` 未判 status）；② 私密视频**作者应可见**（`dao.cpp:247` 硬过滤 → 加 viewer 参数，**会翻转私密基线，需同步改断言并列出**）；③ 合集添加校验可见性（`dao.cpp:2104`）；④ 确认 `DELETE /api/comments/:id` 前端是否有入口（有则补路由=修 bug，无则只记录）。
+- 硬门槛：`verify_h50_findings 25/0`、`verify_multi_user_20_scenarios 110/0`（若改断言需给新数字）、七套回归、STACK OK、bump 版本。
