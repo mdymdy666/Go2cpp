@@ -1409,3 +1409,13 @@ o-letsencrypt）、一直自签。
   - **弹幕/@**（20）；
   - 交付 `scripts/verify_multi_user_20_scenarios.py` + 3 张场景矩阵表报告；发现的 bug 只报告不改（A 线在改）。
 - 环境：隔离 30196；不重启 30080。
+
+## H51 完成（`51628b2a`）：稳定性加固（2026-12-04 16:0x）
+
+- **10 套回归合计 415 checks / 0 failures**（隔离 30199）：ui_matrix 109/0、e2e 0/0/0、fuzz 62/0、tab_isolation 26/0、danmaku 31/0、creator_stats 30/0、collections 53/0、comments_real 69/0、publish_guard 17/0、whep 18/0（生产 MediaMTX 未重启）。
+- **一致性**：30080 `integrity=ok`、`foreign_key_check=0`；随机 10 视频三端 `api=feed=user=db` 全 MATCH（重启前后各一次，0 漂移）。
+- **采样**（新 pid 89367，300s/10s）：RSS `15.6→19.2MB (+23.05%)`、**FD 30→30 (0%)**、Threads 12、healthz **30/30** p50 0.74ms；feed 200 次 p50 1.21/p99 1.94ms、videos 200 次 p50 0.48/p99 1.11ms、**错误率 0%**；
+  **warmup 60s 稳态复测 RSS 19.2MB 恒定 +0.00%** → 冷启动预热，**非泄漏**。
+- **监控**：`verify_stack.sh` STACK OK（17 项）；mediamtx/douyin-pub 最近 200 行 **0 ERROR/FATAL**；`39115/debug/scheduler=200`（**注意**：30080/30081 的 `/debug` 是 404，debug 端口只在 39115）。
+- **变异**：一致性阈值 0→-1 红；RSS 阈值 0.20→-0.01 红 → 还原绿。
+- **发现（P2，记录）**：① **30080 重启无 drain**——生产单进程，重启瞬间在途请求可能 5xx（建议重启前 drain/通知）；② 服务 DB 路径是 `data_dir/douyin.db`（不是 WORK 根）；③ `ui_matrix --base` 复用不注入 `DOUYIN_ADMIN_USERS=user01`（4 个 admin 用例会假红）。
