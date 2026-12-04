@@ -1474,3 +1474,16 @@ o-letsencrypt）、一直自签。
   2. **pwsh 展开 `$?` 成 `True`**——取退出码要用单引号包裹命令；
   3. H53 脚本被 A 线未提交改动扩到 117 checks——**口径应为 HEAD 版 110/0 + 当前版 117/0 双跑**。
 - 交付：`verify_multi_user_20_scenarios_batch2.py`（1359 行）+ `multi-user-20-scenarios-batch2-2026-12-04.md`（95 行）。
+
+## 事故：30080/30081 同时消失（2026-12-04 17:0x，已恢复）
+
+- **现象**：定时轮检查发现 `ss -ltn` 无 30080/30081、进程列表为空、本地 `healthz=000`（公网不可用）。
+- **疑似原因**：H54 在改后端 + 重启 30080 时**手动 kill 后未成功拉起**（或重启脚本被中断）——不是崩溃/被杀。
+- **恢复**：`bash scripts/restart_stack.sh` → **STACK OK**；本地 `200`、公网 `200`。
+- **约束（已发 H54）**：
+  1. **只用** `restart_stack.sh`（或不带 MediaMTX/隧道的等价流程），**禁止手动 kill + nohup**；
+  2. 起完必须 `curl 127.0.0.1:30080/healthz` 等到 200 再继续；
+  3. 重启前后记录 pid 与监听端口；起不来立刻 `restart_stack.sh` 并上报；
+  4. 验收必须贴 `verify_stack.sh` 的 `STACK OK` 原文；
+  5. 每完成一次重启先确认 healthz=200 再做其它验收。
+- **顺带确认项**（写进 H54 提醒）：H55 发现封禁用户内容仍可见（`handlers.cpp:1827` BanGate 只拦 token，feed/详情 200）——若改到 BanGate 顺手确认语义，但**不扩大范围**。
