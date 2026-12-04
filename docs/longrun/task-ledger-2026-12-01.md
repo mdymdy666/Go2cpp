@@ -1090,3 +1090,20 @@ o-letsencrypt）、一直自签。
   3. 上传转码中切页/刷新 → 草稿箱找回（验证 H40 的 API 前端闭环）。
 - 隔离：30196 + `/var/tmp/douyin-h43` + `live/h43`；不动 30080/MediaMTX/隧道。
 - 验收：刷新恢复脚本 + 五套回归（ui 109/0、iso 26/0、recovery 23/0、e2e 0/0/0、whep 18/0）；变异（去掉 was_publishing 写入）红。
+
+## 新专项：douyin Windows 跨平台尝试（2026-12-04 13:1x，用户指令）
+
+> 用户原话：「尝试跨平台」。
+
+- **现状核实**：
+  - 基座：MSVC 实测 `211/211 目标、0 error；5 个测试 exe 1,287,393 checks / 0 failures`（2026-12-02，CI 有 `windows-build` job）；
+  - **hook 仅 Linux**：`src/network/hook.cpp` 的 `#ifndef __linux__ #error` —— Windows 编译硬失败；
+  - **douyin 未适配**：`CMakeLists.txt` 无 `if(WIN32)` 分支，且 `find_package(PkgConfig)` 在 Windows 上找到 **Cygwin 的 pkgconf**，返回 `-I/usr/include` → generate 失败；
+  - 直播链路的 MediaMTX/TLS 代理/ffmpeg 均有 Windows 版，但 douyin 服务端是硬阻塞。
+- **环境（父 agent 已备好）**：
+  - Windows 工具链：`D:\Program Files\CMake`、`D:\MinGW_win64\mingw64\bin\g++.exe`、`D:\mingw64-13\mingw64\bin\ninja.exe`（**mingw 路线，非 MSVC**）；
+  - **sqlite3 已编译**：`E:\CodexWorkspace\Go2Cpp-cross-deps\libsqlite3.a`（1.2MB）+ `sqlite-amalgamation-3460100\sqlite3.h`；
+  - 源码同步：`E:\CodexWorkspace\Go2Cpp-cross`（robocopy）。
+- **首个 Windows configure 事件**：`PkgConfig::DOUYIN_SQLITE3` 引用 `/usr/include`（Cygwin pkgconf 的返回值）→ 需在 `if(WIN32)` 分支改用 `SQLITE3_INCLUDE_DIR/SQLITE3_LIBRARY`。
+- **H44（761a0535）**：CMake 跨平台探测 + hook Windows 空桩 + douyin 的 WIN32 链接分支 + 逐批编译错误修复；**所有改动必须 `#if defined(_WIN32)` 包裹，Linux 侧每次构建必须仍绿**。
+- 预期成本：1.5–2 周（不含功能完备）；Windows 版**没有 GMP**（hook 不可用），只能 bento 线程池。
