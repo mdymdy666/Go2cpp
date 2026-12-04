@@ -8,6 +8,8 @@
   3) 误操作：连点点赞/关注、空内容、超长文本、特殊字符、重复提交；
   4) 慢网/断网：离线 / 2s 延迟；
   5) 一致性：点赞/关注/评论/在线人数在列表、详情、个人页与刷新前后。
+  6) 权限边界/误操作/断网（H50 boundary 组）：游客写接口、他人合集、合集标题校验、
+     连点新建合集、断网发弹幕/建合集/切合集页、封禁用户登录。
 
 隔离（参考 fuzz_human.py / verify_whep.py）：
   - 端口 30198；工作目录 /var/tmp/douyin-fuzz；
@@ -56,12 +58,12 @@ BASE = os.environ.get("H38_BASE", f"http://127.0.0.1:{PORT}").rstrip("/")
 PASSWORD = "Passw0rd!"
 DB_SRC = ROOT / "data/douyin.db"
 MEDIA_SRC = ROOT / "data/media"
-STATIC_SRC = ROOT / "static"
+STATIC_SRC = Path(os.environ.get("H38_STATIC", str(ROOT / "static")))
 SCHEMA_SRC = ROOT / "store/schema.sql"
 VIEWPORT = {"width": 1280, "height": 900}
 LIVE_PATH = "live/fuzz"
 
-GROUPS = ("multi", "route", "misclick", "permission", "network", "publish", "consistency", "live")
+GROUPS = ("multi", "route", "misclick", "permission", "network", "publish", "consistency", "live", "boundary")
 
 
 # ---------------------------------------------------------------------------
@@ -125,8 +127,10 @@ def health(timeout: float = 1.5) -> bool:
 
 
 def api(method: str, path: str, token: str | None = None,
-        body: dict | None = None, timeout: float = 20.0):
-    data = json.dumps(body).encode("utf-8") if body is not None else None
+        body: dict | None = None, timeout: float = 20.0,
+        ensure_ascii: bool = True):
+    data = (json.dumps(body, ensure_ascii=ensure_ascii).encode("utf-8")
+            if body is not None else None)
     req = urllib.request.Request(BASE + path, method=method, data=data)
     req.add_header("Accept", "application/json")
     if body is not None:
@@ -2205,6 +2209,253 @@ async def group_publish(browser, data: Data) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 9) 权限边界 / 误操作 / 断网（H50）
+# ---------------------------------------------------------------------------
+async def group_boundary(browser, data: Data) -> None:
+    """H50：合集/弹幕的权限边界与「新建合集/发弹幕」的误操作、断网路径。
+
+    只断言当前代码应满足的行为；已确认的产品缺陷（合集泄露私密视频、
+    封禁后旧 token 仍可写）放在 scripts/verify_h50_findings.py 里做红的复现，
+    不混入本组，保证 fuzz 回归失败数只反映回归。
+    """
+
+    async def guest_writes():
+        danmaku = api("POST", f"/api/videos/{data.video_id}/danmaku",
+                      body={"content": "游客弹幕", "time_ms": 0,
+                            "color": "#ffffff"})
+        create = api("POST", "/api/collections", body={"title": "游客合集"})
+        remove = api("DELETE", f"/api/collections/1/videos/{data.video_id}")
+        ok = danmaku[0] == 401 and create[0] == 401 and remove[0] == 401
+        REC.check("boundary", "游客发弹幕/建合集/删合集视频一律 401", ok,
+                  "未登录直接 POST 弹幕、POST 合集、DELETE 合集视频",
+                  "三个写接口都返回 401 unauthorized",
+                  f"danmaku={danmaku[0]} create={create[0]} remove={remove[0]}")
+
+    async def collection_ownership():
+        stamp = int(time.time()) % 100000
+        status, payload = api("POST", "/api/collections", token=data.token1,
+                              body={"title": f"H50 边界合集 {stamp}"})
+        cid = int(((payload or {}).get("collection") or {}).get("id") or 0)
+        add_other = api("POST", f"/api/collections/{cid}/videos",
+                        token=data.token2, body={"video_id": data.video_id})
+        remove_other = api("DELETE",
+                           f"/api/collections/{cid}/videos/{data.video_id}",
+                           token=data.token2)
+        detail = api("GET", f"/api/collections/{cid}", token=data.token2)
+        is_owner = (detail[1] or {}).get("is_owner") if detail[0] == 200 else None
+        ok = (status == 201 and cid > 0 and add_other[0] == 403
+              and remove_other[0] == 403 and detail[0] == 200
+              and is_owner is False)
+        REC.check("boundary", "他人合集只能只读：加/删视频 403 且 is_owner=false",
+                  ok,
+                  "user01 建合集 → user02 向该合集加/删视频并读详情",
+                  "加/删 403 forbidden；详情 200 且 is_owner=false",
+                  f"create={status} cid={cid} add={add_other[0]} "
+                  f"remove={remove_other[0]} detail={detail[0]} is_owner={is_owner}")
+
+    async def collection_validation():
+        empty = api("POST", "/api/collections", token=data.token1,
+                    body={"title": "   "})
+        too_long = api("POST", "/api/collections", token=data.token1,
+                       body={"title": "长" * 31})
+        word = api("POST", "/api/collections", token=data.token1,
+                   body={"title": "赌博合集"})
+        empty_err = (empty[1] or {}).get("error")
+        word_err = (word[1] or {}).get("error")
+        ok = (empty[0] == 400 and empty_err == "invalid_title"
+              and too_long[0] == 400 and word[0] == 422
+              and word_err == "sensitive_word")
+        REC.check("boundary", "合集标题空/超长/敏感词分别 400/400/422", ok,
+                  "POST /api/collections 依次传空标题、31 字、含敏感词标题",
+                  "空与 31 字 400 invalid_title；敏感词 422 sensitive_word",
+                  f"empty={empty[0]}/{empty_err} long={too_long[0]} "
+                  f"word={word[0]}/{word_err}")
+
+    async def collection_special_title():
+        stamp = str(int(time.time()) % 1000)
+        title = "🎬<b>x</b>" + stamp
+        # 浏览器 JSON.stringify 输出原始 UTF-8（不转义 \u）：用 false 对齐真实用户端。
+        status, payload = api("POST", "/api/collections", token=data.token1,
+                              body={"title": title,
+                                    "description": "特殊字符 <img src=x>"},
+                              ensure_ascii=False)
+        cid = int(((payload or {}).get("collection") or {}).get("id") or 0)
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await goto(page, f"#/collection/{cid}", wait_ms=800)
+            body = await text_or(page, "#view")
+            # 标题必须按纯文本出现（esc 后 innerText 仍是原字符），且没有脚本执行错误。
+            ok = (status == 201 and cid > 0 and title in body
+                  and not probe.pageerrors)
+            REC.check("boundary", "合集标题含 emoji/HTML 时按纯文本渲染且无 pageerror",
+                      ok,
+                      f"建标题 {title!r} 的合集 → 游客打开 #/collection/{cid}",
+                      "201 成功；页面文本含原样标题；无 pageerror（不执行 <b>）",
+                      f"status={status} cid={cid} title_in_body={title in body} "
+                      f"pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def double_create_collection():
+        stamp = str(int(time.time()) % 100000)
+        title = "H50 双击 " + stamp
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await ui_login(page, "user01")
+            await goto(page, "#/collections", wait_ms=600)
+            await page.click('[data-action="collection-new"]')
+            await page.wait_for_selector("#collectionTitle", timeout=8000)
+            await page.fill("#collectionTitle", title)
+            # 同一帧内连点两次提交：第一次 click 后按钮 disabled，第二次不应再发请求。
+            await page.evaluate(
+                "() => { const b = document.querySelector("
+                "'#collectionCreateForm button[type=\"submit\"]');"
+                " if (b) { b.click(); b.click(); } }")
+            await page.wait_for_timeout(1500)
+            _, listing = api("GET", "/api/collections?user_id=1",
+                             token=data.token1)
+            hits = [item for item in (listing.get("items") or [])
+                    if str(item.get("title") or "") == title]
+            ok = len(hits) == 1 and not probe.pageerrors
+            REC.check("boundary", "同一帧连点「新建合集」只落 1 个合集", ok,
+                      "我的合集页填标题 → 对提交按钮同一帧 click() 两次 → 查列表",
+                      "只创建 1 个同名合集；无 pageerror",
+                      f"hits={len(hits)} ids={[h.get('id') for h in hits]} "
+                      f"pageerrors={probe.pageerrors}")
+        finally:
+            await ctx.close()
+
+    async def offline_danmaku():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await open_video(page, data.video_id)
+            await ctx.set_offline(True)
+            await page.fill("#danmakuInput", "离线弹幕 H50")
+            await page.press("#danmakuInput", "Enter")
+            await page.wait_for_timeout(1600)
+            toast = await toast_text(page)
+            value = await page.input_value("#danmakuInput")
+            ok = ("失败" in toast or "网络" in toast) and value == "离线弹幕 H50"
+            REC.check("boundary", "断网发弹幕：提示失败且输入内容保留", ok,
+                      "详情页断网 → 输入弹幕按 Enter → 等 1.6s",
+                      "toast 含「失败/网络」；输入框仍保留原文（可恢复后重发）",
+                      f"toast={toast!r} input={value!r}")
+        finally:
+            with contextlib.suppress(Exception):
+                await ctx.set_offline(False)
+            await ctx.close()
+
+    async def offline_create_collection():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            await ui_login(page, "user01")
+            await goto(page, "#/collections", wait_ms=500)
+            await page.click('[data-action="collection-new"]')
+            await page.wait_for_selector("#collectionTitle", timeout=8000)
+            await page.fill("#collectionTitle", "离线合集 H50")
+            await ctx.set_offline(True)
+            await page.click('#collectionCreateForm button[type="submit"]')
+            await page.wait_for_timeout(1600)
+            toast = await toast_text(page)
+            disabled = await page.evaluate(
+                "() => { const b = document.querySelector("
+                "'#collectionCreateForm button[type=\"submit\"]');"
+                " return b ? b.disabled : null; }")
+            ok = (("失败" in toast or "网络" in toast) and disabled is False)
+            REC.check("boundary", "断网建合集：提示失败且按钮可重试", ok,
+                      "我的合集页断网 → 填标题点提交 → 等 1.6s",
+                      "toast 含「失败/网络」；提交按钮恢复可点（disabled=false）",
+                      f"toast={toast!r} disabled={disabled}")
+        finally:
+            with contextlib.suppress(Exception):
+                await ctx.set_offline(False)
+            await ctx.close()
+
+    async def offline_route_collections():
+        ctx = await new_context(browser)
+        try:
+            page = await ctx.new_page()
+            probe = Probe(page)
+            await ui_login(page, "user01")
+            await page.wait_for_selector(".video-card", timeout=12000)
+            await ctx.set_offline(True)
+            await page.evaluate("() => { location.hash = '#/collections'; }")
+            await page.wait_for_timeout(1400)
+            body = await text_or(page, "#view")
+            offline_ok = "网络连接不可用" in body
+            await ctx.set_offline(False)
+            retry = page.locator('[data-action="retry"]')
+            if await retry.count():
+                await retry.first.click()
+            await page.wait_for_timeout(1400)
+            recovered = await text_or(page, "#view")
+            ok = (offline_ok and "我的合集" in recovered
+                  and not probe.pageerrors)
+            REC.check("boundary", "断网切到合集页有错误页且恢复后可重试", ok,
+                      "feed 已加载 → 断网 → hash 切 #/collections → 恢复 → 点重试",
+                      "断网时显示「网络连接不可用」；恢复后重试渲染「我的合集」",
+                      f"offline={body[:60]!r} recovered={recovered[:40]!r} "
+                      f"pageerrors={probe.pageerrors}")
+        finally:
+            with contextlib.suppress(Exception):
+                await ctx.set_offline(False)
+            await ctx.close()
+
+    async def banned_login_guard():
+        uid = int(data.user2.get("id") or 0)
+        ban = api("POST", f"/api/admin/users/{uid}/ban", token=data.token1,
+                  body={"banned": True, "reason": "H50 fuzz 封禁登录校验"})
+        banned_login = (0, {})
+        try:
+            banned_login = api("POST", "/api/auth/login",
+                               body={"account": "user02", "password": PASSWORD})
+        finally:
+            api("POST", f"/api/admin/users/{uid}/ban", token=data.token1,
+                body={"banned": False, "reason": "H50 fuzz 还原"})
+        relogin = api("POST", "/api/auth/login",
+                      body={"account": "user02", "password": PASSWORD})
+        banned_err = (banned_login[1] or {}).get("error")
+        ok = (ban[0] == 200 and banned_login[0] == 403
+              and banned_err == "account_banned" and relogin[0] == 200)
+        REC.check("boundary", "封禁用户登录被拒（account_banned）且解封后可登录",
+                  ok,
+                  "user01 封禁 user02 → user02 登录 → 解封 → 再登录",
+                  "封禁期登录 403 account_banned；解封后登录 200",
+                  f"ban={ban[0]} banned_login={banned_login[0]} "
+                  f"error={banned_err} relogin={relogin[0]}")
+
+    cases = [
+        ("boundary", "游客发弹幕/建合集/删合集视频一律 401",
+         "未登录直接调三个写接口", guest_writes),
+        ("boundary", "他人合集只能只读：加/删视频 403 且 is_owner=false",
+         "user01 建合集→user02 加/删/读", collection_ownership),
+        ("boundary", "合集标题空/超长/敏感词分别 400/400/422",
+         "POST 合集三种非法标题", collection_validation),
+        ("boundary", "合集标题含 emoji/HTML 时按纯文本渲染且无 pageerror",
+         "建特殊字符合集→游客打开详情", collection_special_title),
+        ("boundary", "同一帧连点「新建合集」只落 1 个合集",
+         "合集页同一帧 click 提交两次", double_create_collection),
+        ("boundary", "断网发弹幕：提示失败且输入内容保留",
+         "详情页断网发弹幕", offline_danmaku),
+        ("boundary", "断网建合集：提示失败且按钮可重试",
+         "合集页断网建合集", offline_create_collection),
+        ("boundary", "断网切到合集页有错误页且恢复后可重试",
+         "feed 断网→切 #/collections→重试", offline_route_collections),
+        ("boundary", "封禁用户登录被拒（account_banned）且解封后可登录",
+         "封禁 user02→登录→解封→登录", banned_login_guard),
+    ]
+    for group, name, repro, fn in cases:
+        await run_case(group, name, repro, fn)
+
+
+# ---------------------------------------------------------------------------
 # 入口
 # ---------------------------------------------------------------------------
 def parse_args() -> argparse.Namespace:
@@ -2259,6 +2510,9 @@ async def async_main(args) -> int:
                 if "live" in groups:
                     print("[h38] ---- 直播（live/fuzz 口径）----", flush=True)
                     # 直播断言已合并到 consistency；此处保留组名占位，便于分组跑。
+                if "boundary" in groups:
+                    print("[h38] ---- 权限边界/误操作/断网（H50）----", flush=True)
+                    await group_boundary(browser, data)
             finally:
                 with contextlib.suppress(PlaywrightError):
                     await browser.close()
