@@ -1996,3 +1996,15 @@ et_bench.cpp:356/449）：手写 ClientHello + 读 ServerHello，	ls_ok=true、T
 - **风险/回滚**：纯前端新增，桌面版行为不变；`revert cd7eae78` 即可。
 - **入口**：设置（顶栏齿轮）→「界面模式」→ 竖屏模式；或直接 `localStorage.setItem('douyin_ui_mode','portrait')` 后刷新。
 
+## 推送到课程仓库 git.wpsit.cn（2026-12-04 23:1x）
+
+- **目标仓库**：`https://git.wpsit.cn/hzau-2028-cpp-tasks/mingdongyang`（`master` 分支）。
+- **落点**：`ClassExamProject/go2cpp/`（**注意**：用户口述的 `src/master/ClassExamProject/go2cpp` 在仓库中不存在——远端顶层就是 `ClassExamProject/`，且其下原本只有 `CMakeLists.txt` 与 `ReadMe.md`，故按 `ClassExamProject/go2cpp` 落盘）。
+- **两次提交**：
+  1. `e8dbdfb` — `feat(go2cpp): import the Go2Cpp base project (source/docs/demos, no binaries)`：**4,366 文件 / 1,197,763 行插入**；
+  2. `1109912` — `chore(go2cpp): drop stray top-level log files from the import`：删除误带的 `.dsh_tmp_*.log`/`client.log`/`http.log`/`kv_test.log`（5 文件 / −134 行）。
+- **传输范围**：`src/`(304)、`include/`(492)、`user/`(165)、`demo/`(109)、`mcp/`(139)、`docs/`(1,106)、`tests/`(1,458)、`examples/`、`tools/`、`benchmarks/`、`cmake/`、`scripts/`、`important_docs/`、根 `CMakeLists.txt`/`README.md`/`LICENSE` 等；**合计 4,361 文件 / 97 MB**。
+- **明确排除**：`.build-*`（数百个构建目录）、`app/`（104 MB 旧构建+DB+日志）、`.git/`、`third_party/`、`log/`/`temp/`/`data/`、**所有视频（`*.mp4`/`*.webm`/`*.mov`/`*.avi`）**、DB/WAL、`*.bak`、`*.o/*.a/*.so`、`*.pids`。
+- **验证**：远端 `master` = `1109912`；浅克隆检查 `ClassExamProject/go2cpp` **4,361 文件**、顶层 29 项、**无残留日志**。
+- **凭据**：使用用户提供的账号完成推送（**凭据未写入仓库、未写入台账、未写入任何提交**）；临时克隆目录 `E:\CodexWorkspace\_wpsit_*` 因 Windows 文件锁未能自动删除（可手动清理，无内容风险）。
+
