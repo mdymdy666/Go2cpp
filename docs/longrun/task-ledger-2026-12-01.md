@@ -1848,3 +1848,16 @@ o-letsencrypt）、一直自签。
 
 - 已发 6 个 agent：**README 的 B 部分删除「面试官可能追问的 5 个问题 + 答案」**；其余保留（A 运行指南；B 展示能力 / src/** file:line / 设计取舍 / 工业对标 / 可复算数字）。
 - 验收口径同步：README 不再要求「追问 5 问」。
+
+## 生产中断与恢复 + demo03/04 验收（2026-12-04 21:4x）
+
+### 生产中断（已恢复）
+- **现象**：`restart_stack.sh` 报 `STACK FAIL`；`30080` 无监听、`local/public healthz=000`；日志显示 `nohup: failed to run command '.../douyin': No such file or directory`——**主构建里的 `douyin` 可执行文件被清掉了**。
+- **原因**：多个 demo agent 在 `.build-gmp` 上反复 `cmake -S . -B .build-gmp` 重新配置与增量构建，**主 target 的产物丢失**（`user/modules/app/douyin/` 下只剩 `CMakeFiles` 与 `cmake_install.cmake`），而 `restart_stack.sh` 只负责重启、不重新编译。
+- **恢复**：`cmake --build .build-gmp --target douyin -j8`（Built target douyin，1,863,000 B）→ 用 `/tmp/douyin-pub.ini` + `GO2CPP_DEBUG_HTTP_PORT=39115` 拉起 → **`local=200`、`public=200`、`debug=200`**。
+- **教训（写死）**：① demo agent **只在独立构建目录**（`.build-demo-*`）编译，**不在 `.build-gmp` 上反复 configure**；② `restart_stack.sh` 起服务前**必须先确认二进制存在**（可加 `test -x` 检查）；③ 生产重启后**必须**验证 `local/public/debug` 三个 200。
+
+### demo03 / demo04 验收
+- **demo03-media-webrtc（H82，`773811a2`/`b3f44cc0`）**：**5,214 行**、`demo03_media` 编译 0/0、UI **32,448 B**、`verify_demo03` **87/0**；真实调用 `rtp_packet`/`srtp`/`jitter_buffer`/`rtx`/`twcc`/`gcc`（file:line 已给）；增强：6 场景 12 参数可调、一键全跑汇总、SRTP 认证失败显式 Fail；**未做**：DTLS 全握手（固定 master key，仅 SRTP 数据面）、ICE 仅 host 回环、无 FEC。
+- **demo04-p2p（H83，`de4ee9a7`）**：**4,761 行**、UI **25,404 B**、`verify_demo04` **60/0**；**修复 P0**：打洞候选交换方向反转（原实现自环假成功，`punch_card.cpp:159-165`）；增强：逐步骤日志、一键全跑汇总、verify 48→60；**未做**：跨主机真实 NAT、TURN 鉴权/TCP/TLS。
+- **公网 demo 路由**：重启 TLS 代理后 `/demo/01/`~`/demo/06/` **全部 200**（`https://8.148.80.173:30001/demo/0N/`）。
