@@ -2245,6 +2245,50 @@ void Api::Register(Router& router) {
                                "{\"ok\":true,\"item\":" + DanmakuJson(*item) + "}");
                });
 
+    // ---------------- 创作者数据中心（H46） ----------------
+    // 必须注册在 /api/users/:id/stats 之前：Router 先命中者生效，否则 "me" 会被
+    // 当成用户 id 解析（404）。
+    router.Add(http::Method::Get, "/api/users/me/stats",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return ErrorJson(http::Status::Unauthorized, "unauthorized",
+                                        "请先登录");
+                   }
+                   const CreatorStats stats = dao().GetCreatorStats(auth->user_id, 7);
+                   std::string body =
+                       "{\"user_id\":" + std::to_string(auth->user_id) +
+                       ",\"summary\":{\"videos\":" + std::to_string(stats.videos) +
+                       ",\"total_views\":" + std::to_string(stats.total_views) +
+                       ",\"total_likes\":" + std::to_string(stats.total_likes) +
+                       ",\"followers\":" + std::to_string(stats.followers) +
+                       ",\"following\":" + std::to_string(stats.following) +
+                       "},\"trend\":[";
+                   for (std::size_t i = 0; i < stats.trend.size(); ++i) {
+                       if (i != 0) body += ',';
+                       body += "{\"date\":\"" + JsonEscape(stats.trend[i].date) +
+                               "\",\"views\":" +
+                               std::to_string(stats.trend[i].views) +
+                               ",\"likes\":" +
+                               std::to_string(stats.trend[i].likes) + "}";
+                   }
+                   body += "],\"top_videos\":[";
+                   for (std::size_t i = 0; i < stats.top_videos.size(); ++i) {
+                       if (i != 0) body += ',';
+                       const CreatorStats::TopVideo& video = stats.top_videos[i];
+                       body += "{\"id\":" + std::to_string(video.id) +
+                               ",\"title\":\"" + JsonEscape(video.title) +
+                               "\",\"cover\":\"" + JsonEscape(video.cover) +
+                               "\",\"view_count\":" +
+                               std::to_string(video.view_count) +
+                               ",\"like_count\":" +
+                               std::to_string(video.like_count) + "}";
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, std::move(body));
+               });
+
     router.Add(http::Method::Get, "/api/users/:id/stats", [this](const http::Request&, const PathParams& params) {
         const auto user_id = ParamInt(params, "id");
         if (!dao().GetUser(user_id)) {

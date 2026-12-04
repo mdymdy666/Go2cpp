@@ -1420,7 +1420,8 @@ async function profilePage(route) {
     </div>
     <div class="profile-actions">
       ${isMe
-        ? `<a class="ghost-btn" href="#/history">观看历史</a>
+        ? `<a class="ghost-btn" href="#/creator-stats">数据中心</a>
+           <a class="ghost-btn" href="#/history">观看历史</a>
            <a class="ghost-btn" href="#/live">直播</a>
            <a class="ghost-btn" href="#/history?tab=later">稍后再看</a>
            <a class="ghost-btn" href="#/settings">设置</a>
@@ -1440,6 +1441,61 @@ async function profilePage(route) {
     ${tabs}
     ${bodyBlock}
     <p style="text-align:center;color:#999;font-size:12px;margin:16px 0">${listNote}</p>`;
+}
+
+/* ---------------- 创作者数据中心（H46） ---------------- */
+
+/// H46：本人数据中心。数据全部来自 GET /api/users/me/stats；只读，不接受 user id，
+/// 因此不存在查看他人数据的入口（未登录只给登录引导）。
+async function creatorStatsPage() {
+  if (!AUTH.token || !AUTH.user) {
+    return loginPrompt('登录后查看数据中心');
+  }
+  const data = await api('/api/users/me/stats');
+  const summary = data.summary || {};
+  const trend = Array.isArray(data.trend) ? data.trend : [];
+  const topVideos = Array.isArray(data.top_videos) ? data.top_videos : [];
+  const cards = [
+    ['views', '播放', summary.total_views, '累计播放'],
+    ['likes', '点赞', summary.total_likes, '累计获赞'],
+    ['followers', '粉丝', summary.followers, '粉丝总数'],
+    ['videos', '作品', summary.videos, '已发布'],
+  ].map(([key, label, value, note]) => `<div class="creator-stat">
+      <b data-stat="${key}">${fmtCount(value)}</b><span>${label}</span><em>${note}</em>
+    </div>`).join('');
+  const maxViews = Math.max(1, ...trend.map((day) => Number(day.views) || 0));
+  const bars = trend.map((day) => {
+    const views = Number(day.views) || 0;
+    const likes = Number(day.likes) || 0;
+    const height = views <= 0 ? 2 : Math.max(6, Math.round((views / maxViews) * 100));
+    const label = String(day.date || '').slice(5);
+    return `<div class="trend-col" title="${esc(day.date)} 播放 ${views} / 点赞 ${likes}">
+        <span class="trend-value">${fmtCount(views)}</span>
+        <div class="trend-track"><b class="trend-fill" style="height:${height}%"></b></div>
+        <span class="trend-label">${esc(label)}</span>
+      </div>`;
+  }).join('');
+  const top = topVideos.map((video, index) => `<a class="top-video-item" href="#/video/${Number(video.id) || 0}">
+      <span class="top-rank ${index < 3 ? 'hot' : ''}">${index + 1}</span>
+      <img class="top-cover" src="${esc(asset(video.cover))}" alt="" loading="lazy" onerror="this.style.opacity=0">
+      <span class="top-body"><b>${esc(video.title || '未命名作品')}</b>
+        <em>▶ ${fmtCount(video.view_count)} · ♥ ${fmtCount(video.like_count)}</em></span>
+    </a>`).join('');
+  return `<div class="creator-head">
+      <a class="creator-back" href="#/profile/${meId()}">‹ 返回主页</a>
+      <h1>数据中心</h1>
+      <p class="hint">仅本人可见 · 最近 7 天按服务器本地日期统计</p>
+    </div>
+    <div class="creator-cards">${cards}</div>
+    <section class="creator-panel">
+      <div class="creator-panel-head"><h2>最近 7 天播放趋势</h2><span>播放次数</span></div>
+      <div class="trend-chart">${bars || '<p class="hint">暂无趋势数据</p>'}</div>
+      <p class="creator-note">播放趋势来自 /api/events 的 play 埋点；未埋点的日期显示 0（videos.play_count 只有累计值，无法回溯历史每日播放）。</p>
+    </section>
+    <section class="creator-panel">
+      <div class="creator-panel-head"><h2>作品播放 Top 5</h2><span>按累计播放量</span></div>
+      ${top || emptyView('作', '还没有已发布作品', '发布作品后这里会出现播放排行榜。', '')}
+    </section>`;
 }
 
 /* ---------------- 本轮（C）：设置页 / 关系列表 / 管理后台 ---------------- */
@@ -5572,6 +5628,7 @@ function parseRoute() {
   if (name === 'live') return { name: 'live', id: Number(segments[1] || 0), query };
   if (name === 'drafts') return { name: 'drafts', query };
   if (name === 'user' && segments[1]) return { name: 'user', id: Number(segments[1]), query };
+  if (name === 'creator-stats') return { name: 'creator-stats', query };
   if (['feed', 'search', 'publish', 'messages', 'login'].includes(name)) return { name, query };
   return { name: 'feed', query };
 }
@@ -5586,7 +5643,7 @@ function goBack() {
 }
 
 function setActiveTab(name) {
-  const map = { feed: 'feed', video: 'feed', search: 'search', topic: 'feed', publish: 'publish', messages: 'messages', profile: 'profile', drafts: 'profile', user: 'profile', recycle: 'profile', history: 'profile', settings: 'profile', 'notify-settings': 'profile', 'admin-review': 'profile' };
+  const map = { feed: 'feed', video: 'feed', search: 'search', topic: 'feed', publish: 'publish', messages: 'messages', profile: 'profile', 'creator-stats': 'profile', drafts: 'profile', user: 'profile', recycle: 'profile', history: 'profile', settings: 'profile', 'notify-settings': 'profile', 'admin-review': 'profile' };
   document.querySelectorAll('.tab').forEach((tab) => {
     tab.classList.toggle('active', tab.dataset.tab === map[name]);
   });
@@ -5665,6 +5722,7 @@ async function render() {
     else if (route.name === 'admin-review') html = await adminReviewPage();
     else if (route.name === 'admin') html = await adminPage(route);
     else if (route.name === 'relations') html = await relationsPage(route);
+    else if (route.name === 'creator-stats') html = await creatorStatsPage();
     else if (route.name === 'login') html = authPage();
     else html = await feedPage();
     if (token !== state.renderToken) return;

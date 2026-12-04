@@ -38,6 +38,31 @@ struct UserStats {
     std::int64_t following = 0;
 };
 
+/// @brief 创作者数据中心（H46）：已发布作品汇总 + 最近 N 天趋势 + 播放 Top5。
+/// @note 播放趋势来自 analytics_events 的 play 埋点：videos.play_count 只有累计
+///       值，没有时间维度，无法回溯「某天播放了多少」；缺埋点的日期返回 0。
+struct CreatorStats {
+    std::int64_t videos = 0;
+    std::int64_t total_views = 0;
+    std::int64_t total_likes = 0;
+    std::int64_t followers = 0;
+    std::int64_t following = 0;
+    struct TrendDay {
+        std::string date;  ///< YYYY-MM-DD（服务器本地时区）
+        std::int64_t views = 0;
+        std::int64_t likes = 0;
+    };
+    struct TopVideo {
+        std::int64_t id = 0;
+        std::string title;
+        std::string cover;
+        std::int64_t view_count = 0;
+        std::int64_t like_count = 0;
+    };
+    std::vector<TrendDay> trend;
+    std::vector<TopVideo> top_videos;
+};
+
 /// @brief 通知分页：items + 未读数（消息页红点）。
 struct NotificationPage {
     std::vector<Notification> items;
@@ -259,6 +284,8 @@ public:
 
     /// @brief 用户主页聚合计数（作品数/获赞/粉丝/关注）。
     UserStats GetUserStats(std::int64_t user_id);
+    /// @brief 创作者数据中心（H46）：已发布作品汇总 / 最近 days 天趋势 / 播放 Top5。
+    CreatorStats GetCreatorStats(std::int64_t user_id, int days = 7);
     /// @brief 通知列表（created_at 倒序，id 游标）+ 未读数。
     NotificationPage ListNotifications(std::int64_t user_id, int limit,
                                         std::int64_t before_id);

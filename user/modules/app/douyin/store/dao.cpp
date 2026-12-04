@@ -493,6 +493,100 @@ UserStats Dao::GetUserStats(std::int64_t user_id) {
     return stats;
 }
 
+CreatorStats Dao::GetCreatorStats(std::int64_t user_id, int days) {
+    CreatorStats stats;
+    if (days <= 0) days = 7;
+    if (days > 30) days = 30;
+    // 汇总只计「已发布且未下架」的作品；粉丝/关注来自 follows。
+    auto summary = m_db.raw()->Query(
+        "SELECT (SELECT COUNT(*) FROM videos WHERE author_id = ?"
+        "              AND status = 'published' AND taken_down = 0),"
+        " (SELECT COALESCE(SUM(play_count), 0) FROM videos WHERE author_id = ?"
+        "              AND status = 'published' AND taken_down = 0),"
+        " (SELECT COALESCE(SUM(like_count), 0) FROM videos WHERE author_id = ?"
+        "              AND status = 'published' AND taken_down = 0),"
+        " (SELECT COUNT(*) FROM follows WHERE followee_id = ?),"
+        " (SELECT COUNT(*) FROM follows WHERE follower_id = ?)",
+        user_id, user_id, user_id, user_id, user_id);
+    if (!summary) {
+        m_last_error = summary.Err().ToString();
+        return stats;
+    }
+    {
+        auto rows = std::move(summary).Value();
+        if (rows.Next()) {
+            stats.videos = rows.Int64(0);
+            stats.total_views = rows.Int64(1);
+            stats.total_likes = rows.Int64(2);
+            stats.followers = rows.Int64(3);
+            stats.following = rows.Int64(4);
+        }
+    }
+    // 播放趋势：analytics_events(event='play', target='video:<id>') 与已发布作品
+    // 关联后按本地日期聚合；点赞趋势：likes 明细按创建日期聚合。
+    // 两者都只算仍可见的作品，口径与 summary 一致。
+    auto trend = m_db.raw()->Query(
+        "WITH RECURSIVE d(day, i) AS ("
+        " SELECT date('now', 'localtime', ?), 0"
+        " UNION ALL SELECT date(day, '+1 day'), i + 1 FROM d WHERE i + 1 < ?),"
+        " plays AS (SELECT date(ae.ts, 'unixepoch', 'localtime') AS day,"
+        "                  COUNT(*) AS n"
+        "           FROM analytics_events ae"
+        "           JOIN videos v ON ae.target = 'video:' || v.id"
+        "           WHERE ae.event = 'play' AND v.author_id = ?"
+        "             AND v.status = 'published' AND v.taken_down = 0"
+        "           GROUP BY 1),"
+        " liked AS (SELECT date(l.created_at, 'unixepoch', 'localtime') AS day,"
+        "                  COUNT(*) AS n"
+        "           FROM likes l JOIN videos v ON v.id = l.video_id"
+        "           WHERE v.author_id = ?"
+        "             AND v.status = 'published' AND v.taken_down = 0"
+        "           GROUP BY 1)"
+        " SELECT d.day, COALESCE(plays.n, 0), COALESCE(liked.n, 0)"
+        " FROM d LEFT JOIN plays ON plays.day = d.day"
+        "        LEFT JOIN liked ON liked.day = d.day"
+        " ORDER BY d.day",
+        "-" + std::to_string(days - 1) + " day", static_cast<std::int64_t>(days),
+        user_id, user_id);
+    if (!trend) {
+        m_last_error = trend.Err().ToString();
+        return stats;
+    }
+    {
+        auto rows = std::move(trend).Value();
+        while (rows.Next()) {
+            CreatorStats::TrendDay day;
+            day.date = rows.Text(0);
+            day.views = rows.Int64(1);
+            day.likes = rows.Int64(2);
+            stats.trend.push_back(std::move(day));
+        }
+    }
+    // 播放量 Top5：只统计仍可见的已发布作品。
+    auto top = m_db.raw()->Query(
+        "SELECT id, title, cover_path, play_count, like_count FROM videos"
+        " WHERE author_id = ? AND status = 'published' AND taken_down = 0"
+        " ORDER BY play_count DESC, id DESC LIMIT 5",
+        user_id);
+    if (!top) {
+        m_last_error = top.Err().ToString();
+        return stats;
+    }
+    {
+        auto rows = std::move(top).Value();
+        while (rows.Next()) {
+            CreatorStats::TopVideo video;
+            video.id = rows.Int64(0);
+            video.title = rows.Text(1);
+            video.cover = rows.Text(2);
+            video.view_count = rows.Int64(3);
+            video.like_count = rows.Int64(4);
+            stats.top_videos.push_back(std::move(video));
+        }
+    }
+    return stats;
+}
+
 NotificationPage Dao::ListNotifications(std::int64_t user_id, int limit,
                                         std::int64_t before_id) {
     NotificationPage page;

@@ -1232,3 +1232,37 @@ html[data-theme="light"] .edit-form {
 .live-viewer-row-name { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live-viewer-row-seen { font-size: 11px; color: var(--muted); white-space: nowrap; }
 .live-viewer-empty { padding: 18px 8px; text-align: center; color: var(--muted); font-size: 12px; }
+
+/* ---------------- 创作者数据中心（H46） ---------------- */
+.creator-head { padding: 18px 16px 6px; }
+.creator-head h1 { margin: 6px 0 4px; font-size: 26px; }
+.creator-back { color: var(--muted); font-size: 13px; }
+.creator-head .hint { color: var(--faint); font-size: 12px; margin: 0; }
+.creator-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 10px 16px 4px; }
+.creator-stat { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 12px 10px; text-align: center; }
+.creator-stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+.creator-stat span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.creator-stat em { display: none; }
+.creator-panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); margin: 12px 16px; padding: 14px; }
+.creator-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.creator-panel-head h2 { margin: 0; font-size: 15px; }
+.creator-panel-head span { color: var(--faint); font-size: 11px; }
+.trend-chart { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; align-items: end; margin-top: 14px; min-height: 132px; }
+.trend-col { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; }
+.trend-value { color: var(--faint); font-size: 10px; font-variant-numeric: tabular-nums; }
+.trend-track { display: flex; align-items: flex-end; width: 100%; max-width: 34px; height: 96px; background: var(--card-2); border-radius: 8px; overflow: hidden; }
+.trend-fill { display: block; width: 100%; min-height: 2px; background: linear-gradient(180deg, var(--cyan), var(--accent)); border-radius: 8px 8px 0 0; }
+.trend-label { color: var(--faint); font-size: 10px; white-space: nowrap; }
+.creator-note { color: var(--faint); font-size: 11px; line-height: 1.5; margin: 12px 0 0; }
+.top-video-item { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+.top-video-item:first-of-type { border-top: 0; }
+.top-rank { width: 20px; text-align: center; color: var(--faint); font-size: 13px; flex: none; }
+.top-rank.hot { color: var(--accent); font-weight: 700; }
+.top-cover { width: 76px; height: 44px; object-fit: cover; border-radius: 8px; background: var(--card-2); flex: none; }
+.top-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.top-body b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-body em { color: var(--faint); font-size: 11px; font-style: normal; }
+@media (max-width: 420px) {
+  .creator-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trend-chart { gap: 5px; }
+}
