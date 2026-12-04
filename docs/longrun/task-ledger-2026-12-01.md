@@ -1231,3 +1231,9 @@ o-letsencrypt）、一直自签。
 - **任务**：`GET /api/users/me/stats`（summary + 最近 7 天 trend + top5 作品）+ 前端 `#/creator-stats`（4 数字卡 + 纯 CSS 柱状图 + top5 列表）+ `verify_creator_stats.py`；bump `v=20261204a`。
 - **约束**：算不出的数据必须返回 0 并在报告里标注缺口，**禁止伪造**；隔离 30198 + `/var/tmp/douyin-h46`；不动 30080/MediaMTX/隧道。
 - 验收：`verify_creator_stats` 全绿 + `ui_matrix 109/0` + `e2e 0/0/0` + `verify_danmaku 31/0` 不回归。
+
+## H46 创作者数据面板进行中（2026-12-04 14:4x）
+
+- 工作区：`handlers.cpp`（`/api/users/me/stats`）、`static/app.js`（creator-stats 5 处引用）、`styles.css`、`index.html`、`store/dao.h`/`dao.cpp`（统计查询）。
+- `scripts/verify_creator_stats.py` 已写；报告 `creator-stats-2026-12-04.md` 待出。
+- 单 agent 策略：等 H46 提交后再派 bug 修复线，避免 `handlers.cpp`/`app.js` 冲突。
