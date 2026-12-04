@@ -1366,3 +1366,12 @@ o-letsencrypt）、一直自签。
   - H49 自测：变异（删 13 行解析）36/4 → 36/0；回归 collections 53/0、comments 69/0、danmaku 31/0、creator_stats 30/0、ui 109/0、e2e 0/0/0；`restart_stack.sh` + `verify_stack.sh` 双 OK。
 - `v=20261204d`；30197 已停、临时副本已删。
 - **已知风险**（记录）：昵称源前 200/前端前 30（超范围 @ 不通知，与评论 @ 现状一致）；mention 列表 N+1 查 danmaku_id（实测无感）。
+
+## H50（B 线，`15ab9faa`）：发现 3 个 P1 + H52 派单修复（2026-12-04 16:0x）
+
+- **H50-1 合集可见性泄露**（P1）：私密/仅粉丝/已下架视频仍出现在**他人与游客**的 `GET /api/collections/:id`，列表 `video_count` 也计入（`store/dao.cpp:2182/1960`、`server/handlers.cpp:3370/3438`）。
+- **H50-2 封禁后旧 token 仍可写**（P1）：点赞/评论/建合集全成功（`server/auth.cpp:140` 不查 status；ban `handlers.cpp:4151` 未 `RevokeUserTokens`）。
+- **H50-3 JSON `\u` 代理对写成 CESU-8**（P1）：emoji 损坏 + 响应体非法 UTF-8（`handlers.cpp:283/295`）。
+- **B 线交付**：`scripts/verify_h50_findings.py` → **checks=25 failures=12**（修前红，修后须 0）；`fuzz_user.py --only boundary` 9/0、全量 62/0；变异 9/1→9/0；回归 ui 109/0、e2e 0/0/0、collections 53/0、comments 69/0、whep 18/0、publish_recovery 23/0；报告 `docs/reports/bugfix-2026-12-04.md`。
+- **H52（`50d5cf43`）修复**：① 合集详情/列表复用 `VideoVisibleToViewer` 且 `video_count` 同口径；② 写接口鉴权查 `users.status` + ban 时吊销 token（并明确只读是否拦）；③ `\u` 代理对合并成单码点、孤立代理项替换 U+FFFD。
+- 硬门槛：`verify_h50_findings` **25/0** + 七套回归 + `verify_stack` STACK OK；bump `v=20261204e`。
