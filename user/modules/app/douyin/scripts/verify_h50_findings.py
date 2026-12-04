@@ -311,11 +311,11 @@ def reproduce_collection_visibility(t4: str, uid4: int, t2: str, uid2: int,
     row = next((c for c in (listing[1] or {}).get("items") or []
                 if int(c.get("id") or 0) == cid), {})
     check("合集列表 video_count 不统计私密视频",
-          int(row.get("video_count") or -1) == 0,
+          int(row.get("video_count", -1)) == 0,
           "video_count=0（私密视频不应计入公开合集）",
           f"video_count={row.get('video_count')}")
     check("合集详情 count 与 videos 长度自洽",
-          int((other[1] or {}).get("count") or -1) == len(video_ids(other[1])),
+          int((other[1] or {}).get("count", -1)) == len(video_ids(other[1])),
           "count == len(videos)",
           f"count={(other[1] or {}).get('count')} len={len(video_ids(other[1]))}")
 
