@@ -1239,6 +1239,18 @@ std::string LiveMessageJson(const LiveMessage& message) {
            ",\"created_at\":" + std::to_string(message.created_at) + "}";
 }
 
+/// @brief H45 视频弹幕 JSON：time_ms 是视频内时间点，前端按 currentTime 匹配。
+std::string DanmakuJson(const Danmaku& item) {
+    return "{\"id\":" + std::to_string(item.id) +
+           ",\"video_id\":" + std::to_string(item.video_id) +
+           ",\"user_id\":" + std::to_string(item.user_id) +
+           ",\"user\":\"" + JsonEscape(item.nickname) + "\"" +
+           ",\"content\":\"" + JsonEscape(item.content) + "\"" +
+           ",\"time_ms\":" + std::to_string(item.time_ms) +
+           ",\"color\":\"" + JsonEscape(item.color) + "\"" +
+           ",\"created_at\":" + std::to_string(item.created_at) + "}";
+}
+
 std::string ConversationJson(const Conversation& conversation) {
     return "{\"user_id\":" + std::to_string(conversation.user_id) +
            ",\"nickname\":\"" + JsonEscape(conversation.nickname) +
@@ -2138,6 +2150,99 @@ void Api::Register(Router& router) {
                        visible.push_back(comment);
                    }
                    return Json(http::Status::Ok, ListJson(visible));
+               });
+
+    // ---------------- H45 视频弹幕（增量拉取 + 登录发送） ----------------
+    // 与直播弹幕（/api/live/:id/messages）分开：视频弹幕按视频内时间点 time_ms
+    // 回放，after_id 只用于增量同步，不参与播放时序。
+
+    router.Add(http::Method::Get, "/api/videos/:id/danmaku",
+               [this](const http::Request& request, const PathParams& params) {
+                   const std::int64_t video_id = ParamInt(params, "id");
+                   const std::int64_t after_id = QueryInt(request, "after_id", 0);
+                   int limit = static_cast<int>(QueryInt(request, "limit", 100));
+                   if (limit < 1) limit = 1;
+                   if (limit > 200) limit = 200;
+                   const auto video = dao().GetVideo(video_id);
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   if (!video || video->status == "deleted" ||
+                       !VideoVisibleToViewer(dao(), *video,
+                                             auth ? &*auth : nullptr)) {
+                       return ErrorJson(http::Status::NotFound, "video_not_found");
+                   }
+                   const std::vector<Danmaku> items =
+                       dao().ListDanmaku(video_id, after_id, limit);
+                   std::string body = "{\"count\":" + std::to_string(items.size()) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < items.size(); ++i) {
+                       if (i != 0) body += ',';
+                       body += DanmakuJson(items[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, body);
+               });
+
+    router.Add(http::Method::Post, "/api/videos/:id/danmaku",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t video_id = ParamInt(params, "id");
+                   const auto video = dao().GetVideo(video_id);
+                   if (!video || video->status == "deleted" ||
+                       !VideoVisibleToViewer(dao(), *video, &*auth)) {
+                       return ErrorJson(http::Status::NotFound, "video_not_found");
+                   }
+                   const std::string content =
+                       Trim(JsonField(request.body, "content"));
+                   const int length = Utf8Length(content);
+                   if (length < 1 || length > 50) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_content",
+                                        "弹幕需 1-50 个字符");
+                   }
+                   const std::string word = SensitiveWord(content);
+                   if (!word.empty()) {
+                       return ErrorJson(http::Status::UnprocessableEntity,
+                                        "sensitive_word", "弹幕包含敏感词：" + word);
+                   }
+                   const std::int64_t time_ms =
+                       JsonInt(request.body, "time_ms", -1);
+                   const std::int64_t duration_limit =
+                       video->duration_ms > 0 ? video->duration_ms : 3600000;
+                   if (time_ms < 0 || time_ms > duration_limit) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_time",
+                                        "time_ms 需在 0..视频时长 内");
+                   }
+                   std::string color = Trim(JsonField(request.body, "color"));
+                   if (color.empty()) color = "#ffffff";
+                   const auto is_hex = [](char ch) {
+                       return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+                              (ch >= 'A' && ch <= 'F');
+                   };
+                   bool valid_color = color.size() == 7 && color[0] == '#';
+                   for (std::size_t i = 1; valid_color && i < color.size(); ++i) {
+                       valid_color = is_hex(color[i]);
+                   }
+                   if (!valid_color) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_color",
+                                        "color 需为 #RRGGBB");
+                   }
+                   std::string error;
+                   const auto item = dao().AddDanmaku(video_id, auth->user_id,
+                                                      content, time_ms, color, &error);
+                   if (!item) {
+                       const http::Status status =
+                           error == "video_not_found" ? http::Status::NotFound
+                                                      : http::Status::InternalError;
+                       return ErrorJson(status,
+                                        error.empty() ? "send_failed" : error,
+                                        "发送失败");
+                   }
+                   return Json(http::Status::Created,
+                               "{\"ok\":true,\"item\":" + DanmakuJson(*item) + "}");
                });
 
     router.Add(http::Method::Get, "/api/users/:id/stats", [this](const http::Request&, const PathParams& params) {

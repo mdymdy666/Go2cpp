@@ -104,6 +104,18 @@ struct LiveMessage {
     std::int64_t created_at = 0;
 };
 
+/// @brief 视频弹幕（danmaku，H45）：time_ms 为视频内时间点（毫秒）。
+struct Danmaku {
+    std::int64_t id = 0;
+    std::int64_t video_id = 0;
+    std::int64_t user_id = 0;
+    std::string nickname;
+    std::string content;
+    std::int64_t time_ms = 0;
+    std::string color = "#ffffff";
+    std::int64_t created_at = 0;
+};
+
 /// @brief 直播观众（live_viewers JOIN users；只含 60s 活跃窗口内的行）。
 struct LiveViewer {
     std::int64_t user_id = 0;
@@ -291,7 +303,17 @@ public:
     std::optional<LiveSession> GetLiveSession(std::int64_t session_id);
     std::vector<LiveMessage> ListLiveMessages(std::int64_t session_id,
                                               std::int64_t after_id, int limit);
-    /// @brief 下架隐藏一条弹幕（幂等 INSERT OR IGNORE）；只影响展示，不物理删除。
+    // ---- 视频弹幕（H45） ----
+    /// @brief 幂等补齐 danmaku 表（schema.sql 已含；旧库/旧 schema 文件兜底）。
+    bool EnsureDanmakuSchema(std::string* error);
+    /// @brief 按 id 增量拉取视频弹幕（id > after_id，升序，最多 limit 条）。
+    std::vector<Danmaku> ListDanmaku(std::int64_t video_id, std::int64_t after_id,
+                                     int limit);
+    /// @brief 写一条视频弹幕并回读（含昵称）；视频不存在时 error="video_not_found"。
+    std::optional<Danmaku> AddDanmaku(std::int64_t video_id, std::int64_t user_id,
+                                      std::string_view content,
+                                      std::int64_t time_ms,
+                                      std::string_view color, std::string* error);    /// @brief 下架隐藏一条弹幕（幂等 INSERT OR IGNORE）；只影响展示，不物理删除。
     /// @param hidden 出参：写入后该弹幕是否处于隐藏状态。
     bool HideLiveMessage(std::int64_t message_id, std::int64_t admin_id,
                          std::string_view reason, bool* hidden, std::string* error);

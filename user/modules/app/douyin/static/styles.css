@@ -354,6 +354,63 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 }
 .player-wrap.failed .player-fallback { display: block; }
 
+/* H45 视频弹幕：layer 盖在播放器上但不吃点击（pointer-events:none），
+   弹幕从右向左匀速滚动；同秒多条由 JS 分配到 6 条轨道纵向错开。 */
+.danmaku-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* H45：弹幕层的定位父级——只包 video，避免弹幕飘到下方的输入条/倍速条上。 */
+.player-stage { position: relative; }
+.danmaku-layer[hidden] { display: none; }
+.danmaku-item {
+  position: absolute;
+  left: 100%;
+  top: 6%;
+  max-width: 90%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), 0 0 6px rgba(0, 0, 0, 0.55);
+  will-change: transform;
+  animation-name: danmaku-scroll;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+@keyframes danmaku-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(calc(-1 * var(--danmaku-distance, 900px))); }
+}
+.danmaku-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+}
+.danmaku-toggle { flex: none; }
+.danmaku-toggle.off { opacity: 0.6; }
+.danmaku-form { display: flex; flex: 1; gap: 8px; min-width: 0; }
+.danmaku-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--card-2);
+  color: var(--text);
+  font-size: 13px;
+}
+.danmaku-form .primary-btn { flex: none; }
+
 .detail-title { margin: 0; font-size: 20px; line-height: 1.4; }
 .detail-desc { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.65; white-space: pre-wrap; }
 
@@ -805,7 +862,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
      作者/标题/评论都在右栏独立滚动，不与其重叠。 */
   .detail .player-wrap { grid-area: player; position: sticky; top: 76px;
     max-height: calc(100vh - 120px); overflow: hidden; }
-  .detail .player { max-height: calc(100vh - 160px); }
+  .detail .player { max-height: calc(100vh - 210px); }
   .detail-side { grid-area: side; display: grid; gap: 16px; min-width: 0; }
   .publish-form { max-width: 640px; }
   .profile-head, .profile-stats, .profile-actions { max-width: 760px; }

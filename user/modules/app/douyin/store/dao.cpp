@@ -1,5 +1,6 @@
 #include "store/dao.h"
 
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1543,6 +1544,157 @@ bool Dao::AddEvent(std::int64_t user_id, std::string_view event_name,
         return false;
     }
     return true;
+}
+
+/* ---------------- 视频弹幕（H45） ---------------- */
+
+namespace {
+
+// danmaku 表懒建标记：schema.sql 已含该表；这里兜住「旧 schema 文件 + 旧库」
+// 的首次读写路径（与 EnsureLiveHideSchema 同一模式）。进程内建一次即可。
+std::mutex g_danmaku_schema_mutex;
+bool g_danmaku_schema_ready = false;
+
+const char* kDanmakuSchema[] = {
+    "CREATE TABLE IF NOT EXISTS danmaku("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,"
+    " user_id INTEGER NOT NULL REFERENCES users(id),"
+    " content TEXT NOT NULL,"
+    " time_ms INTEGER NOT NULL,"
+    " color TEXT NOT NULL DEFAULT '#ffffff',"
+    " created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_danmaku_video ON danmaku(video_id, id)",
+};
+
+}  // namespace
+
+bool Dao::EnsureDanmakuSchema(std::string* error) {
+    std::lock_guard<std::mutex> lock(g_danmaku_schema_mutex);
+    if (g_danmaku_schema_ready) {
+        return true;
+    }
+    for (const char* sql : kDanmakuSchema) {
+        auto result = m_db.raw()->Exec(sql);
+        if (!result) {
+            m_last_error = result.Err().ToString();
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return false;
+        }
+    }
+    g_danmaku_schema_ready = true;
+    return true;
+}
+
+std::vector<Danmaku> Dao::ListDanmaku(std::int64_t video_id,
+                                      std::int64_t after_id, int limit) {
+    std::vector<Danmaku> items;
+    if (!EnsureDanmakuSchema(nullptr)) {
+        return items;
+    }
+    if (limit <= 0) {
+        limit = 100;
+    }
+    auto result = m_db.raw()->Query(
+        "SELECT d.id, d.video_id, d.user_id, COALESCE(u.nickname, ''), "
+        "d.content, d.time_ms, d.color, d.created_at "
+        "FROM danmaku d LEFT JOIN users u ON u.id = d.user_id "
+        "WHERE d.video_id = ? AND d.id > ? ORDER BY d.id ASC LIMIT ?",
+        video_id, after_id, static_cast<std::int64_t>(limit));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return items;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        Danmaku item;
+        item.id = rows.Int64(0);
+        item.video_id = rows.Int64(1);
+        item.user_id = rows.Int64(2);
+        item.nickname = rows.Text(3);
+        item.content = rows.Text(4);
+        item.time_ms = rows.Int64(5);
+        item.color = rows.Text(6);
+        item.created_at = rows.Int64(7);
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+std::optional<Danmaku> Dao::AddDanmaku(std::int64_t video_id,
+                                       std::int64_t user_id,
+                                       std::string_view content,
+                                       std::int64_t time_ms,
+                                       std::string_view color,
+                                       std::string* error) {
+    if (!EnsureDanmakuSchema(nullptr)) {
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return std::nullopt;
+    }
+    {
+        // 先查视频：仅靠外键失败无法区分「视频不存在」和「数据库故障」。
+        auto video = m_db.raw()->Query("SELECT 1 FROM videos WHERE id = ?",
+                                       video_id);
+        if (!video) {
+            m_last_error = video.Err().ToString();
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return std::nullopt;
+        }
+        auto rows = std::move(video).Value();
+        if (!rows.Next()) {
+            if (error != nullptr) {
+                *error = "video_not_found";
+            }
+            return std::nullopt;
+        }
+    }
+    auto inserted = m_db.raw()->Exec(
+        "INSERT INTO danmaku(video_id, user_id, content, time_ms, color, "
+        "created_at) VALUES(?, ?, ?, ?, ?, strftime('%s','now'))",
+        video_id, user_id, std::string(content), time_ms, std::string(color));
+    if (!inserted) {
+        m_last_error = inserted.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return std::nullopt;
+    }
+    const std::int64_t id = m_db.raw()->LastInsertRowId();
+    auto back = m_db.raw()->Query(
+        "SELECT d.id, d.video_id, d.user_id, COALESCE(u.nickname, ''), "
+        "d.content, d.time_ms, d.color, d.created_at "
+        "FROM danmaku d LEFT JOIN users u ON u.id = d.user_id WHERE d.id = ?",
+        id);
+    if (!back) {
+        m_last_error = back.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return std::nullopt;
+    }
+    auto rows = std::move(back).Value();
+    if (!rows.Next()) {
+        if (error != nullptr) {
+            *error = "danmaku_not_found";
+        }
+        return std::nullopt;
+    }
+    Danmaku item;
+    item.id = rows.Int64(0);
+    item.video_id = rows.Int64(1);
+    item.user_id = rows.Int64(2);
+    item.nickname = rows.Text(3);
+    item.content = rows.Text(4);
+    item.time_ms = rows.Int64(5);
+    item.color = rows.Text(6);
+    item.created_at = rows.Int64(7);
+    return item;
 }
 
 }  // namespace douyin

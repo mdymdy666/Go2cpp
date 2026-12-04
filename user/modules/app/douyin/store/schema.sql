@@ -195,6 +195,21 @@ CREATE INDEX IF NOT EXISTS idx_hidden_live_msg_session
 
 PRAGMA user_version = 2;
 
+-- H45 视频弹幕：time_ms 是视频内时间点（毫秒），不是墙上时间；color 为 #RRGGBB。
+-- 与直播弹幕（live_messages，按会话 + 实时）分开存：视频弹幕可回放、可增量拉取。
+-- 最小可用：不做屏蔽词表 / 举报 / 密度分档（见 docs/reports/danmaku-2026-12-04.md）。
+CREATE TABLE IF NOT EXISTS danmaku (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_id   INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    content    TEXT    NOT NULL,
+    time_ms    INTEGER NOT NULL,                        -- 0..duration_ms
+    color      TEXT    NOT NULL DEFAULT '#ffffff',      -- #RRGGBB
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_danmaku_video ON danmaku(video_id, id);
+
 -- ---- 本轮新增（v2：上传幂等键 + 转码状态） ----
 -- 幂等键：同一用户 + 同一 scope + 同一 Idempotency-Key 只对应一个视频（S4.2）。
 CREATE TABLE IF NOT EXISTS idempotency_keys (

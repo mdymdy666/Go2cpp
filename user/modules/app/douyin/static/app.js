@@ -150,6 +150,21 @@ const state = {
   liveMessageCount: 0,
   // P3-1：发送中互斥标记——Enter 连按 / Enter+点「发送」不会重复提交同一条弹幕。
   liveSending: false,
+  // H45 视频弹幕：items 是已拉到的全部条目（含已发射/未到点），
+  // launched 记录已上屏的 id（seek 后不重复补发），lastId 用于 after_id 增量，
+  // lanes 记录每条轨道最近一次发射时间（同秒多条纵向错开）。
+  danmaku: {
+    videoId: 0,
+    items: [],
+    seen: new Set(),
+    launched: new Set(),
+    lastId: 0,
+    timer: 0,
+    enabled: true,
+    sending: false,
+    lanes: [],
+    lastTickMs: 0,
+  },
   // U13：HLS 演示（本地 ffmpeg 切片）——请求标记 / hls.js 实例 / 按需加载缓存。
   // U16：liveHlsUrl 非空时改播真实推流（MediaMTX 的 master playlist），空则回退本地切片。
   liveHlsRequested: false,
@@ -853,14 +868,28 @@ async function videoPage(route) {
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg>
     </button>
     <div class="player-wrap" id="playerWrap">
+      <div class="player-stage">
       <video class="player" id="player" controls playsinline preload="metadata"
         data-resume="${Number(watched.progress_ms) || 0}"
         poster="${esc(asset(video.cover))}">
         <source src="${esc(asset(video.video))}" type="video/mp4">
       </video>
+      <!-- H45 视频弹幕层：绝对定位盖在画面上，pointer-events:none 不挡播放器控件。 -->
+      <div class="danmaku-layer" id="danmakuLayer" aria-hidden="true"></div>
       <!-- P2-3：自动播放被浏览器策略拦截时显示的显式入口，不静默失败。 -->
       <button class="autoplay-hint" id="autoplayHint" type="button" data-action="play-video" hidden>▶ 点击播放</button>
       <div class="player-fallback">视频暂时无法播放<br><span class="hint">请稍后重试，或浏览其他作品</span></div>
+      </div>
+      <!-- H45 视频弹幕：开关 + 输入发送。输入框始终显示，未登录发送时引导登录。 -->
+      <div class="danmaku-bar">
+        <button class="ghost-btn danmaku-toggle" type="button" id="danmakuToggle"
+          data-action="danmaku-toggle" aria-pressed="true">弹幕 开</button>
+        <form class="danmaku-form" id="danmakuForm" autocomplete="off">
+          <input id="danmakuInput" type="text" maxlength="50"
+            placeholder="${AUTH.user ? '发弹幕…' : '登录后发弹幕'}" aria-label="弹幕内容">
+          <button class="primary-btn" type="submit">发送</button>
+        </form>
+      </div>
       <!-- BUG-2：倍速条与播放器同属 sticky 容器，滚动时整体固定，避免被视频盖住。 -->
       <div class="player-tools" id="playerTools">
         <div class="speed-group" role="group" aria-label="播放倍速">
@@ -1919,6 +1948,238 @@ function setupVideoController(player, videoId) {
   player.addEventListener('ended', () => push(true));
 }
 
+/* ---------------- H45 视频弹幕（最小可用） ----------------
+   数据：GET /api/videos/:id/danmaku?after_id=N 增量拉取；POST 需登录。
+   播放：timeupdate 每 ~250ms 触发，把 time_ms 落在 [now-600, now+120] 的条目
+   上屏；seek 超过 1.5s 时把已过去的条目标记 launched，避免跳进度后补发一屏。
+   避让：6 条轨道，选「最久未使用」的一条；同一秒多条自然错开。 */
+const DANMAKU_LANES = 6;
+// 轨道高度间隔：layer 高度的 14%，从 6% 起，避开播放器顶部返回按钮。
+const DANMAKU_LANE_STEP = 14;
+
+function danmakuOn() {
+  return state.danmaku.enabled;
+}
+
+function paintDanmakuToggle() {
+  const button = $('#danmakuToggle');
+  const on = danmakuOn();
+  if (button) {
+    button.textContent = on ? '弹幕 开' : '弹幕 关';
+    button.setAttribute('aria-pressed', on ? 'true' : 'false');
+    button.classList.toggle('off', !on);
+  }
+  const layer = $('#danmakuLayer');
+  if (layer) layer.hidden = !on;
+}
+
+function resetDanmakuState(videoId) {
+  if (state.danmaku.timer) clearInterval(state.danmaku.timer);
+  state.danmaku = {
+    videoId,
+    items: [],
+    seen: new Set(),
+    launched: new Set(),
+    lastId: 0,
+    timer: 0,
+    enabled: localStorage.getItem('douyin_danmaku') !== 'off',
+    sending: false,
+    lanes: [],
+    lastTickMs: 0,
+  };
+}
+
+function appendDanmakuItems(items) {
+  const fresh = [];
+  (items || []).forEach((item) => {
+    const id = Number(item && item.id) || 0;
+    if (!id || state.danmaku.seen.has(id)) return;
+    state.danmaku.seen.add(id);
+    if (id > state.danmaku.lastId) state.danmaku.lastId = id;
+    state.danmaku.items.push(item);
+    fresh.push(item);
+  });
+  return fresh;
+}
+
+function fetchDanmaku(afterId) {
+  const videoId = state.danmaku.videoId;
+  if (!videoId) return Promise.resolve([]);
+  return api(`/api/videos/${videoId}/danmaku?after_id=${afterId}&limit=200`)
+    .then((data) => {
+      // 慢响应可能落在切页之后：只把结果交给仍属于同一视频的弹幕状态。
+      if (state.danmaku.videoId !== videoId) return [];
+      return appendDanmakuItems(data && data.items);
+    })
+    .catch(() => []);
+}
+
+/* 选轨道：优先用最久没被占用的那条；首次全部为空时从 0 开始。 */
+function danmakuLane(now) {
+  const lanes = state.danmaku.lanes;
+  let lane = 0;
+  for (let i = 0; i < DANMAKU_LANES; i += 1) {
+    if (lanes[i] === undefined) {
+      lanes[i] = now;
+      return i;
+    }
+    if (lanes[i] < lanes[lane]) lane = i;
+  }
+  lanes[lane] = now;
+  return lane;
+}
+
+/* 上屏一条：textContent 赋值防 XSS；6-9s 线性右→左，animationend 自删。 */
+function spawnDanmaku(item) {
+  const id = Number(item && item.id) || 0;
+  if (!id || state.danmaku.launched.has(id)) return false;
+  const layer = $('#danmakuLayer');
+  if (!layer || !danmakuOn()) return false;
+  state.danmaku.launched.add(id);
+  const lane = danmakuLane(Date.now());
+  const node = document.createElement('div');
+  node.className = 'danmaku-item';
+  node.dataset.id = String(id);
+  node.textContent = String(item.content || '');
+  const color = String(item.color || '');
+  if (/^#[0-9a-fA-F]{6}$/.test(color)) node.style.color = color;
+  node.style.top = `${6 + lane * DANMAKU_LANE_STEP}%`;
+  const textLength = node.textContent.length;
+  node.style.animationDuration = `${Math.min(9, Math.max(6, 6 + textLength * 0.08))}s`;
+  node.addEventListener('animationend', () => node.remove());
+  // 先暂停，量完宽度写入 --danmaku-distance 再启动，避免动画按默认距离跑一帧。
+  node.style.animationPlayState = 'paused';
+  layer.appendChild(node);
+  const distance = Math.max(320, (layer.clientWidth || 640) + node.offsetWidth);
+  node.style.setProperty('--danmaku-distance', `${distance}px`);
+  node.style.animationPlayState = 'running';
+  return true;
+}
+
+/* 播放推进：按 currentTime 匹配 time_ms；seek 后跳过已过去的条目。 */
+function tickDanmaku() {
+  const player = $('#player');
+  if (!player || !danmakuOn()) return;
+  const now = Math.round((player.currentTime || 0) * 1000);
+  const last = state.danmaku.lastTickMs;
+  if (last && Math.abs(now - last) > 1500) {
+    state.danmaku.items.forEach((item) => {
+      if (Number(item.time_ms) < now - 300) {
+        state.danmaku.launched.add(Number(item.id));
+      }
+    });
+  }
+  state.danmaku.lastTickMs = now;
+  const due = state.danmaku.items.filter((item) => {
+    const time = Number(item.time_ms) || 0;
+    const id = Number(item.id) || 0;
+    return id && !state.danmaku.launched.has(id)
+      && time <= now + 120 && time >= now - 600;
+  });
+  due.forEach(spawnDanmaku);
+}
+
+function startDanmakuPolling(id) {
+  stopDanmakuPolling();
+  if (!state.danmaku.enabled) return;
+  state.danmaku.timer = window.setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    if (!state.route || state.route.name !== 'video') return;
+    if (!state.danmaku.enabled || Number(state.route.id) !== Number(id)) return;
+    fetchDanmaku(state.danmaku.lastId);
+  }, 2000);
+}
+
+function stopDanmakuPolling() {
+  if (state.danmaku.timer) {
+    clearInterval(state.danmaku.timer);
+    state.danmaku.timer = 0;
+  }
+}
+
+function toggleDanmaku() {
+  state.danmaku.enabled = !state.danmaku.enabled;
+  localStorage.setItem('douyin_danmaku', state.danmaku.enabled ? 'on' : 'off');
+  paintDanmakuToggle();
+  const layer = $('#danmakuLayer');
+  if (layer) layer.innerHTML = '';
+  state.danmaku.launched.clear();
+  state.danmaku.lastTickMs = 0;
+  if (state.danmaku.enabled) {
+    startDanmakuPolling(state.danmaku.videoId);
+    tickDanmaku();
+    toast('弹幕已开启', 'ok');
+  } else {
+    stopDanmakuPolling();
+    toast('弹幕已关闭', 'ok');
+  }
+}
+
+/* 发送：未登录先引导登录；time_ms 取当前播放位置，成功后本地即时上屏。 */
+function sendDanmaku(form) {
+  const input = $('#danmakuInput');
+  const content = input ? input.value.trim() : '';
+  if (!content || state.danmaku.sending) return;
+  if (!AUTH.token) {
+    toast('请先登录');
+    location.hash = loginRedirectHash();
+    return;
+  }
+  if (!state.danmaku.videoId) return;
+  state.danmaku.sending = true;
+  const player = $('#player');
+  const timeMs = Math.max(0, Math.round((player ? player.currentTime : 0) * 1000));
+  api(`/api/videos/${state.danmaku.videoId}/danmaku`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content, time_ms: timeMs, color: '#ffffff' }),
+  }).then((data) => {
+    if (input && input.isConnected) input.value = '';
+    const item = data && data.item;
+    if (!item) return;
+    appendDanmakuItems([item]);
+    // 本地即时显示：不等下一次 timeupdate；time_ms 仍是真实播放位置，回放不受影响。
+    spawnDanmaku(item);
+    toast('弹幕已发送', 'ok');
+  }).catch((error) => {
+    toast('发送失败：' + error.message, 'err');
+  }).finally(() => {
+    state.danmaku.sending = false;
+  });
+}
+
+function setupDanmaku(player, videoId) {
+  resetDanmakuState(Number(videoId) || 0);
+  paintDanmakuToggle();
+  if (!player || !state.danmaku.videoId) return;
+  player.addEventListener('timeupdate', tickDanmaku);
+  player.addEventListener('seeking', () => {
+    state.danmaku.lastTickMs = 0;
+  });
+  player.addEventListener('play', () => startDanmakuPolling(state.danmaku.videoId));
+  player.addEventListener('pause', stopDanmakuPolling);
+  player.addEventListener('ended', stopDanmakuPolling);
+  if (!player.paused) startDanmakuPolling(state.danmaku.videoId);
+  fetchDanmaku(0).then(() => tickDanmaku());
+  const form = $('#danmakuForm');
+  if (form) {
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      sendDanmaku(form);
+    });
+  }
+  const input = $('#danmakuInput');
+  if (input) {
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      sendDanmaku(form);
+    });
+  }
+}
+
 async function likeComment(button) {
   if (!AUTH.token) { toast('请先登录'); location.hash = '#/login'; return; }
   const id = Number(button.dataset.id) || 0;
@@ -2742,6 +3003,14 @@ async function livePage(route) {
 const CAMERA_HLS_SRC = '/hls/live/demo/index.m3u8';
 /* 选 HLS 地址：本地与公网都读实时反代，不再回退落盘副本。 */
 function cameraHlsSrc() {
+  // Windows 本地版（如 http://127.0.0.1:30091）没有 /hls 反代：直连 MediaMTX 的 HLS 8888。
+  // Linux 生产（30080/30001）走 TLS 代理的 /hls 分流，仍用相对路径。
+  const host = window.location.hostname;
+  const port = window.location.port;
+  const isLocal = host === 'localhost' || host === '127.0.0.1';
+  if (isLocal && port && port !== '30080') {
+    return 'http://127.0.0.1:8888/live/demo/index.m3u8';
+  }
   return CAMERA_HLS_SRC;
 }
 const DEFAULT_WHIP_URL = 'http://127.0.0.1:8889/live/demo/whip';
@@ -5349,6 +5618,7 @@ async function render() {
   stopDmPolling();
   stopMessagesPolling();
   stopLivePolling();
+  stopDanmakuPolling();
   // H11：推流绑定自己的房间——进入**另一个**具体直播间前必须停掉本机推流，
   // 否则会用自己的画面顶掉对方主播（串房顶流）。首页/消息/搜索/直播列表
   // 仍按用户既定规则不停播（只有 id>0 且不是推流所在房间才停）。
@@ -5464,6 +5734,8 @@ function afterRender(route) {
       const source = player.querySelector('source');
       if (source) source.addEventListener('error', () => wrap.classList.add('failed'));
       setupVideoController(player, Number(route.id));
+      // H45：弹幕层与播放器共用 currentTime；自动播放被拦截时由 play 事件再启动轮询。
+      setupDanmaku(player, Number(route.id));
       tryAutoPlay(player);
     }
     $('#commentForm')?.addEventListener('submit', (event) => {
@@ -5617,6 +5889,9 @@ document.addEventListener('click', (event) => {
       break;
     case 'share':
       shareVideo(trigger.dataset.id);
+      break;
+    case 'danmaku-toggle':
+      toggleDanmaku();
       break;
     case 'speed': {
       const speed = saveSpeed(trigger.dataset.speed);
