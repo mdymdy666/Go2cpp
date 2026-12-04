@@ -1552,3 +1552,13 @@ o-letsencrypt）、一直自签。
 - **H56 生产安全自证**：未碰生产 DB（mtime 17:30:06、md5 一致）、未重启 30080、未 kill/pkill；所有测试只用 `/var/tmp` 副本。
 - **断言变更**（H56 报告 §4 逐条）：multi S17 作者评论私密 observe(404)→check 201；S18 作者评论已删 observe(201,count+1)→check 404 且计数不变；S16 他人加私密到合集 observe(200)→check 404；fuzz_user 新增作者私密详情 200；h50 无受影响断言。
 - **仍未修**：H55 的「封禁只拦 token、不隐藏内容」（被封用户视频仍在 feed/详情 200、评论可读）——**下一轮修复线**。
+
+## 新定时任务：douyin 与 go2cpp 能力演示录屏（2026-12-04 20:0x，用户指令）
+
+> 用户原话：「开启定时任务，针对 douyin 演示功能模块和 go2cpp 功能演示模块，让子 agent 持续完成录屏，最终能呈现 go2cpp 和 douyin 的核心能力，要求 UI 操作，直接操作电脑完成」。
+
+- **定时任务 `schedule-e5828e0c`**（每 10 分钟，不自动停；8 个模块全部产出后停）。
+- **技术路线**：`playwright.async_api` **headless + `record_video_dir`**（WSL 无 Xvfb；Playwright 自带 ffmpeg-1013），**真实 UI 操作**（click/fill/wheel/keyboard，**禁止 `page.evaluate` 改 DOM 造效果**）→ webm → `/usr/bin/ffmpeg` 转 H.264 mp4（`docs/demos/`）；每段配 md（能力/步骤/起止页/时长/大小）+ 抽 2 帧图供人工核对。
+- **8 个模块**：① douyin feed ② douyin 视频详情（播放/评论/弹幕）③ douyin 合集 ④ douyin 创作者数据面板 ⑤ douyin 直播（WHEP）⑥ go2cpp GMP 调度器指标（`/debug/scheduler`）⑦ go2cpp 并发压测（P50/P99 实时）⑧ go2cpp 跨平台（Linux GMP vs Windows bento）。
+- **H57（`bef68431`）**：第 1 段 `douyin-feed`（feed 滚动 → 点视频 → 返回 → 登录 user01 → 点赞计数 +1），headless 录屏，mp4 + md + 2 张抽帧；验收 `ffprobe` 时长/分辨率 + 抽帧确认画面真实。
+- **纪律**：不重启 30080、不碰生产 DB、视频 >20MB 不提交（先压缩或只交 md+帧图）、失败保留 webm 与日志。
