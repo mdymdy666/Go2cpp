@@ -1976,3 +1976,13 @@ et_bench.cpp:356/449）：手写 ClientHello + 读 ServerHello，	ls_ok=true、T
 - **录制方式**：Playwright 打 `http://127.0.0.1:3030N/`（**真实点击**前 3 个按钮 + 滚动），转码 `libx264 -preset medium -b:v 4M -r 25`。
 - **说明**：码率 2.07–2.81 Mbps 低于 4 Mbps 目标，原因是 UI 以静态文本/细线为主（x264 在 ABR 下不填满码率）；**画质已抽帧确认，不是降分辨率换来的**。
 
+## 竖屏模式 UI 派单（2026-12-04 22:1x，用户要求）
+
+> 用户原话：「这个 douyin 为什么不能竖着刷，搞一个新的 UI，就是设置里面弄，和真正的抖音一样」。
+
+- **H86（`8f0fb9cb`）**：为 douyin 新增**竖屏模式**（抖音 App 风格），**在设置里切换**、`localStorage` 持久化、**默认保持桌面版**。
+- **范围**：只改 `user/modules/app/douyin/static/**`（`app.js` 293KB 的 SPA + `styles.css` + 新增 `portrait.css/js`）；**不改后端/数据库**。
+- **竖屏交互**：全屏视频 `100dvh` + `scroll-snap-type: y mandatory`（滚轮/触摸/↑↓切换）+ 右侧竖排操作栏（头像/点赞/评论/收藏/分享）+ 底部作者/文案/话题/音乐 + 顶部「关注 | 推荐」+ **评论底部半屏抽屉** + **双击点赞** + 单击暂停。
+- **验收**：Playwright 390×844 与 1280×800 截图（feed / 滚动 / 点赞 / 评论 / 桌面回退）、`scripts/verify_portrait_ui.py` ≥10 项 checks、截图存 `docs/demos/ui-shots/portrait/`。
+- **纪律**：生产 30080 只读验证，不重启/不杀进程，不改后端与 DB 结构。
+
