@@ -1107,3 +1107,18 @@ o-letsencrypt）、一直自签。
 - **首个 Windows configure 事件**：`PkgConfig::DOUYIN_SQLITE3` 引用 `/usr/include`（Cygwin pkgconf 的返回值）→ 需在 `if(WIN32)` 分支改用 `SQLITE3_INCLUDE_DIR/SQLITE3_LIBRARY`。
 - **H44（761a0535）**：CMake 跨平台探测 + hook Windows 空桩 + douyin 的 WIN32 链接分支 + 逐批编译错误修复；**所有改动必须 `#if defined(_WIN32)` 包裹，Linux 侧每次构建必须仍绿**。
 - 预期成本：1.5–2 周（不含功能完备）；Windows 版**没有 GMP**（hook 不可用），只能 bento 线程池。
+
+## Windows 跨平台：实编 + 实跑成功（2026-12-04 13:2x，H44 d4338bf + 父 agent 验证）
+
+- **H44 d4338bf**（6 文件 +131/−18，全部 _WIN32 分支）：douyin CMake 的 WIN32 分支（SQLITE3_INCLUDE_DIR/LIBRARY 优先、不编 gmp_http_server、不显式链 go2cpp_runtime）、
+  src/network/hook_win32_stub.cpp（公开符号齐全、nabled() 恒 false）、hook.cpp 分平台守卫、handlers.cpp 	imegm→_mkgmtime、last_error.cpp WSANOTINITIALISED 拼写。
+  Linux 侧 cmake --build .build-gmp --target douyin 仍 Built。
+- **父 agent 在 Windows 实机**（GCC **13.2** + mingw + sqlite3 静态库）：
+  - configure 输出 4 行 douyin 状态（sqlite3/无 hook 自动 bento/GMP 跳过）；
+  - **[114/114] Linking CXX executable douyin.exe**（8,042,885 字节，PE32+）；
+  - 运行时补 libgo2cpp_hook.dll（stub）+ libwinpthread-1.dll；
+  - **douyin.exe --serve --bento --config win.ini → HTTP 连接层: bento（线程池）、HTTP 服务已启动: http://127.0.0.1:30091（API 109 条）、/healthz=200**。
+- 关键坑：**GCC 8.1 的 <charconv> 缺浮点 std::to_chars**（src/json/writer.cpp:351）→ 必须用 GCC 13.x 编译（sqlite3 也要用同一编译器重编，避免 msvcrt/ucrt ABI 混用）。
+- 文档：docs/reports/windows-cross-2026-12-04.md（构建/运行命令 + 与 Linux 差异 + 「恢复 Windows GMP 需要什么」评估）。
+- **结论**：douyin **能在 Windows 上编译并运行**（bento 线程池）；**GMP 不可用**（hook 仅 Linux）。
+  若要在 Windows 恢复 GMP：可复用 io_backend_wsa_poll.cpp（400 行）+ platform/**，缺 **IAT Hook 层**（ws2_32/kernel32），估 **2–4 周**。
