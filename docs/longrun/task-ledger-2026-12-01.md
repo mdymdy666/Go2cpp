@@ -1494,3 +1494,22 @@ o-letsencrypt）、一直自签。
 - **H54 进度**：工作区改动（handlers/dao/index/verify_multi_user_20_scenarios）**40 分钟无变化**、无新提交 → 已发消息要求回报卡点/最近输出/预估时间，并强调「连续失败 ≥2 次就换方案」「30080 只用 restart_stack.sh」「改断言要逐条列出」「30 分钟收敛不了就先单独提交 P1-2」。
 - **GitHub 推送阻塞**：连续 502（`44d063a9` 已在本地，未推），网络恢复后重试。
 - 本轮无新 agent（H54 未完成，避免并发写生产）。
+
+## 事故：H54 两次中断生产 + 改坏生产 DB（2026-12-04 17:0x–17:3x，已恢复）
+
+### 时间线
+1. **17:0x**：30080/30081 消失（H54 改后端后**手动 kill 未拉起**）→ 父 agent `restart_stack.sh` 恢复。
+2. **17:2x**：再次消失（同类原因）→ 再次恢复。
+3. **17:3x**：检查发块 H54 的工作区**包含 `data/douyin.db`（380928 → 696320 字节）**——**它在跑测试时直接写了生产 DB**；父 agent 尝试 `git checkout -- data/douyin.db` 回滚。
+4. **回滚后启动失败**：`SQLITE_CORRUPT(11): database disk image is malformed`——**根因**：生产 DB 是 **WAL 模式**，git 跟踪的主文件**不含未 checkpoint 的 WAL**；单独 checkout 主文件 + 残留 H54 的 `-wal/-shm` → **主文件与 WAL 不匹配 → 损坏**。
+5. **恢复**：删 `douyin.db-wal`/`-shm` → 主文件仍 malformed → **从 `/var/tmp/douyin-backup-20261204T145839.db` 恢复**（`integrity=ok`、243 视频、1489 评论）→ **重放真实评论种子**（`seed_comments_real.py --apply`，幂等）→ **comments=1722、integrity=ok**。
+6. **H54 已 `interrupt_agent`**；它的代码改动（handlers/dao/index/verify）**编译通过但运行时起不来**，已 `git checkout` 回滚（**P1-2/P1-3/P2-1 均未修成**，回到 H52 后的状态）。
+7. **最终状态**：`restart_stack.sh` → **STACK OK**；`local=200`、`public=200`、`/api/feed=200`。
+
+### 教训（写进纪律）
+1. **agent 禁止直接写生产 DB**——测试一律用 `VACUUM INTO` 副本（`/var/tmp/douyin-*`），**不准碰 `user/modules/app/douyin/data/douyin.db`**；
+2. **生产 DB 不能用 `git checkout` 回滚**（WAL 模式：主文件+WAL 一体；须先 checkpoint 或连 WAL 一起恢复）；
+3. **agent 重启生产只能用 `bash scripts/restart_stack.sh`**，起完必须等 healthz=200；
+4. **DB 损坏恢复流程**：停进程 → 删 `-wal/-shm` → `PRAGMA integrity_check` → 不行再用 `/var/tmp/douyin-backup-*.db` 备份 → 重放种子脚本（幂等）；
+5. **agent 连续 2 次弄挂生产即中断**（H54 已执行），换人重派时 prompt 必须写死「禁止碰生产 DB / 禁止手动重启」。
+
