@@ -18,10 +18,19 @@ UPSTREAM = {"whip": ("127.0.0.1", 8889), "whep": ("127.0.0.1", 8889),
             "hls": ("127.0.0.1", 8888)}
 DEFAULT = ("127.0.0.1", 30080)
 STRIP = {"whip", "whep", "hls"}
+# 公网穿透：/demo/01/.. → 30301，/demo/02/.. → 30302 …（剥掉 /demo/NN 前缀）
+DEMO_PORTS = {"01": 30301, "02": 30302, "03": 30303,
+              "04": 30304, "05": 30305, "06": 30306}
 
 
 def pick(path):
-    seg = path.lstrip("/").split("/", 1)[0].split("?")[0]
+    parts = path.lstrip("/").split("/", 2)
+    seg = parts[0].split("?")[0]
+    if seg == "demo" and len(parts) >= 2:
+        num = parts[1].split("?")[0]
+        if num in DEMO_PORTS:
+            rest = "/" + (parts[2] if len(parts) > 2 else "")
+            return "127.0.0.1", DEMO_PORTS[num], rest
     host, port = UPSTREAM.get(seg, DEFAULT)
     upstream_path = (path[len("/" + seg):] or "/") if seg in STRIP else path
     return host, port, upstream_path

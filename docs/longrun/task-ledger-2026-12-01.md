@@ -1680,3 +1680,18 @@ o-letsencrypt）、一直自签。
 - **硬要求**：UI 必须暗色、数字卡/表格/曲线、500ms 自刷新、不白屏；README 写清每个按钮的预期结果；数据必须真实（不许 mock 数字）。
 - **端口纪律**：只用 30301–30306；**不碰 30080/39115/30200/30201**。
 - 三个 agent 文件所有权隔离（各自两个 demo 目录），可安全并行。
+
+## 6 demo 改派：02 → MCP 监控，06 → GMP vs bento（2026-12-04 21:2x，用户指令）
+
+> 用户原话：「2 有 GMP 了，换一个，MCP 吧」。
+
+- **最终 6 个 demo**：
+  1. `01-gmp-scheduler`（30301）：GMP 仪表盘（P/M/G/runqueue/steal + 曲线 + 控制按钮）——**H64**
+  2. **`02-mcp-monitor`（30302）：MCP 监控 GMP**（API-key + `gmp_status`/`run_command` + 错误 key -32001 + 调用历史 UI）——**H64**（原 fiber-io 取消）
+  3. `03-concurrency`（30303）：sync 原语压测 + `std::mutex` 对比——**H65**
+  4. `04-storage`（30304）：SQLite/KV/有序表 + 批量写/查询/对比——**H65**
+  5. `05-network`（30305）：HTTP 压测（并发/超时/重试/keep-alive + 日志）——**H66**
+  6. **`06-gmp-vs-bento`（30306）：同一业务端点两种运行时对照**（P50/P99/P999/吞吐/错误率并排 + 柱状图；bento 无 `/debug/scheduler` 如实展示）——**H66**（原 MCP 取消）
+- **复用**：H63 的 `scripts/mcp_gmp_server.py`（stdio JSON-RPC + API-key + 两工具）供 demo 02 直接复用/包一层，避免重复实现。
+- **UI 一律相对路径**（`./api/...`），公网走 `/demo/0N/` 前缀（`tls_proxy.py` 已加 `/demo/01`..`/demo/06` → 30301..30306 的路由，`py_compile` 通过）。
+- **端口纪律**：30301–30306（demo 06 内部子端口 30316/30326 归它）；不碰 30080/39115/30200/30201。
