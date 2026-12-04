@@ -1239,7 +1239,10 @@ void close_file_descriptor(int fd) noexcept {
 /// 随后会被 `S_ISREG` 判掉，普通文件的读取不受该标志影响。
 int open_file_for_read(const char* path) noexcept {
 #if defined(_WIN32)
-    return ::_open(path, _O_RDONLY | _O_NOINHERIT);
+    // 必须 _O_BINARY：Windows 的 _open 默认文本模式，_read 会把 CRLF 转成 LF，
+    // 导致「请求 1024 字节只读到 1023」→ Range 请求 500 "read error"
+    // （实测 bytes=0-1023 失败、bytes=0-99 成功，即段落里有多少个 CRLF）。
+    return ::_open(path, _O_RDONLY | _O_NOINHERIT | _O_BINARY);
 #else
 #if defined(O_NOATIME)
     int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NOATIME | O_NONBLOCK);

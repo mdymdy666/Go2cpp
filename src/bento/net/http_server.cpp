@@ -92,7 +92,13 @@ bool SendFileBody(const net::Socket::Ptr& connection, const http::FileBody& file
     if (file.length == 0) {
         return true;
     }
+#if defined(_WIN32)
+    // Windows 的 _open 默认文本模式：会把 CRLF 转成 LF，使 pread/send_file 读不满
+    // → 部分 Range 请求 500（实测 bytes=0-1023 失败、bytes=0-99 成功）。必须 O_BINARY。
+    const int fd = ::open(file.path.c_str(), O_RDONLY | O_CLOEXEC | O_BINARY);
+#else
     const int fd = ::open(file.path.c_str(), O_RDONLY | O_CLOEXEC);
+#endif
     if (fd < 0) {
         return false;
     }
@@ -717,8 +723,13 @@ void HttpServer::ServeConnection(const net::Socket::Ptr& connection) {
             const std::size_t body_size =
                 static_cast<std::size_t>(response.file->length);
             file_buffer.resize(body_size);
+#if defined(_WIN32)
+            const int file_fd =
+                ::open(response.file->path.c_str(), O_RDONLY | O_CLOEXEC | O_BINARY);
+#else
             const int file_fd =
                 ::open(response.file->path.c_str(), O_RDONLY | O_CLOEXEC);
+#endif
             bool body_ok = file_fd >= 0;
             if (body_ok) {
                 const ssize_t got = ::pread(

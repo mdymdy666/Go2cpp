@@ -1134,3 +1134,7 @@ o-letsencrypt）、一直自签。
   1. socket.cpp：send_file 入口的 IsValidSocket 校验改为 #if !defined(_WIN32)；新增 **Windows 分支**（_lseek64 支持 Range offset + _read/::send 64 KiB 循环 + wait_ready 处理 WSAEWOULDBLOCK/超时/取消）；
   2. http.cpp 的 send_file_body 也加 #if defined(_WIN32) 的 read+send 兜底（双保险）。
 - **验证**：Linux .build-gmp --target douyin Built；Windows 重建后 /static/styles.css **200/44269B**、/static/app.js **200/264732B**、/healthz 200、/api/feed 200。
+
+## Windows 视频播不了的真因：open 缺 _O_BINARY（2026-12-04 13:4x）
+
+- **现象**：Windows 版视频详情页「视频暂时无法播放」；Range: bytes=0-1023 与 ytes=3775000- 返回 **500 
