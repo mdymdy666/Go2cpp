@@ -1636,3 +1636,22 @@ o-letsencrypt）、一直自签。
 - **1920x1080 / 25fps / 2.29 Mbps / 18.72s / 5.37MB**；抽帧确认**填满、无灰边、字号可读**；
 - 内容：`/debug/scheduler` 完整 JSON（`processor_count:4` / `machines[kParked]` / **数十个 `kWaiting` G 列表**）→ `/debug/events` → `/debug/sync` → `scheduler.cpp` 源码；
 - 定时任务 prompt 已同步修正（禁止 `-r 30`、禁止 CDP 缩放、视口必须等于视频尺寸、验收含「抽帧无灰边」）。
+
+## H62 完成（`8156707b`）：GMP 正式版视频（100 并发真实对照，2026-12-04 20:5x）
+
+- **产物**：`docs/demos/go2cpp-gmp-concurrency.mp4`（**1920x1080 / 25fps / 3.39 Mbps / 54.64s / 22.1MB**）+ md（9.8KB）+ 2 帧；脚本 `scripts/record_demo_gmp_hd.py`、`scripts/drive_gmp_load.py`。
+- **空载 vs 100 并发（真实 HTTP 打到 30200）**：
+  - `runnable_total` **0 → 56**、`runqueue.local` **0 → 56**；
+  - **每个 P 的 queued：[0,0,0,0] → [15,14,14,13]，4 个 P 全部 `kRunning`**（画面 frame-1 实测：runnable_total=35、P0 queued=9、P1 queued=8…）；
+  - `tasks(G)` **2 → 102**；
+  - **`park_total` 84522 → 100521（+15999）、`wake_total` 84520 → 100519（+15999）**——**park/wake 严格成对**；
+  - **`steal_ok` 1647 → 2071（+424）**——work-stealing 真实发生；
+  - `/debug/sync`：`held=false → true`、`waiters=3`、**`fiber_waiters=3`（native_waiters=0）**。
+- **请求自检**：100 并发 `/work` **发出 15041 / 成功 15041 / 失败 0**；`/park` 20 并发 240/240/0。
+- **源码行号**（视频每处停 2.6–3s）：`Scheduler::park` **L4617**、`Scheduler::wake` **L4800**、runqput 等价路径 **L4043**、`Processor::steal` **L572**。
+- **自检**：`checks=26 failures=0`（1920x1080、25/1、≥3Mbps、45–75s、源码 4 处 found）。
+- **H62 的踩坑（三条都影响后续录制）**：
+  1. `n=200000` 时 `runnable` 恒 0（单请求约 2ms，4 个 P 直接吸收）→ **必须 `n=5000000`** 才能看到排队 56；
+  2. **`Ctrl+Equal` 在 headless 不触发浏览器缩放**（`clientWidth` 恒 1920）→ 改 **1280x720 录制 + lanczos 放大到 1080p**；
+  3. `-r 30` 补帧卡顿 → 改 **`-r 25`**；CRF18 仅 1.49Mbps、1280 源两遍 ABR 2.27Mbps、放大后 **3.39Mbps**。
+- **未触碰**：30080/39115/生产 DB；未 kill/重启 30200/30201（pid 10851）。
