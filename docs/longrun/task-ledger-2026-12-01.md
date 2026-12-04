@@ -1237,3 +1237,13 @@ o-letsencrypt）、一直自签。
 - 工作区：`handlers.cpp`（`/api/users/me/stats`）、`static/app.js`（creator-stats 5 处引用）、`styles.css`、`index.html`、`store/dao.h`/`dao.cpp`（统计查询）。
 - `scripts/verify_creator_stats.py` 已写；报告 `creator-stats-2026-12-04.md` 待出。
 - 单 agent 策略：等 H46 提交后再派 bug 修复线，避免 `handlers.cpp`/`app.js` 冲突。
+
+## H46 完成（`139e2240`）：创作者数据面板 + 30080 重启复验（2026-12-04 14:5x）
+
+- **交付**（8 文件）：`GET /api/users/me/stats`（summary + 最近 7 天 trend + top5，**路由必须前置**否则被 `/api/users/:id/stats` 吃掉）、`Dao::GetCreatorStats`、前端 `#/creator-stats`（4 数字卡 + 纯 CSS 7 柱 + top5）、主页「数据中心」入口、`verify_creator_stats.py`、报告；`v=20261204a`。
+- **口径**（H46 判断，**不是 bug**）：每日播放只能来自 `analytics_events(event='play', target='video:<id>')` 按本地日期聚合；`published AND taken_down=0` 之外的作品（如 user01 的 22 条已删，1.7 万播放/472 赞）不计入面板，故与主页「获赞 472」有口径差；缺埋点日期一律 0，不插值。
+- **验收**（父 agent 复验，@ `139e2240` + 30080 重启后）：
+  - `BASE=http://127.0.0.1:30080 python3 scripts/verify_creator_stats.py` → **checks=30 failures=0**（数字卡、7 柱且高度样式、作品榜与 API 一致可点进、主页入口、无 pageerror）；
+  - `GET /api/users/me/stats` 未登录 → **401**（路由生效）；
+  - `verify_stack.sh` → **STACK OK**；H46 自测 ui_matrix 109/0、e2e 0/0/0、verify_danmaku 31/0、变异 30/5→30/0。
+- 30198 隔离实例已停止，端口释放。
