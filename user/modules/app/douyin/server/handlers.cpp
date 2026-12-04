@@ -2432,11 +2432,24 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const std::int64_t video_id = ParamInt(params, "id");
+                   // H56 P1-2：写入口先判视频状态；已删/未发布对作者也一律 404。
                    // H56 P1-3：owner 可见自己的 private（他人/游客仍 404）。
                    const auto video = GetVideoForRequest(dao(), video_id, &*auth);
-                   if (!video || video->status == "deleted" ||
-                       !VideoVisibleToViewer(dao(), *video, &*auth)) {
-                       return ErrorJson(http::Status::NotFound, "video_not_found");
+                   if (!video) {
+                       return ErrorJson(http::Status::NotFound, "video_not_found",
+                                        "视频不存在或已下架，无法发送弹幕");
+                   }
+                   if (video->status == "deleted") {
+                       return ErrorJson(http::Status::NotFound, "video_not_found",
+                                        "视频已删除，无法发送弹幕");
+                   }
+                   if (video->status != "published") {
+                       return ErrorJson(http::Status::NotFound, "video_not_found",
+                                        "视频未发布，无法发送弹幕");
+                   }
+                   if (!VideoVisibleToViewer(dao(), *video, &*auth)) {
+                       return ErrorJson(http::Status::NotFound, "video_not_found",
+                                        "视频不可见，无法发送弹幕");
                    }
                    const std::string content =
                        Trim(JsonField(request.body, "content"));
@@ -3350,10 +3363,24 @@ void Api::Register(Router& router) {
                    }
                    const std::int64_t video_id = ParamInt(params, "id");
                    {
+                       // H56 P1-2：写入口先判视频状态；已删/未发布对作者也一律 404。
                        // H56 P1-3：owner 可见自己的 private（他人/游客仍 404）。
                        const auto target = GetVideoForRequest(dao(), video_id, &*auth);
-                       if (!target || !VideoVisibleToViewer(dao(), *target, &*auth)) {
-                           return ErrorJson(http::Status::NotFound, "video_not_found");
+                       if (!target) {
+                           return ErrorJson(http::Status::NotFound, "video_not_found",
+                                            "视频不存在或已下架，无法评论");
+                       }
+                       if (target->status == "deleted") {
+                           return ErrorJson(http::Status::NotFound, "video_not_found",
+                                            "视频已删除，无法评论");
+                       }
+                       if (target->status != "published") {
+                           return ErrorJson(http::Status::NotFound, "video_not_found",
+                                            "视频未发布，无法评论");
+                       }
+                       if (!VideoVisibleToViewer(dao(), *target, &*auth)) {
+                           return ErrorJson(http::Status::NotFound, "video_not_found",
+                                            "视频不可见，无法评论");
                        }
                        if (dao().IsBlocked(auth->user_id, target->author_id)) {
                            return ErrorJson(http::Status::Forbidden, "blocked",
