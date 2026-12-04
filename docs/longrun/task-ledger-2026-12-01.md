@@ -1447,3 +1447,13 @@ o-letsencrypt）、一直自签。
   - 实现要点：`CollectionVideoVisible()`（`dao.cpp:1961`）SQL 等价过滤、7 处 handler 传 viewer；118 条路由 `route_add` 闸门（`handlers.cpp:1819`）+ ban `RevokeUserTokens`（`:4288`）+ payload uid 兜底判 status（`:1789`）；`\u` 代理对合并（`:277`）。
 - **H54（`df465295`）**：修 H53 的 3 条新 P1——① 已删视频禁止写评论/弹幕（`handlers.cpp:3335` 未判 status）；② 私密视频**作者应可见**（`dao.cpp:247` 硬过滤 → 加 viewer 参数，**会翻转私密基线，需同步改断言并列出**）；③ 合集添加校验可见性（`dao.cpp:2104`）；④ 确认 `DELETE /api/comments/:id` 前端是否有入口（有则补路由=修 bug，无则只记录）。
 - 硬门槛：`verify_h50_findings 25/0`、`verify_multi_user_20_scenarios 110/0`（若改断言需给新数字）、七套回归、STACK OK、bump 版本。
+
+## H55 派单：第二批 5 用户 × 20 场景（2026-12-04 16:2x）
+
+- 已完成：H53 覆盖 **评论/合集/弹幕**（`3bf8516c`，110/0）；H52 已修旧三 P1（`42c72da2`）；**H54（`df465295`）在修 H53 的 3 条新 P1**。
+- **H55（`b5b96d64`）** 覆盖另外 3 个功能点（每点 20 场景 × 5 用户：游客/user01/user02/user03/banned）：
+  1. **点赞/收藏/关注**（幂等、并发 20 次、计数一致、关注后 feed 态）；
+  2. **草稿箱**（上传/列表/继续发布/删除、越权用他人 draft、转码中切页）；
+  3. **权限边界**（admin 接口、封禁/解封、越权改资料/删视频/看私信、审计）。
+- 交付新脚本 `verify_multi_user_20_scenarios_batch2.py` + 3 张矩阵报告；**只报告不改产品代码**；隔离 30197；不重启 30080。
+- 生产健康：`healthz=200`。
