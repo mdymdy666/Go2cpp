@@ -581,9 +581,11 @@ public:
                                                std::string_view description,
                                                std::string* error);
     /// @brief 追加视频到合集末尾；已存在时 added=false（幂等，不重复）。
+    /// @param viewer_id 合集 owner；加入前按该视角校验视频可见性（H56 P2-1）。
     /// @param error collection_not_found / video_not_found / SQL 错误。
     bool AddCollectionVideo(std::int64_t collection_id, std::int64_t video_id,
-                            bool* added, std::string* error);
+                            std::int64_t viewer_id, bool* added,
+                            std::string* error);
     /// @brief 从合集移除视频（幂等）；同步刷新 collections.updated_at。
     bool RemoveCollectionVideo(std::int64_t collection_id,
                                std::int64_t video_id, bool* removed,

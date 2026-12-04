@@ -2093,7 +2093,8 @@ std::optional<Collection> Dao::CreateCollection(std::int64_t user_id,
 }
 
 bool Dao::AddCollectionVideo(std::int64_t collection_id, std::int64_t video_id,
-                             bool* added, std::string* error) {
+                             std::int64_t viewer_id, bool* added,
+                             std::string* error) {
     if (added != nullptr) {
         *added = false;
     }
@@ -2123,9 +2124,17 @@ bool Dao::AddCollectionVideo(std::int64_t collection_id, std::int64_t video_id,
         }
     }
     {
-        // 只允许已发布视频：合集是公开陈列，草稿/已下架不应出现在别人的合集里。
+        // H56 P2-1：合集是公开陈列，加入前按「合集 owner 视角」校验可见性：
+        // 他人私密/已删/下架/未关注作者的 followers 档一律 video_not_found；
+        // 作者可加自己的 private，但仍须 published 且未下架（P2 展示口径）。
         auto found = m_db.raw()->Query(
-            "SELECT 1 FROM videos WHERE id = ? AND status = 'published'", video_id);
+            "SELECT 1 FROM videos v WHERE v.id = ?"
+            " AND v.status = 'published' AND v.taken_down = 0"
+            " AND (v.author_id = ? OR v.visibility = 'public'"
+            " OR (v.visibility = 'followers' AND EXISTS("
+            " SELECT 1 FROM follows f WHERE f.follower_id = ?"
+            " AND f.followee_id = v.author_id)))",
+            video_id, viewer_id, viewer_id);
         if (!found) {
             m_last_error = found.Err().ToString();
             if (error != nullptr) {

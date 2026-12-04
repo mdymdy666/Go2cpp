@@ -3647,8 +3647,10 @@ void Api::Register(Router& router) {
                    }
                    bool added = false;
                    std::string error;
+                   // H56 P2-1：以合集 owner 视角校验可见性，不能把他人私密
+                   // 视频加入自己的合集。
                    if (!dao().AddCollectionVideo(collection_id, video_id,
-                                                 &added, &error)) {
+                                                 auth->user_id, &added, &error)) {
                        const http::Status status =
                            (error == "collection_not_found" ||
                             error == "video_not_found")
