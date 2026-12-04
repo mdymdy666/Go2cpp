@@ -1593,3 +1593,12 @@ o-letsencrypt）、一直自签。
 - **诚实记录**：`/debug/scheduler` 的 G 列表字段名是 **`tasks`**（`src/debug/debug_dump.cpp:341-357`），不是 `fibers`（`/debug/fibers` 未 RegisterFiber 时为空数组）；H59 **未伪造字段**，文档 §6.8 写明映射。
 - **未做**（后续阶段）：GMP vs bento 压测对照、MCP 监控工具、录屏；HTTP 鉴权/TLS；未注册 ctest。
 - **停止**：`kill "$(cat /tmp/gmp-demo.pid)"`。
+
+## 远端重启完成（2026-12-04 20:3x，用户指令）
+
+- **`bash scripts/restart_stack.sh` → STACK OK**（18 项全过）：
+  - `local healthz=200`、**`local debug=200`**、`public healthz=200`、`public index=200`、`public app.js=200`；
+  - WHIP/WHEP 路由 405（正常）、端口 30080/30081/8888/8889/30003/1935 全起、进程 douyin/tls_proxy/双隧道全在。
+- **重启后复验**：`local=200`、`public=200`、`debug=200`、`demo=200`（H59 的 gmp_demo 30200 未受影响）。
+- **代价**：H60（画质重录 douyin-feed 1080p）在录屏中被重启打断 → 已重派。
+- 重启前已提交 `docs/demos/douyin-3-segments-script.md`（`2e41aab7`）。
