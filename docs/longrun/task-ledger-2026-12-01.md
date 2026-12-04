@@ -1383,3 +1383,14 @@ o-letsencrypt）、一直自签。
 - **H51**（`ee1f861f`）已写 `scripts/verify_stability.py`（未提交），稳定性报告待出。
 - 报告 `stability-2026-12-04.md`、`p1-fixes-2026-12-04.md` 均未出。
 - 本工作区改动均属 H51/H52，父 agent 只提交 `docs/`。
+
+## H52 进展：3 个 P1 已修，剩余 2 条是 H50 脚本 falsy bug（2026-12-04 16:0x）
+
+- **产品修复已完成**（`.build-h52` 验证）：
+  - **H50-1**：DAO 层 viewer 过滤（与 `VideoVisibleToViewer` 等价），详情/列表/`video_count`/cover **同口径**；
+  - **H50-2**：**118 条路由统一闸门**（banned/deleted 带任何 token 一律 403）+ ban 时 `RevokeUserTokens`；旧 token 被吊销后仍按 payload uid 判 status 返回 403；**只读接口同样拦**；
+  - **H50-3**：`\u` 代理对合并 + 孤立代理项 U+FFFD。
+- **主验收 checks=25 failures=2**——剩余 2 条是 **H50 脚本自身的 falsy bug**：
+  - `int(row.get("video_count") or -1) == 0`：正确值 0 被 `or` 转成 -1，**恒假**；
+  - 同理 `int((other[1] or {}).get("count") or -1) == len(...)`：实际 count=0 len=0 仍恒假。
+- **父 agent 批复**：同意对脚本做 2 行最小修正（`.get("video_count", -1)`），但要求：① **独立 `test:` commit**；② 报告单开「H50 脚本缺陷修正」一节；③ **双向验证**（修正后把产品可见性过滤再变异一次必须变红，证明 25/0 不是断言被削弱）；④ **产品修复 12 条与测试修正 2 条分开计数**；⑤ 报告写清 118 路由闸门的**豁免清单**（登录/注册/健康检查/静态文件）。
