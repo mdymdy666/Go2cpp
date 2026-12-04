@@ -1958,3 +1958,21 @@ et_bench.cpp:356/449）：手写 ClientHello + 读 ServerHello，	ls_ok=true、T
 
 - **旧 demo 目录已清理**（`01-gmp-scheduler`/`03-concurrency`/`05-network`/`06-gmp-vs-bento` + 旧 `demo/CMakeLists.txt`），`demo/` 只剩 6 个新 demo + `README.md`，`git status` 干净。
 
+## 6 段演示视频完成（2026-12-04 22:1x）
+
+- **位置**：`docs/demos/demo-videos/`（6 个 mp4 + 6 张抽帧 png）。
+- **规格**（全部满足）：**1920x1080**、**25fps**、**每段 ≥24 秒**、`viewport = record_video_size`、`device_scale_factor=2`、`-r 25`、4M ABR。
+
+| 文件 | 时长 | 码率 | 大小 | 内容 |
+|---|---|---|---|---|
+| `01-gmp.mp4` | 25.4s | 2.71 Mbps | 8.6 MB | 调度器/Fiber/同步原语/双对照 + 曲线 |
+| `02-mcp.mp4` | 24.1s | 2.07 Mbps | 6.2 MB | API-key 连接 → 列工具 → gmp_status → run_command |
+| `03-media.mp4` | 24.2s | 2.45 Mbps | 7.4 MB | RTP/RTCP 解析 100%、SRTP 往返 300/300 + 篡改拒绝 50 + 重放拒绝 20/20 |
+| `04-p2p.mp4` | 24.1s | 2.73 Mbps | 8.2 MB | 一键全跑 + 公网只读探测（STUN/打洞/TURN/NAT） |
+| `05-distributed.mp4` | 24.1s | 2.33 Mbps | 7.0 MB | 一键全场景 + **Kill 当前 leader** 故障注入 + 租约/锁 |
+| `06-network-storage.mp4` | 24.2s | 2.81 Mbps | 8.5 MB | 一键全跑（HTTP 压测/SQLite 索引/KV compaction） |
+
+- **抽帧目检**：画面**填满、无灰边、暗色、字号可读**（例如 03-media 帧可见 `RTP 540 包 / 解析成功率 100.0% / SRTP 往返 300/300 / 篡改拒绝 50 次 / 重放拒绝 20/20`）。
+- **录制方式**：Playwright 打 `http://127.0.0.1:3030N/`（**真实点击**前 3 个按钮 + 滚动），转码 `libx264 -preset medium -b:v 4M -r 25`。
+- **说明**：码率 2.07–2.81 Mbps 低于 4 Mbps 目标，原因是 UI 以静态文本/细线为主（x264 在 ABR 下不填满码率）；**画质已抽帧确认，不是降分辨率换来的**。
+
