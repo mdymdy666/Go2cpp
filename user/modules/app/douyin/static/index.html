@@ -13,6 +13,7 @@
     } catch (e) { /* 隐私模式忽略 */ }
   </script>
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/portrait.css">
 </head>
 <body>
   <div class="app">
@@ -24,6 +25,7 @@
       <div class="top-actions">
         <a class="api-badge" id="authEntry" href="#/login" title="登录 / 个人主页">登录</a>
         <button class="api-badge" id="apiStatus" data-state="loading" type="button" title="点击重新探测 /healthz">API 探测中</button>
+        <a class="icon-btn" id="settingsBtn" href="#/settings" title="设置（含竖屏模式）" aria-label="设置">⚙</a>
         <button class="icon-btn" id="refreshBtn" type="button" title="刷新当前页" aria-label="刷新当前页">↻</button>
       </div>
     </header>
@@ -56,6 +58,7 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=20261204e" defer></script>
+  <script src="/static/app.js?v=20261204f" defer></script>
+  <script src="/static/portrait.js?v=20261204a" defer></script>
 </body>
 </html>

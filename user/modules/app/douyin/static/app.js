@@ -1764,8 +1764,35 @@ function panelStyle() {
   return 'background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:12px 0;box-shadow:0 1px 3px rgba(0,0,0,.06)';
 }
 
+/* ---------------- H86：竖屏模式（手机版）偏好 ----------------
+   默认桌面版；只有显式选择 portrait 才由 static/portrait.js 挂载全屏 UI。
+   偏好存在 localStorage（douyin_ui_mode），刷新/换标签保持；纯前端，不碰账号数据。 */
+function uiModePortraitOn() {
+  try { return localStorage.getItem('douyin_ui_mode') === 'portrait'; } catch (error) { return false; }
+}
+
+function uiModeSwitchHtml() {
+  const portrait = uiModePortraitOn();
+  return `<section style="${panelStyle()}" id="uiModeSection">
+    <h2 style="font-size:15px;margin:0 0 10px">界面模式</h2>
+    <p style="color:var(--muted);font-size:12px;margin:0 0 8px">像抖音 App 一样全屏上下滑：一屏一个视频，右侧点赞 / 评论 / 收藏 / 分享，双击红心点赞，点评论弹出底部抽屉。</p>
+    <label style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;cursor:pointer">
+      <span>竖屏模式（手机版）<small style="display:block;color:#999;font-size:12px">切换后立即生效，可随时切回桌面版</small></span>
+      <input type="checkbox" id="uiModePortrait" role="switch" aria-label="竖屏模式（手机版）"
+        style="width:20px;height:20px;flex:none;accent-color:var(--accent)" ${portrait ? 'checked' : ''}>
+    </label>
+    <p class="hint">默认关闭，桌面版保持原有左右布局；选择只保存在本机浏览器，不改动服务端数据。</p>
+  </section>`;
+}
+
 async function settingsPage() {
-  if (!AUTH.token) return loginPrompt('设置');
+  // H86：界面偏好不依赖登录，游客也能切换竖屏/桌面版。
+  const uiModeSection = uiModeSwitchHtml();
+  if (!AUTH.token) {
+    return `<div class="page-head"><h1>设置</h1><p class="page-sub">界面与账号设置</p></div>
+      ${uiModeSection}
+      ${loginPrompt('登录后管理账号设置')}`;
+  }
   let privacy = { likes_visible: true, default_visibility: 'public' };
   try {
     const data = await api('/api/users/me/privacy');
@@ -1799,6 +1826,7 @@ async function settingsPage() {
         <button class="theme-btn${theme === 'light' ? ' active' : ''}" type="button" data-action="theme" data-theme="light">☀️ 日间</button>
       </div>
     </section>
+    ${uiModeSection}
     <section style="${panelStyle()}" id="teenSection">
       <h2 style="font-size:15px;margin:0 0 10px">青少年模式</h2>
       <label style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;cursor:pointer">
@@ -6132,6 +6160,24 @@ function afterRender(route) {
     });
     // F6：青少年模式是开关，勾选即保存（无需再点保存按钮）。
     $('#teenEnabled')?.addEventListener('change', () => { saveTeenMode(); });
+    // H86：竖屏模式开关——立即生效并回到首页；关闭时回到桌面版首页。
+    $('#uiModePortrait')?.addEventListener('change', (event) => {
+      const on = Boolean(event.target.checked);
+      if (window.DouyinPortrait) {
+        window.DouyinPortrait.setMode(on ? 'portrait' : 'desktop');
+      } else {
+        try { localStorage.setItem('douyin_ui_mode', on ? 'portrait' : 'desktop'); } catch (error) { /* 隐私模式忽略 */ }
+      }
+      if (on) {
+        if (location.hash !== '#/feed') location.hash = '#/feed';
+      } else if (location.hash !== '#/feed') {
+        location.hash = '#/feed';
+        window.setTimeout(() => toast('已切回桌面版', 'ok'), 420);
+      } else {
+        toast('已切回桌面版', 'ok');
+        render();
+      }
+    });
   }
   if (route.name === 'login') {
     $('#authForm')?.addEventListener('submit', (event) => {
