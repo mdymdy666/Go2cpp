@@ -149,8 +149,34 @@ for i in $(seq 1 50); do curl -sk -o /dev/null -w '%{http_code} %{time_total}\n'
 ```
 **预期**：`code=200`、TTFB 几十毫秒；并发全 200、无失败。
 
-## 9. MCP 监控（这一项目前还没做，**先别录**）
-> 需要先写 `scripts/mcp_gmp_server.py`（JSON-RPC over stdio + API-key + `gmp_status`/`run_command`）。等它交付后再补录。
+## 9. MCP 监控（agent 通过 MCP 工具监控 GMP，**可录**）
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+export MCP_API_KEY='h63-demo-key-20261204'   # 仅 demo，真实密钥不要写进仓库
+
+# ① 一键验收（38 项，最后一行必须是 checks=38 failures=0）
+python3 scripts/verify_mcp_gmp.py
+
+# ② agent 侧演示：initialize → tools/list → gmp_status×2 → run_command → 错 key 负例
+python3 scripts/mcp_gmp_client.py
+```
+**预期**：
+- `verify` 最后一行 `checks=38 failures=0`；
+- client 打印 `serverInfo name=go2cpp-gmp-monitor version=1.0`、
+  `tools: gmp_status, run_command`、
+  `processor_count=4 worker_count=4 runnable_total=0 runqueue={"local_total": 0, "global": 0}`、
+  `park_total≈9千 wake_total≈9千 steal_ok_total=3`（events 26 KB，被 8 KiB 截断）、
+  `run_command ... exit_code=0`（stdout 是真实的 `/debug/resources` JSON）、
+  最后 `negative initialize -> error code=-32001`。
+
+```bash
+# ③ 负例：无 key 启动必须退出码 2
+env -u MCP_API_KEY python3 scripts/mcp_gmp_server.py; echo "exit=$?"
+```
+**预期**：两行 `[mcp] ERROR: ...` + `exit=2`。
+
+> 全程真实数据：`gmp_status` 真 GET `127.0.0.1:30201`，`run_command` 真执行 `curl`。
+> 手把手分步（手工 JSON-RPC、错误 key、白名单拒绝、录屏分段）见 `docs/demos/mcp-gmp.md`。
 
 ---
 
@@ -165,6 +191,7 @@ for i in $(seq 1 50); do curl -sk -o /dev/null -w '%{http_code} %{time_total}\n'
 | 5. go2cpp GMP 并发 | 终端×2 | ≥60s | 100 并发 + `watch` 实时看 `runnable/queued` |
 | 6. go2cpp 锁监控 | 终端×2 | ≥30s | `/hold` + `/debug/sync` 的 `fiber_waiters` |
 | 7. go2cpp 公网 | 终端 | ≥30s | 延迟 + 50 并发 |
+| 8. MCP 监控 | 终端 | ≥60s | `verify` 38 项 + client 全链路 + 无 key/错 key 拒绝 |
 
 **录屏前**：`Ctrl+L` 清屏，别把历史命令录进去；每步停 2–3 秒；数字要拍到。
 
@@ -183,4 +210,8 @@ curl -s http://127.0.0.1:30201/debug/events | python3 -m json.tool | head -30
 curl -s "http://127.0.0.1:30200/hold?ms=800&contenders=3" &
 curl -s http://127.0.0.1:30201/debug/sync | python3 -m json.tool | head -25
 curl -sk -o /dev/null -w 'ttfb=%{time_starttransfer} total=%{time_total}\n' https://8.148.80.173:30001/healthz
+export MCP_API_KEY='h63-demo-key-20261204'
+python3 scripts/verify_mcp_gmp.py
+python3 scripts/mcp_gmp_client.py
+env -u MCP_API_KEY python3 scripts/mcp_gmp_server.py; echo "exit=$?"
 ```
