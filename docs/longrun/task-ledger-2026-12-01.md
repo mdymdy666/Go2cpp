@@ -1158,3 +1158,18 @@ o-letsencrypt）、一直自签。
   - 搜索增强（历史/热词/联想）
   - 直播礼物/榜单
 
+## 巩固：Linux 全量回归（2026-12-04 14:1x）
+
+| 套件 | 结果 | 备注 |
+|---|---|---|
+| `ui_matrix` | **109 / 0 / 0** | 10 张截图 |
+| `fuzz_user` | **53 / 0** | 含直播（live/fuzz 口径） |
+| `verify_tab_isolation` | **26 / 0** | 无 pageerror |
+| `verify_publish_recovery` | **23 / 0** | 断流恢复 + 观众 WHEP |
+| `verify_whep` | **18 / 0** | |
+| `e2e_flow` | ❌ **超时**（`.feed-grid` 不可见） | **隔离实例的 `data/media` 缺失**导致 `/api/feed` 返回 0 条（DB 有 60 条）；**非产品 bug**——生产 30080 用 headless 验证 `.feed-grid=1`、feed 60 条、无 console 错误 |
+| 生产栈 | **STACK OK**（18 项冒烟） | 30080 GMP + MediaMTX + 代理 + 双隧道 |
+
+- **结论**：五套功能/并发回归全绿；唯一失败是 e2e 的**测试基础设施**（隔离 DB 有数据但 media 目录未复制 → feed 被过滤为空）。
+- **待办**：① e2e 隔离实例补 `data/media`（复制或只读挂载）；② 生产 30080 稳定性长跑观察。
+
