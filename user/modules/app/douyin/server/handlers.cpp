@@ -446,6 +446,11 @@ std::string VideoJson(const Video& video, bool favorited, bool liked = false,
 /// 草稿与审核中仅作者可见；私密仅作者；粉丝档需作者或已关注；其余公开。
 /// 不可见时上层统一返回 404，避免通过接口探测他人的草稿/私密内容。
 bool VideoVisibleToViewer(Dao& dao, const Video& video, const TokenView* auth) {
+    // H56 P1-2：已删除视频对所有人不可见（含作者），避免作者借 is_author
+    // 早退继续在已删视频上评论/弹幕并抬高计数。
+    if (video.status == "deleted") {
+        return false;
+    }
     const bool is_author = auth != nullptr && auth->user_id == video.author_id;
     if (is_author) {
         return true;
@@ -461,6 +466,13 @@ bool VideoVisibleToViewer(Dao& dao, const Video& video, const TokenView* auth) {
         return auth != nullptr && dao.IsFollowing(auth->user_id, video.author_id);
     }
     return true;
+}
+
+/// @brief H56 P1-3：按查看者取视频；owner 可见自己的 private，他人/游客仍 404。
+std::optional<Video> GetVideoForRequest(Dao& dao, std::int64_t video_id,
+                                        const TokenView* auth) {
+    return dao.GetVideoForViewer(video_id,
+                                 auth != nullptr ? auth->user_id : 0);
 }
 
 /// @brief H48 合集 JSON：video_count 由 SQL 统计；cover 已回退首个视频封面。
@@ -2279,11 +2291,13 @@ void Api::Register(Router& router) {
                });
 
     route_add(http::Method::Get, "/api/videos/:id", [this](const http::Request& request, const PathParams& params) {
-        const auto video = dao().GetVideo(ParamInt(params, "id"));
+        const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+        // H56 P1-3：owner 可见自己的 private（他人/游客仍 404）。
+        const auto video = GetVideoForRequest(dao(), ParamInt(params, "id"),
+                                              auth ? &*auth : nullptr);
         if (!video || video->status == "deleted") {
             return ErrorJson(http::Status::NotFound, "video_not_found");
         }
-        const auto auth = m_auth.Authenticate(Header(request, "authorization"));
         // H39：草稿/审核中仅作者可见；私密/粉丝档走统一可见性裁决。
         // 不可见一律 404，避免通过详情接口探测他人草稿或私密内容。
         if (!VideoVisibleToViewer(dao(), *video, auth ? &*auth : nullptr)) {
@@ -2319,8 +2333,10 @@ void Api::Register(Router& router) {
                [this](const http::Request& request, const PathParams& params) {
                    const int limit = static_cast<int>(QueryInt(request, "limit", 50));
                    const std::int64_t video_id = ParamInt(params, "id");
-                   const auto video = dao().GetVideo(video_id);
                    const auto auth = m_auth.Authenticate(Header(request, "authorization"));
+                   // H56 P1-3：owner 可见自己的 private（他人/游客仍 404）。
+                   const auto video = GetVideoForRequest(dao(), video_id,
+                                                         auth ? &*auth : nullptr);
                    if (!video || video->status == "deleted" ||
                        !VideoVisibleToViewer(dao(), *video, auth ? &*auth : nullptr)) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
@@ -2386,9 +2402,11 @@ void Api::Register(Router& router) {
                    int limit = static_cast<int>(QueryInt(request, "limit", 100));
                    if (limit < 1) limit = 1;
                    if (limit > 200) limit = 200;
-                   const auto video = dao().GetVideo(video_id);
                    const auto auth =
                        m_auth.Authenticate(Header(request, "authorization"));
+                   // H56 P1-3：owner 可见自己的 private（他人/游客仍 404）。
+                   const auto video = GetVideoForRequest(dao(), video_id,
+                                                         auth ? &*auth : nullptr);
                    if (!video || video->status == "deleted" ||
                        !VideoVisibleToViewer(dao(), *video,
                                              auth ? &*auth : nullptr)) {
@@ -2414,7 +2432,8 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const std::int64_t video_id = ParamInt(params, "id");
-                   const auto video = dao().GetVideo(video_id);
+                   // H56 P1-3：owner 可见自己的 private（他人/游客仍 404）。
+                   const auto video = GetVideoForRequest(dao(), video_id, &*auth);
                    if (!video || video->status == "deleted" ||
                        !VideoVisibleToViewer(dao(), *video, &*auth)) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
@@ -3331,7 +3350,8 @@ void Api::Register(Router& router) {
                    }
                    const std::int64_t video_id = ParamInt(params, "id");
                    {
-                       const auto target = dao().GetVideo(video_id);
+                       // H56 P1-3：owner 可见自己的 private（他人/游客仍 404）。
+                       const auto target = GetVideoForRequest(dao(), video_id, &*auth);
                        if (!target || !VideoVisibleToViewer(dao(), *target, &*auth)) {
                            return ErrorJson(http::Status::NotFound, "video_not_found");
                        }
@@ -3401,7 +3421,8 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const std::int64_t video_id = ParamInt(params, "id");
-                   const auto target = dao().GetVideo(video_id);
+                   // H56 P1-3：owner 可见自己的 private（他人/游客仍 404）。
+                   const auto target = GetVideoForRequest(dao(), video_id, &*auth);
                    if (!target || !VideoVisibleToViewer(dao(), *target, &*auth)) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
                    }
@@ -3428,7 +3449,8 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const std::int64_t video_id = ParamInt(params, "id");
-                   const auto target = dao().GetVideo(video_id);
+                   // H56 P1-3：owner 可见自己的 private（他人/游客仍 404）。
+                   const auto target = GetVideoForRequest(dao(), video_id, &*auth);
                    if (!target || !VideoVisibleToViewer(dao(), *target, &*auth)) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
                    }
@@ -3822,7 +3844,8 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const auto video_id = ParamInt(params, "id");
-                   const auto target = dao().GetVideo(video_id);
+                   // H56 P1-3：owner 可见自己的 private（他人/游客仍 404）。
+                   const auto target = GetVideoForRequest(dao(), video_id, &*auth);
                    if (!target || !VideoVisibleToViewer(dao(), *target, &*auth)) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
                    }
@@ -3843,7 +3866,8 @@ void Api::Register(Router& router) {
                        return Unauthorized();
                    }
                    const auto video_id = ParamInt(params, "id");
-                   const auto target = dao().GetVideo(video_id);
+                   // H56 P1-3：owner 可见自己的 private（他人/游客仍 404）。
+                   const auto target = GetVideoForRequest(dao(), video_id, &*auth);
                    if (!target || !VideoVisibleToViewer(dao(), *target, &*auth)) {
                        return ErrorJson(http::Status::NotFound, "video_not_found");
                    }

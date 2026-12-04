@@ -241,12 +241,35 @@ std::vector<std::int64_t> Dao::ListFollowingIds(std::int64_t follower_id) {
 }
 
 std::optional<Video> Dao::GetVideo(std::int64_t id) {
-    // 7.5：私密视频详情对所有人（含匿名）不可见；仅粉丝档详情由主页接口管控。
+    // 管理/写入路径用：私密档不返回；详情读取走 GetVideoForViewer（owner 可见）。
     const std::string sql = std::string("SELECT ") + kVideoColumns +
                             " FROM videos v JOIN users u ON u.id = v.author_id"
                             " WHERE v.id = ? AND v.visibility <> 'private'"
                             " AND v.taken_down = 0";
     auto result = m_db.raw()->Query(sql, id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return std::nullopt;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return std::nullopt;
+    }
+    Video video = ReadVideo(rows);
+    video.tags = LoadTags(video.id);
+    return video;
+}
+
+std::optional<Video> Dao::GetVideoForViewer(std::int64_t id,
+                                            std::int64_t viewer_id) {
+    // H56 P1-3：owner 可见自己的 private；他人/游客的 private 仍 404。
+    // taken_down 对所有人仍不可见（与 GetVideo 一致，admin 走后台列表）。
+    // status 不过滤：deleted 由 handler 显式判定，便于返回明确文案。
+    const std::string sql = std::string("SELECT ") + kVideoColumns +
+                            " FROM videos v JOIN users u ON u.id = v.author_id"
+                            " WHERE v.id = ? AND v.taken_down = 0"
+                            " AND (v.author_id = ? OR v.visibility <> 'private')";
+    auto result = m_db.raw()->Query(sql, id, viewer_id);
     if (!result) {
         m_last_error = result.Err().ToString();
         return std::nullopt;

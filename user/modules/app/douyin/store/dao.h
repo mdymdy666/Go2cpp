@@ -270,6 +270,14 @@ public:
     /// @brief 关注 Tab：我关注的人（按关注时间倒序），供 handlers 过滤作者。
     std::vector<std::int64_t> ListFollowingIds(std::int64_t follower_id);
     std::optional<Video> GetVideo(std::int64_t id);
+    /// @brief H56 P1-3：按查看者取视频；owner 可见自己的 private。
+    /// @details 与 GetVideo 的差别仅一处：viewer 是视频作者时不再排除
+    ///          visibility='private'。他人/游客的 private 仍返回 nullopt；
+    ///          taken_down 对所有人仍不可见（仅 admin 后台列表可见）；
+    ///          status 不过滤（deleted 由 handler 显式判定，便于给出明确文案）。
+    /// @param viewer_id 查看者（0=游客）。
+    std::optional<Video> GetVideoForViewer(std::int64_t id,
+                                           std::int64_t viewer_id);
     /// @brief 详情可见性（7.5）：found=false 表示视频不存在或已下架。
     struct VideoVisibility {
         bool found = false;
