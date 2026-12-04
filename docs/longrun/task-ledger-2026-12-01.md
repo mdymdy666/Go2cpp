@@ -1457,3 +1457,10 @@ o-letsencrypt）、一直自签。
   3. **权限边界**（admin 接口、封禁/解封、越权改资料/删视频/看私信、审计）。
 - 交付新脚本 `verify_multi_user_20_scenarios_batch2.py` + 3 张矩阵报告；**只报告不改产品代码**；隔离 30197；不重启 30080。
 - 生产健康：`healthz=200`。
+
+## 稳固轮 4（2026-12-04 16:3x）
+
+- **生产健康**：`healthz=200`。
+- **H54**（H53 三 P1 修复）：改 `handlers.cpp`/`dao.*`/`index.html` + `verify_multi_user_20_scenarios.py`（P1-3 翻转后同步断言）；报告 `h53-p1-fixes-2026-12-04.md` 待出。
+- **H55**（第二批轰炸）：`verify_multi_user_20_scenarios_batch2.py` + 报告已写（点赞/关注/收藏、草稿、权限边界 3 点 × 20 场景 × 5 用户）。
+- 两线文件隔离生效（H54 产品代码，H55 新脚本/报告）。
