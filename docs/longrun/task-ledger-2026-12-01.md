@@ -1487,3 +1487,10 @@ o-letsencrypt）、一直自签。
   4. 验收必须贴 `verify_stack.sh` 的 `STACK OK` 原文；
   5. 每完成一次重启先确认 healthz=200 再做其它验收。
 - **顺带确认项**（写进 H54 提醒）：H55 发现封禁用户内容仍可见（`handlers.cpp:1827` BanGate 只拦 token，feed/详情 200）——若改到 BanGate 顺手确认语义，但**不扩大范围**。
+
+## 稳固轮 5（2026-12-04 17:1x）
+
+- **生产恢复稳定**：`local=200`、`public=200`（`restart_stack.sh` 恢复后）。
+- **H54 进度**：工作区改动（handlers/dao/index/verify_multi_user_20_scenarios）**40 分钟无变化**、无新提交 → 已发消息要求回报卡点/最近输出/预估时间，并强调「连续失败 ≥2 次就换方案」「30080 只用 restart_stack.sh」「改断言要逐条列出」「30 分钟收敛不了就先单独提交 P1-2」。
+- **GitHub 推送阻塞**：连续 502（`44d063a9` 已在本地，未推），网络恢复后重试。
+- 本轮无新 agent（H54 未完成，避免并发写生产）。
