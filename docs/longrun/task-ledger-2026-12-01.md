@@ -1708,3 +1708,12 @@ o-letsencrypt）、一直自签。
 - **正确 key 的真实数据**（H63 记录）：`serverInfo=go2cpp-gmp-monitor/1.0`；`processor_count=4 / worker_count=4 / runnable_total=0 / runqueue{local:0,global:0}`；`park_total=9720 / wake_total=9719 / steal_ok_total=3`；`resources threads=8 / vm_rss_kb=15912`；`run_command` stdout 的 **pid=39432 与直连 30201 一致**。
 - **H63 踩坑（记录）**：① PowerShell→wsl 传递时 `$p`/`$?` 被吞空 → 用无变量命令；② 覆盖 WSL UNC 已有文件报 `GetFileSecurityW EIO` → 用 Windows 中转 + `wsl cp`；③ events 26KB 被 8KiB 截断、`structuredContent.json=null` → client/verify 改从截断文本正则取 totals。
 - **未做**：未录屏（按约定由用户按手册录）；未实现 SSE/HTTP 传输；`run_command` 前缀白名单**不是沙箱**（文档已声明）。
+
+## 用户纠正：MCP 演示必须 C++ + 项目自己的框架（2026-12-04 21:4x）
+
+> 用户原话：「C++的，我们项目的演示，不是让你使用其他的」。
+
+- **背景**：H63 交付的 `scripts/mcp_gmp_server.py` 是 **Python** 实现——**不符合「用项目自己的东西演示」的要求**（6 个 demo 的其它部分本来就是 C++）。
+- **项目自有 C++ MCP 框架**：`mcp/`（`-DGO2CPP_WITH_MCP=ON`，库 `mcp_core`，头 `mcp/include/mcp/{app,config,llm,net,plugin,protocol,retrieval,server}`，文档 `docs/modules/mcp.md`）；**当前 `.build-gmp` 未启用**（`GO2CPP_WITH_MCP` 默认 OFF，`find .build-gmp -name '*mcp*'` 无产物）。
+- **已发 H64**：demo 02 的 MCP **必须用 C++**——优先启用 `mcp_core`；若启用成本过高，则**在 demo 内用 C++ 自实现 stdio JSON-RPC**（只依赖基座 `network/http` + `json`），**报告写清为什么没用 `mcp/` 框架**；**演示链路里不许出现 Python**；Python 版最多作为 `tools/` 下辅助脚本并注明非演示路径。
+- **H63 的 Python 脚本**：保留作辅助/参考，**不进演示主链路**。
