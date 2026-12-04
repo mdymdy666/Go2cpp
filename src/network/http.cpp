@@ -1356,6 +1356,40 @@ bool send_file_body(const net::Socket::Ptr& socket, const FileBody& file,
             ok = false;
             break;
         }
+#if defined(_WIN32)
+        // Windows 没有 sendfile：socket.cpp 的 send_file_impl 返回 ENOSYS，
+        // 直接用它会让静态文件「200 + 0 字节」（实测 IncompleteRead，页面无样式）。
+        // 这里用 read + send 循环兜底（64 KiB 一块，处理部分发送）。
+        char buffer[64 * 1024];
+        const std::size_t want = static_cast<std::size_t>(
+            remaining < sizeof(buffer) ? remaining : sizeof(buffer));
+        const int got = ::_read(fd, buffer, static_cast<unsigned int>(want));
+        if (got <= 0) {
+            ok = false;
+            break;
+        }
+        std::size_t sent_total = 0;
+        bool send_ok = true;
+        while (sent_total < static_cast<std::size_t>(got)) {
+            const auto send_left = budget_left(deadline);
+            if (send_left.count() <= 0) {
+                send_ok = false;
+                break;
+            }
+            const auto sent = socket->send(
+                buffer + sent_total, static_cast<std::size_t>(got) - sent_total, 0, send_left);
+            if (sent.transferred <= 0) {
+                send_ok = false;
+                break;
+            }
+            sent_total += static_cast<std::size_t>(sent.transferred);
+        }
+        if (!send_ok || sent_total == 0) {
+            ok = false;
+            break;
+        }
+        remaining -= static_cast<std::uint64_t>(sent_total);
+#else
         const auto written = socket->send_file(
             fd, &offset, static_cast<std::size_t>(remaining), left);
         if (written.transferred <= 0) {
@@ -1363,6 +1397,7 @@ bool send_file_body(const net::Socket::Ptr& socket, const FileBody& file,
             break;
         }
         remaining -= static_cast<std::uint64_t>(written.transferred);
+#endif
     }
     if (owned) close_file_descriptor(fd);
     return ok;

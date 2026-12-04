@@ -11,6 +11,9 @@
 
 // 内部头（不进公开 include/）：进程级 Winsock 初始化的唯一入口。
 #include "winsock_init.hpp"
+#if defined(_WIN32)
+#include <io.h>
+#endif
 
 #include "go2cpp/fiber.hpp"
 #include "go2cpp/log.hpp"
@@ -2103,7 +2106,10 @@ SocketResult Socket::send_batch_impl(SocketHandle fd, const SendBatchEntry* entr
 
 SocketResult Socket::send_file(SocketHandle in_fd, off_t* offset, std::size_t count,
                                Duration timeout) {
+#if !defined(_WIN32)
+    // Windows 上 in_fd 是 CRT 文件描述符（_open），不是 SOCKET，不能过 IsValidSocket。
     if (!IsValidSocket(in_fd)) return {-1, EBADF};
+#endif
     // 文件传输可能持续很久，整段调用都在屏蔽 SIGPIPE 的作用域内。
     ScopedSigpipeBlock sigpipe_block;
     (void)sigpipe_block;  // 仅靠析构恢复 SIGPIPE 掩码，变量本身不参与计算。
@@ -2128,8 +2134,60 @@ SocketResult Socket::send_file(SocketHandle in_fd, off_t* offset, std::size_t co
 SocketResult Socket::send_file_impl(SocketHandle fd, SocketHandle in_fd, off_t* offset,
                                    std::size_t count, Duration timeout,
                                    std::uint64_t cancel_generation) {
-#if !defined(__linux__)
-    // Windows 没有 sendfile（等价物是 TransmitFile，属未实现能力）。
+#if defined(_WIN32)
+    // Windows 没有 sendfile：用 CRT _read + Winsock send 循环兜底（64 KiB 一块）。
+    // 之前返回 ENOSYS，导致静态文件「200 + 0 字节」（浏览器 IncompleteRead、页面无样式）。
+    const auto started = std::chrono::steady_clock::now();
+    if (offset != nullptr && ::_lseeki64(static_cast<int>(in_fd),
+                                         static_cast<__int64>(*offset), SEEK_SET) < 0) {
+        return {-1, errno};
+    }
+    std::size_t total = 0;
+    std::vector<char> buffer(64 * 1024);
+    while (total < count) {
+        if (is_closing() ||
+            m_write_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
+            return total > 0 ? SocketResult{static_cast<ssize_t>(total), 0}
+                             : SocketResult{-1, ECANCELED};
+        }
+        const std::size_t want = (count - total) < buffer.size() ? (count - total) : buffer.size();
+        const int got = ::_read(static_cast<int>(in_fd), buffer.data(),
+                                static_cast<unsigned int>(want));
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            return total > 0 ? SocketResult{static_cast<ssize_t>(total), 0}
+                             : SocketResult{-1, errno};
+        }
+        if (got == 0) return {static_cast<ssize_t>(total), 0};
+        int sent_in_chunk = 0;
+        while (sent_in_chunk < got) {
+            const int n = ::send(ToNative(fd), buffer.data() + sent_in_chunk,
+                                 got - sent_in_chunk, 0);
+            if (n > 0) {
+                sent_in_chunk += n;
+                total += static_cast<std::size_t>(n);
+                continue;
+            }
+            const int werr = WSAGetLastError();
+            if (werr == WSAEINTR) continue;
+            if (werr != WSAEWOULDBLOCK) {
+                return total > 0 ? SocketResult{static_cast<ssize_t>(total), 0}
+                                 : SocketResult{-1, EWOULDBLOCK};
+            }
+            auto left = remaining(timeout, started);
+            if (left.count() == 0 && left != Duration::max()) {
+                return total > 0 ? SocketResult{static_cast<ssize_t>(total), 0}
+                                 : SocketResult{-1, ETIMEDOUT};
+            }
+            const int wait_error = wait_ready(fd, io::IOEvent::kWrite, left, cancel_generation);
+            if (wait_error != 0) {
+                return total > 0 ? SocketResult{static_cast<ssize_t>(total), 0}
+                                 : SocketResult{-1, wait_error};
+            }
+        }
+    }
+    return {static_cast<ssize_t>(total), 0};
+#elif !defined(__linux__)
     (void)fd; (void)in_fd; (void)offset; (void)count; (void)timeout;
     (void)cancel_generation;
     return {-1, ENOSYS};

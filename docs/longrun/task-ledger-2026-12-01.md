@@ -1122,3 +1122,15 @@ o-letsencrypt）、一直自签。
 - 文档：docs/reports/windows-cross-2026-12-04.md（构建/运行命令 + 与 Linux 差异 + 「恢复 Windows GMP 需要什么」评估）。
 - **结论**：douyin **能在 Windows 上编译并运行**（bento 线程池）；**GMP 不可用**（hook 仅 Linux）。
   若要在 Windows 恢复 GMP：可复用 io_backend_wsa_poll.cpp（400 行）+ platform/**，缺 **IAT Hook 层**（ws2_32/kernel32），估 **2–4 周**。
+
+## Windows 静态文件 0 字节修复（2026-12-04 13:3x）
+
+- **现象**：Windows 版 douyin 页面无样式、超大黑色三角形（/static/styles.css 返回 **200 + 0 字节**，浏览器 IncompleteRead(0 bytes read, 44269 more expected)）。
+- **根因**：优雅的 Windows 侧没有 sendfile——
+  - src/network/socket.cpp send_file 入口先 IsValidSocket(in_fd)，而 Windows 的 in_fd 是 **CRT 文件描述符**（_open）不是 SOCKET → 直接 EBADF；
+  - send_file_impl 的非 Linux 分支返回 ENOSYS；
+  - ento/net/http_server.cpp 的静态文件走 connection->send_file → 0 字节；src/network/http.cpp 的 send_file_body 同样。
+- **修复**：
+  1. socket.cpp：send_file 入口的 IsValidSocket 校验改为 #if !defined(_WIN32)；新增 **Windows 分支**（_lseek64 支持 Range offset + _read/::send 64 KiB 循环 + wait_ready 处理 WSAEWOULDBLOCK/超时/取消）；
+  2. http.cpp 的 send_file_body 也加 #if defined(_WIN32) 的 read+send 兜底（双保险）。
+- **验证**：Linux .build-gmp --target douyin Built；Windows 重建后 /static/styles.css **200/44269B**、/static/app.js **200/264732B**、/healthz 200、/api/feed 200。
