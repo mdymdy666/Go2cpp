@@ -520,6 +520,17 @@ json McpSession::GmpSummary() {
                                       ? scheduler["machines"].size()
                                       : 0U;
             summary["seq"] = scheduler.value("seq_at_end", 0);
+            // 任务书要求的原始结构：30201 的 runqueue 是
+            // {"local_total": N, "global": M}；同时给出 processor_count /
+            // worker_count 规范字段名，外部脚本不必猜 p/m 缩写。
+            if (scheduler.contains("runqueue") && scheduler["runqueue"].is_object()) {
+                const json& runqueue = scheduler["runqueue"];
+                summary["runqueue"] =
+                    json{{"local_total", runqueue.value("local_total", 0)},
+                         {"global", runqueue.value("global", 0)}};
+            }
+            summary["processor_count"] = summary["p"];
+            summary["worker_count"] = summary["m"];
             if (scheduler.contains("metrics") && scheduler["metrics"].is_object()) {
                 summary["metrics"] = scheduler["metrics"];
             }

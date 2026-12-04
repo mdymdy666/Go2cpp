@@ -118,13 +118,20 @@ def probe_30201() -> bool:
         return False
 
 
-def start_server(binary: Path, key: str, port: int, log_path: Path) -> subprocess.Popen:
-    """启动 demo02（--no-stdio，避免占用调用方的 stdin）。"""
+def start_server(binary: Path, key: str, port: int, log_path: Path,
+                 extra_args: list[str] | None = None) -> subprocess.Popen:
+    """启动 demo02（--no-stdio，避免占用调用方的 stdin）。
+
+    extra_args 用于离线分支（--gmp-base 指向不可达端口），不影响正常启动。
+    """
     env = os.environ.copy()
     env["MCP_API_KEY"] = key
     log = open(log_path, "wb")
+    command = [str(binary), "--port", str(port), "--no-stdio"]
+    if extra_args:
+        command.extend(extra_args)
     process = subprocess.Popen(
-        [str(binary), "--port", str(port), "--no-stdio"],
+        command,
         cwd=str(REPO_ROOT),
         env=env,
         stdin=subprocess.DEVNULL,
@@ -257,6 +264,9 @@ def main() -> int:
         check("UI 使用相对路径 ./api/", "./api/status" in ui_text)
         check("UI 含调用历史表", "history-body" in ui_text and "调用历史" in ui_text)
         check("UI 含 GMP 摘要卡片", "gmp-p" in ui_text and "实时 GMP 摘要" in ui_text)
+        check("UI 含错误 key HTTP 401 一键演示", 'id="btn-badkey-http"' in ui_text)
+        check("UI 历史表可筛选/分页", 'id="hist-filter"' in ui_text and 'id="hist-page"' in ui_text)
+        check("UI 含 runqueue 展示位", 'id="gmp-runqueue"' in ui_text)
 
         # ---- 4. 基础 API -------------------------------------------------
         status, health = http_json(base, "/healthz")
@@ -376,6 +386,19 @@ def main() -> int:
                 and "scheduler" in json.dumps(gmp_structured, ensure_ascii=False),
                 f"available={gmp_structured.get('available')}",
             )
+            gmp_tool_summary = gmp_structured.get("summary", {})
+            runqueue = gmp_tool_summary.get("runqueue", {})
+            check(
+                "gmp_status 返回真实 P/M/runnable/runqueue 数字",
+                int(gmp_tool_summary.get("processor_count", 0)) > 0
+                and int(gmp_tool_summary.get("worker_count", 0)) > 0
+                and isinstance(runqueue, dict)
+                and "local_total" in runqueue
+                and "global" in runqueue,
+                f"P={gmp_tool_summary.get('processor_count')} "
+                f"M={gmp_tool_summary.get('worker_count')} "
+                f"runnable={gmp_tool_summary.get('runnable_total')} runqueue={runqueue}",
+            )
         else:
             check(
                 "gmp_status 在 30201 离线时返回结构化错误",
@@ -385,6 +408,57 @@ def main() -> int:
                 and gmp_result.get("structuredContent", {}).get("error_code") == -32000,
                 f"error_code={gmp_result.get('structuredContent', {}).get('error_code')}",
             )
+
+        # ---- 6b. 30201 离线分支（独立实例 30303）------------------------
+        # 不依赖 gmp_demo 真的挂掉：用不可达的 --gmp-base 起第二个实例，
+        # 验证 gmp_status 返回结构化 -32000，而不是伪造/崩溃。
+        offline_port = next(
+            (p for p in range(30304, 30354) if not port_in_use(p)), 0
+        )
+        if offline_port:
+            offline_key = "verify-offline-" + secrets.token_hex(8)
+            offline_log = workdir / "offline.log"
+            offline = start_server(
+                binary, offline_key, offline_port, offline_log,
+                ["--gmp-base", "http://127.0.0.1:39999"],
+            )
+            try:
+                check(f"离线实例在 {offline_port} 监听", wait_port(offline_port, 10.0),
+                      f"pid={offline.pid}")
+                offline_base = f"http://127.0.0.1:{offline_port}"
+                status, offline_call = http_json(
+                    offline_base, "/api/call", method="POST", key=offline_key,
+                    body={"tool": "gmp_status", "arguments": {}},
+                )
+                offline_result = offline_call.get("rpc", {}).get("result", {})
+                offline_structured = offline_result.get("structuredContent", {})
+                check(
+                    "gmp_status 离线分支 → isError + -32000（结构化）",
+                    status == 200
+                    and offline_call.get("ok") is False
+                    and offline_result.get("isError") is True
+                    and offline_structured.get("error_code") == -32000,
+                    f"status={status} error_code={offline_structured.get('error_code')}",
+                )
+                status, offline_gmp = http_json(offline_base, "/api/gmp", key=offline_key)
+                check(
+                    "离线 /api/gmp available=false 且含真实错误",
+                    status == 200
+                    and offline_gmp.get("available") is False
+                    and "error" in offline_gmp.get("summary", {}),
+                    f"available={offline_gmp.get('available')}",
+                )
+            finally:
+                stop_server(offline)
+                offline_handle = getattr(offline, "_demo02_log", None)
+                if offline_handle is not None:
+                    try:
+                        offline_handle.close()
+                    except OSError:
+                        pass
+            check(f"离线实例优雅退出且 {offline_port} 释放", not port_in_use(offline_port))
+        else:
+            note("30304-30353 全被占用，跳过离线分支实例（不杀别人的进程）")
 
         status, http_get = http_json(
             base, "/api/call", method="POST", key=key,
@@ -431,6 +505,13 @@ def main() -> int:
             f"codes={[entry.get('rpc_code') for entry in entries][-6:]}",
         )
 
+        check(
+            "历史条目含真实耗时与返回摘要",
+            bool(entries)
+            and all("elapsed_ms" in entry and "preview" in entry for entry in entries),
+            f"last_elapsed_ms={entries[-1].get('elapsed_ms') if entries else None}",
+        )
+
         status, logs = http_json(base, "/api/logs?limit=300", key=key)
         logs_text = json.dumps(logs, ensure_ascii=False)
         check("审计日志不含明文 key", key not in logs_text, f"logs={logs.get('total')}")
@@ -442,6 +523,18 @@ def main() -> int:
             status == 200 and "available" in gmp_summary and "summary" in gmp_summary,
             f"available={gmp_summary.get('available')}",
         )
+        if gmp_summary.get("available"):
+            gmp_api_summary = gmp_summary.get("summary", {})
+            check(
+                "在线 /api/gmp 带真实 P/M/runnable/runqueue",
+                int(gmp_api_summary.get("processor_count", 0)) > 0
+                and int(gmp_api_summary.get("worker_count", 0)) > 0
+                and isinstance(gmp_api_summary.get("runqueue"), dict),
+                f"P={gmp_api_summary.get('processor_count')} "
+                f"M={gmp_api_summary.get('worker_count')} "
+                f"runnable={gmp_api_summary.get('runnable_total')} "
+                f"runqueue={gmp_api_summary.get('runqueue')}",
+            )
 
         # ---- 9. stdio JSON-RPC -------------------------------------------
         stdio_ok = run_stdio(

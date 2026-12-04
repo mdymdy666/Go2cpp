@@ -359,6 +359,27 @@ json ToolSet::GmpStatusJson(const std::string& only_endpoint, int timeout_ms,
 
     out["available"] = any_ok;
     out["failed"] = failed;
+    // 顶层摘要：把 /debug/scheduler 的关键指标平铺，agent 不必自己从
+    // endpoints["/debug/scheduler"].body.scheduler 里逐层挖；数值全部来自
+    // 30201 的真实响应，不造假。
+    json gmp_summary = json::object();
+    gmp_summary["available"] = any_ok;
+    const auto scheduler_it = out["endpoints"].find("/debug/scheduler");
+    if (scheduler_it != out["endpoints"].end() && scheduler_it->is_object() &&
+        scheduler_it->value("ok", false) && scheduler_it->contains("body") &&
+        (*scheduler_it)["body"].is_object() &&
+        (*scheduler_it)["body"].contains("scheduler") &&
+        (*scheduler_it)["body"]["scheduler"].is_object()) {
+        const json& scheduler = (*scheduler_it)["body"]["scheduler"];
+        gmp_summary["processor_count"] = scheduler.value("processor_count", 0);
+        gmp_summary["worker_count"] = scheduler.value("worker_count", 0);
+        gmp_summary["runnable_total"] = scheduler.value("runnable_total", 0);
+        gmp_summary["running"] = scheduler.value("running", false);
+        if (scheduler.contains("runqueue") && scheduler["runqueue"].is_object()) {
+            gmp_summary["runqueue"] = scheduler["runqueue"];
+        }
+    }
+    out["summary"] = std::move(gmp_summary);
     out["elapsed_ms"] =
         std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started)
             .count();

@@ -27,6 +27,7 @@ inline constexpr std::string_view kIndexHtml = R"HTML(<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>Go2Cpp demo02 · MCP 监控台</title>
 <style>
   :root {
@@ -181,10 +182,11 @@ inline constexpr std::string_view kIndexHtml = R"HTML(<!DOCTYPE html>
       <h2 style="margin-top:18px">② 错误演示</h2>
       <div class="row">
         <button class="danger" id="btn-badkey">错误 key → -32001</button>
+        <button class="danger" id="btn-badkey-http">错 key 直连 HTTP → 401 / -32001</button>
         <button class="danger" id="btn-unknown">未知工具 → -32001</button>
         <button class="danger" id="btn-whitelist">白名单拒绝 → -32602</button>
       </div>
-      <div id="demo-msg" class="hint" style="margin-top:8px">点按钮会真实走协议层，结果显示在下方历史表。</div>
+      <div id="demo-msg" class="hint" style="margin-top:8px">点按钮会真实走协议层，结果显示在下方历史表；HTTP 按钮额外显示状态码与响应原文。</div>
 
       <h2 style="margin-top:18px">③ 服务状态</h2>
       <div class="kv">
@@ -211,6 +213,7 @@ inline constexpr std::string_view kIndexHtml = R"HTML(<!DOCTYPE html>
         <div class="stat"><div class="label">RSS</div><div class="value" id="gmp-rss">-</div></div>
         <div class="stat"><div class="label">threads</div><div class="value" id="gmp-threads">-</div></div>
         <div class="stat"><div class="label">事件 totals</div><div class="value" id="gmp-events">-</div></div>
+        <div class="stat"><div class="label">runqueue local/global</div><div class="value" id="gmp-runqueue">-</div></div>
       </div>
       <div class="hint" style="margin-top:10px">
         数据来自 <code>127.0.0.1:30201/debug/*</code>（只读）。30201 没起时这里显示错误，<b>不会</b>伪造数据。
@@ -271,7 +274,19 @@ inline constexpr std::string_view kIndexHtml = R"HTML(<!DOCTYPE html>
   </section>
 
   <section class="panel" style="margin-top:14px">
-    <h2>调用历史（最近 200 条，实时）</h2>
+    <h2>调用历史（最近 200 条，实时；分页 20 条/页）</h2>
+    <div class="row" style="margin-bottom:8px">
+      <select id="hist-filter" style="width:auto" title="按类型筛选">
+        <option value="all">全部</option>
+        <option value="tools">仅工具调用</option>
+        <option value="errors">仅错误</option>
+      </select>
+      <span class="hint" id="hist-agg">工具聚合：暂无</span>
+      <span style="flex:1"></span>
+      <button id="hist-prev">上一页</button>
+      <span class="hint mono" id="hist-page">1 / 1（0 条）</span>
+      <button id="hist-next">下一页</button>
+    </div>
     <div class="scroll" style="max-height: 360px">
       <table>
         <thead>
@@ -321,6 +336,8 @@ inline constexpr std::string_view kIndexHtml = R"HTML(<!DOCTYPE html>
     key: sessionStorage.getItem("demo02_key") || "",
     connected: false,
     history: [],
+    historyPage: 0,
+    historyFilter: "all",
     lastError: ""
   };
 
@@ -401,6 +418,10 @@ inline constexpr std::string_view kIndexHtml = R"HTML(<!DOCTYPE html>
     $("gmp-waiters").textContent = fmtNum(summary.sync_waiters);
     $("gmp-rss").textContent = summary.rss_kib ? (summary.rss_kib / 1024).toFixed(1) + " MiB" : "-";
     $("gmp-threads").textContent = fmtNum(summary.threads);
+    const runqueue = summary.runqueue || {};
+    $("gmp-runqueue").textContent = summary.runqueue
+      ? fmtNum(runqueue.local_total) + " / " + fmtNum(runqueue.global)
+      : "-";
     let events = "-";
     if (summary.events_totals && typeof summary.events_totals === "object") {
       const parts = [];
@@ -413,18 +434,47 @@ inline constexpr std::string_view kIndexHtml = R"HTML(<!DOCTYPE html>
     $("gmp-raw").textContent = JSON.stringify(gmp.endpoints ? Object.keys(gmp.endpoints) : {}, null, 0).slice(0, 400);
   }
 
+  const HISTORY_PAGE_SIZE = 20;
+
   function renderHistory(history) {
     const entries = (history && history.entries) || [];
     state.history = entries;
     const body = $("history-body");
-    if (!entries.length) {
-      body.innerHTML = '<tr><td colspan="9" class="hint">（暂无调用；连接后点工具卡片）</td></tr>';
-      return;
-    }
-    const rows = entries.slice().reverse().map(function (entry) {
+
+    // 工具聚合：次数 / 失败 / 累计耗时。数据来自服务端真实 elapsed_ms，
+    // 不是前端计时；agent 走 stdio 的调用同样计入。
+    const agg = {};
+    entries.forEach(function (entry) {
+      if (entry.kind !== "tool_call") { return; }
+      const name = entry.tool || "?";
+      if (!agg[name]) { agg[name] = { count: 0, failed: 0, ms: 0 }; }
+      agg[name].count += 1;
+      agg[name].ms += Number(entry.elapsed_ms || 0);
+      if (!entry.ok) { agg[name].failed += 1; }
+    });
+    const aggParts = Object.keys(agg).map(function (name) {
+      const item = agg[name];
+      return name + " " + item.count + " 次/" + Math.round(item.ms) + "ms" +
+        (item.failed ? "（失败 " + item.failed + "）" : "");
+    });
+    $("hist-agg").textContent = aggParts.length
+      ? "工具聚合：" + aggParts.join(" · ")
+      : "工具聚合：暂无";
+
+    const filter = state.historyFilter;
+    const filtered = entries.slice().reverse().filter(function (entry) {
+      if (filter === "tools") { return entry.kind === "tool_call"; }
+      if (filter === "errors") { return entry.ok === false; }
+      return true;
+    });
+    const pages = Math.max(1, Math.ceil(filtered.length / HISTORY_PAGE_SIZE));
+    if (state.historyPage >= pages) { state.historyPage = pages - 1; }
+    if (state.historyPage < 0) { state.historyPage = 0; }
+    const start = state.historyPage * HISTORY_PAGE_SIZE;
+    const rows = filtered.slice(start, start + HISTORY_PAGE_SIZE).map(function (entry) {
       const status = entry.ok
         ? '<span class="tag ok">ok</span>'
-        : '<span class="tag err">err' + (entry.rpc_code ? " " + entry.rpc_code : "") + '</span>';
+        : '<span class="tag err">err' + (entry.rpc_code ? " " + entry.rpc_code : '') + '</span>';
       const source = '<span class="tag muted">' + esc(entry.source) + '</span>';
       const kind = '<span class="tag muted">' + esc(entry.kind) + '</span>';
       return "<tr>" +
@@ -439,7 +489,13 @@ inline constexpr std::string_view kIndexHtml = R"HTML(<!DOCTYPE html>
         '<td class="mono" style="max-width:360px;word-break:break-all">' + esc(entry.error || entry.preview) + "</td>" +
         "</tr>";
     });
-    body.innerHTML = rows.join("");
+    $("hist-page").textContent = (state.historyPage + 1) + " / " + pages +
+      "（" + filtered.length + " 条）";
+    $("hist-prev").disabled = state.historyPage <= 0;
+    $("hist-next").disabled = state.historyPage >= pages - 1;
+    body.innerHTML = rows.length
+      ? rows.join("")
+      : '<tr><td colspan="9" class="hint">（暂无调用；连接后点工具卡片）</td></tr>';
   }
 
   function renderLogs(logs) {
@@ -610,9 +666,33 @@ inline constexpr std::string_view kIndexHtml = R"HTML(<!DOCTYPE html>
     }
   }
 
+  async function errorHttpDemo() {
+    // 故意不带 X-MCP-Key：用错误 body key 直连 /api/connect，复现
+    // 真实 HTTP 401 + {"code":-32001,...} 原文（不经过正确 key 的 header）。
+    try {
+      const response = await fetch(API.connect, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apiKey: "demo02-wrong-key" })
+      });
+      const text = await response.text();
+      let data = {};
+      try { data = JSON.parse(text); } catch (error) { data = {}; }
+      const err = data.error || {};
+      $("demo-msg").innerHTML = '<span class="err-text">HTTP ' + response.status +
+        " · code=" + esc(err.code) + " · " + esc(text.slice(0, 240)) + "</span>";
+      toast("HTTP " + response.status + " / -32001：错误 key 被拒", true);
+      refreshHistory();
+      refreshLogs();
+    } catch (error) {
+      toast("HTTP 演示失败：" + error.message, true);
+    }
+  }
+
   async function clearHistory() {
     try {
       await request(API.reset, { method: "POST" });
+      state.historyPage = 0;
       toast("历史已清空");
       refreshHistory();
       refreshLogs();
@@ -642,6 +722,22 @@ inline constexpr std::string_view kIndexHtml = R"HTML(<!DOCTYPE html>
   });
   $("btn-clear").addEventListener("click", clearHistory);
   $("btn-badkey").addEventListener("click", function () { errorDemo("bad-key"); });
+  $("btn-badkey-http").addEventListener("click", errorHttpDemo);
+  $("hist-filter").addEventListener("change", function () {
+    state.historyFilter = $("hist-filter").value;
+    state.historyPage = 0;
+    renderHistory({ entries: state.history });
+  });
+  $("hist-prev").addEventListener("click", function () {
+    if (state.historyPage > 0) {
+      state.historyPage -= 1;
+      renderHistory({ entries: state.history });
+    }
+  });
+  $("hist-next").addEventListener("click", function () {
+    state.historyPage += 1;
+    renderHistory({ entries: state.history });
+  });
   $("btn-unknown").addEventListener("click", function () { errorDemo("unknown-tool"); });
   $("btn-whitelist").addEventListener("click", function () { errorDemo("whitelist"); });
   document.querySelectorAll("button[data-tool]").forEach(function (button) {
