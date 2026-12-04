@@ -1426,3 +1426,14 @@ o-letsencrypt）、一直自签。
 - **H52**（P1 修复）：已改 `handlers.cpp`/`dao.*`/`index.html` + `verify_h50_findings.py`（falsy-zero 2 行修正，父 agent 已批复）——进行中，`p1-fixes-2026-12-04.md` 待出。
 - **H53**（5 用户 × 20 场景）：`multi-user-20-scenarios-2026-12-04.md` 报告已写、`fuzz-user-2026-12-03.md` 追加中——进行中。
 - 两条线文件隔离生效（H52 产品代码，H53 报告/测试）。
+
+## H53 完成（`3bf8516c`）：5 用户 × 20 场景轰炸（2026-12-04 16:2x）
+
+- **`checks=110 failures=0`**（评论/合集/弹幕各 20 场景 × 5 用户状态：游客/user01/user02/user03/banned），重跑 3 次一致；变异（合集 S17 403→200）红 → 还原绿。
+- **发现 3 条（待修，A 线）**：
+  1. **已删视频可被作者写评论/弹幕并抬高 `comment_count`**（`handlers.cpp:3335` 只判可见性，is_author 先 return true；观测 3→7）——**P1**；
+  2. **私密视频连作者都 404**（`dao.cpp:247` GetVideo 硬过滤 `visibility<>'private'`，`handlers.cpp:450` 的 is_author 成死代码）——**P1**（修会翻转私密基线，需同时更新相关断言）；
+  3. **合集添加不校验可见性**（`dao.cpp:2104` 只查 published；user02 可把 user01 私密视频加入自己合集，仅读取侧过滤兜底）——**P1**。
+- **P1-1 缺口**：`DELETE /api/comments/:id` 路由不存在（前端若有删除入口则 404）——待确认前端是否暴露。
+- **fuzz_user 62/1**：唯一失败 `route/feed 卡片关注态刷新后保持`（依赖生产视频 252 的 feed 排序，`3bf8516c` 与 `.build-h48` 均复现，**非本轮引入**，待单独定位）。
+- 回归：ui_matrix 109/0、e2e 0/0/0；30196 实例保留（pid 112537）供复跑。
