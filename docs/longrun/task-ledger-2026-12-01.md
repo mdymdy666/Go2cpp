@@ -1753,3 +1753,18 @@ o-letsencrypt）、一直自签。
 - 已回 H73/H75：**根 CMakeLists 归父 agent 维护，agent 只写 `demo/0X/CMakeLists.txt` 且目标名 `demo0X_*`**。
 - 旧 demo 目录（`01-gmp-scheduler`/`03-concurrency`/`05-network`/`06-gmp-vs-bento`）保留供合并复用；最终提交时清理。
 
+## 6 demo 进度快照 #2（2026-12-04 21:26）
+
+| demo | C++ 行数 | CMakeLists | 备注 |
+|---|---|---|---|
+| `01-gmp` | **3,996** | ✅ | H70 已达标（≥3000） |
+| `02-mcp-monitor` | 0 | ✅ 骨架 | H71 刚开工，`mcp_core` 可用 |
+| `03-media-webrtc` | 0 | ❌ | H72 刚开工 |
+| `04-p2p` | **2,562** | ✅ | H73 接近目标 |
+| `05-distributed` | **2,686** | ✅ | H74 接近目标 |
+| `06-network-storage` | 363 | ❌ | H75 刚开工 |
+
+- **验收口径**：每个 demo `wc -l`（仅 .cpp/.hpp）≥3000、编译 0 error、端口 30301–30306、`curl /` >5000 字节、`/api/*` 真实 JSON、**Playwright UI 截图不白屏/无灰边**、README 保姆级。
+- **工作区状态**：`demo/` 未跟踪（agent 写入中，统一验收后再提交）；`data/*.bak` 与 `screenshots` 是测试残留，**不提交**；`douyin.db` 为运行时数据，**不提交**。
+- **根 CMakeLists**：6 个目录已注册（`EXISTS` 守卫，configure rc=0）；`02-mcp` 已改 `02-mcp-monitor`。
+- **端口**：30301–30306 空闲（旧 demo 进程已清）。
