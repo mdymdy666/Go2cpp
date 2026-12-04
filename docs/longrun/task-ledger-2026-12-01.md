@@ -1908,3 +1908,28 @@ o-letsencrypt）、一直自签。
 - **修复真 bug**：AllScenarios 重复 Start 的 joinable 线程移动赋值 → std::terminate（ll_scenarios.cpp:214-219）；Fiber 串行样本 <0.25ms 批量标定（iber_lab.cpp:112-140）。
 - **基座 file:line**：scheduler.hpp:1000/1160/420/201、iber.hpp:283、sync.hpp:294/449/509、wmutex.hpp:117、channel_data_plane.hpp:666、uture.hpp:1345、http.hpp:743/487、io.hpp:231、ento http_server.hpp:176、debug_server.hpp:107、hook.hpp:397；调用点 scheduler_probe.cpp:426、iber_lab.cpp:161、primitives_lab.cpp:77/189/250/323、lock_compare.cpp:165/186、untime_bench.cpp:199、aseline_probe.cpp:142。
 - **未做（如实）**：未停 30201 测真实断连（遵守只读，错误路径用 /api/baseline/selftest 坏端点证明）。
+
+## demo06 H85 完成验收（196b3f88）（2026-12-04 21:5x）
+
+- **4,562 行**、UI **36,108 B**、**erify_demo06 → 111/0**（原 76）、公网 /demo/06/ **200**。
+- **5 项增强（均有新数字）**：
+  1. **HTTP/2 多路复用 vs HTTP/1.1 队头阻塞**：8 流（1 慢 128KiB + 7 快 8KiB）→ H1 快请求 **0.410ms** → H2 **0.052ms（7.95x）**（另实测 7.01x/8.71x）；基座 http2 只有 MemoryTransport（	ransport.hpp:140）、无 TCP transport，已如实标注；
+  2. **SQLite 索引前后**（storage_bench.cpp:196）：SCAN events → SEARCH events USING COVERING INDEX idx_events_kind；P50 **2.269ms → 0.900ms（2.49x）**，建索引 6.4ms；事务 31.9ms vs 逐条 369.1ms（**11.6x**，安静时 17x）；
+  3. **KV Compaction**（storage_bench.cpp:436）：max_sstables=2 触发自动合并，四阶段快照 write(SST0/comp0)→flush(1/0)→extra-write(2/2)→final-flush(2/5)，SST 2 段、compaction 5 次、目录 5.43MiB；基座无公开 Compact()，未伪造；
+  4. **公网 TLS**（
+et_bench.cpp:356/449）：手写 ClientHello + 读 ServerHello，	ls_ok=true、TLS record **0x0303**、312ms；基座 Client 仅 http://（http.cpp:176），故不做 https GET；
+  5. **UI**：每卡 file:line 来源、一键全跑 5 行汇总表、每轮清空旧步骤。
+- **未做（如实）**：HTTP/3（picoquic 未启用）；https GET；HTTP/2 真实 TCP；KV 无公开 Compact()；SQLite 逐条为 NORMAL+WAL 非最坏。
+- **基座 file:line**：http.hpp:487/494/617/743/309、http2/connection.hpp:243、	ransport.hpp:140、io_backend.hpp:28、socket.hpp:499、storage/db.hpp:676/749/754、storage/kv.hpp:195/157。
+
+## 6 demo 验收汇总（截至 2026-12-04 21:5x）
+
+| demo | 行数 | verify | UI | 公网 | 状态 |
+|---|---|---|---|---|---|
+| 01-gmp | 6,018 | 69/0 | 38,588 | 200 | ✅ 验收 |
+| 02-mcp | 5,428 | 49/0 | 31,737 | 200 | ✅ 验收 |
+| 03-media | 5,214 | 87/0 | 32,448 | 200 | ✅ 验收 |
+| 04-p2p | 4,761 | 60/0 | 25,404 | 200 | ✅ 验收 |
+| 05-distributed | 4,924 | 待 | — | 200 | ⏳ README（H84） |
+| 06-netstorage | 4,562 | **111/0** | 36,108 | 200 | ✅ 验收 |
+| **合计** | **30,907** | | | | 5/6 验收 |
