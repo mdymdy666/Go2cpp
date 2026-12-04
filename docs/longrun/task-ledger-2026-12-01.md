@@ -1861,3 +1861,19 @@ o-letsencrypt）、一直自签。
 - **demo03-media-webrtc（H82，`773811a2`/`b3f44cc0`）**：**5,214 行**、`demo03_media` 编译 0/0、UI **32,448 B**、`verify_demo03` **87/0**；真实调用 `rtp_packet`/`srtp`/`jitter_buffer`/`rtx`/`twcc`/`gcc`（file:line 已给）；增强：6 场景 12 参数可调、一键全跑汇总、SRTP 认证失败显式 Fail；**未做**：DTLS 全握手（固定 master key，仅 SRTP 数据面）、ICE 仅 host 回环、无 FEC。
 - **demo04-p2p（H83，`de4ee9a7`）**：**4,761 行**、UI **25,404 B**、`verify_demo04` **60/0**；**修复 P0**：打洞候选交换方向反转（原实现自环假成功，`punch_card.cpp:159-165`）；增强：逐步骤日志、一键全跑汇总、verify 48→60；**未做**：跨主机真实 NAT、TURN 鉴权/TCP/TLS。
 - **公网 demo 路由**：重启 TLS 代理后 `/demo/01/`~`/demo/06/` **全部 200**（`https://8.148.80.173:30001/demo/0N/`）。
+
+## demo02 MCP 验收（`38142c96`）（2026-12-04 21:4x）
+
+- **5,428 行**（≥3000）、`demo02_mcp` 编译 0/0、UI **31,737 B**、**`verify_demo02` → 49/0**（含 **30201 在线 + 独立离线双分支**）、公网 `https://8.148.80.173:30001/demo/02/` **200**。
+- **真实证据**：
+  - `gmp_status` 真实：`{"processor_count":4,"worker_count":4,"runnable_total":0,"runqueue":{"local_total":0,"global":0},"running":true}`；
+  - 错误 key：`{"error":{"code":-32001,"message":"unauthorized: invalid api key"},"key_fingerprint":"sha256:5e179de47cd1","ok":false}`（HTTP **401**）。
+- **修复 3 处**：`gmp_status` 顶层补真实 `processor_count/worker_count/runnable_total/runqueue`；UI 历史加筛选/分页/工具聚合；verify 补离线分支（`--gmp-base` 指向死端口，动态选口）。
+- **增强 2 项**：「错 key 直连 HTTP → 401/-32001」一键演示（显示状态码+原文）；README 重写 A（运行）+ B（讲解，**已删 5 问**）。
+- **基座 file:line**：`mcp/include/mcp/protocol/json_rpc.hpp:40/47/97`、`server.cpp:125/225/317`、`registry.cpp:206`、`transport.hpp:30`、`network/http.hpp:743/758/769`、`socket.hpp:505`、`mcp_session.cpp:143/246-247/252`。
+- **启动方式（重要）**：**必须带 API key**，否则拒绝启动：
+  ```bash
+  MCP_API_KEY=demo-key ./.build-gmp/demo02_mcp --port 30302 --no-stdio
+  ```
+  （当前已用 `MCP_API_KEY=demo-key` 起在 30302，`/` 200。）
+- **未做**：DTLS 不在本 demo；公网「本机无 30001 监听」是 H81 对入口的误解（公网入口在远端 8.148.80.173，已实测 `/demo/02/` 200）。
