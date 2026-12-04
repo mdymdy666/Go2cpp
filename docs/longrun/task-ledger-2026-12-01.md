@@ -1419,3 +1419,10 @@ o-letsencrypt）、一直自签。
 - **监控**：`verify_stack.sh` STACK OK（17 项）；mediamtx/douyin-pub 最近 200 行 **0 ERROR/FATAL**；`39115/debug/scheduler=200`（**注意**：30080/30081 的 `/debug` 是 404，debug 端口只在 39115）。
 - **变异**：一致性阈值 0→-1 红；RSS 阈值 0.20→-0.01 红 → 还原绿。
 - **发现（P2，记录）**：① **30080 重启无 drain**——生产单进程，重启瞬间在途请求可能 5xx（建议重启前 drain/通知）；② 服务 DB 路径是 `data_dir/douyin.db`（不是 WORK 根）；③ `ui_matrix --base` 复用不注入 `DOUYIN_ADMIN_USERS=user01`（4 个 admin 用例会假红）。
+
+## 稳固轮 3（2026-12-04 16:1x）
+
+- **生产健康**：`healthz=200`。
+- **H52**（P1 修复）：已改 `handlers.cpp`/`dao.*`/`index.html` + `verify_h50_findings.py`（falsy-zero 2 行修正，父 agent 已批复）——进行中，`p1-fixes-2026-12-04.md` 待出。
+- **H53**（5 用户 × 20 场景）：`multi-user-20-scenarios-2026-12-04.md` 报告已写、`fuzz-user-2026-12-03.md` 追加中——进行中。
+- 两条线文件隔离生效（H52 产品代码，H53 报告/测试）。
