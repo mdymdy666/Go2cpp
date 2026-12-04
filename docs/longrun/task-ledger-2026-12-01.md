@@ -1300,3 +1300,10 @@ o-letsencrypt）、一直自签。
   - `fuzz_user` → **53/0**（**父 agent 修**：`items[0]` 改为按 `id` 最大取最新——种子评论回填 created_at 后顺序不再等于「最新在前」）；
   - `verify_stack.sh` → **STACK OK**；`v=20261204b`。
 - **10 条样本**（按标签相关）：`[游戏/体育]→键盘还是手柄`、`[影视/汽车]→剪辑节奏舒服`、`[生活/摄影]→这焦外好看`、`[搞笑/美妆]→这色号显白`、`[科技/穿搭]→求个链接`、`[音乐/游戏]→求歌名`、`[健身/影视]→这段配乐是哪部`、`[宠物/生活]→这毛掉得厉害吗`、`[旅行/搞笑]→这天气怎么样`、`[美食/科技]→接口够用吗`。
+
+## H48 派单：视频合集（2026-12-04 15:1x，能力加强第 3 项）
+
+- 前置：H47 评论区真实化已上线（`01ba9a1f`，生产 1753 条真实评论、@提及/快捷关注生效、fuzz 53/0）。
+- **任务**：`collections` + `collection_videos` 两表；`GET /api/collections?user_id=`、`POST /api/collections`、`GET /api/collections/:id`、`POST/DELETE /api/collections/:id/videos`（去重、owner 校验）；前端 `#/collections`（我的合集+新建）、`#/collection/:id`（合集页）、视频详情「加入合集」；`verify_collections.py`；bump `v=20261204c`。
+- 隔离：30198 + `/var/tmp/douyin-h48`；不动 30080/MediaMTX/隧道。
+- 验收：`verify_collections` 全绿 + `verify_comments_real 69/0`、`verify_danmaku 31/0`、`verify_creator_stats 30/0`、`ui_matrix 109/0`、`e2e 0/0/0` 不回归。
