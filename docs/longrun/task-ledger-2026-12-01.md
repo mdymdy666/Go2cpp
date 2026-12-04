@@ -1202,3 +1202,9 @@ o-letsencrypt）、一直自签。
 - 每轮验收：`ui_matrix 109/0`、`e2e 0/0/0`、其余四套不回归；台账 + 指名 commit + 推送；**每轮必须有文件改动或 commit**。
 - **H45（`bfe07d58`）第一项：视频弹幕**——`danmaku` 表 + `GET/POST /api/videos/:id/danmaku` + 前端滚动弹幕层/输入框/开关 + `verify_danmaku.py`；bump `app.js v=z`。
 
+## H45 视频弹幕进行中（2026-12-04 14:2x）
+
+- 工作区改动：`store/schema.sql`（danmaku 表）、`store/dao.h`/`dao.cpp`（DAO）、`server/handlers.cpp`（GET/POST API）、
+  `static/app.js`（弹幕层/输入/开关，67 处 danmaku 引用）、`static/styles.css`、`static/index.html`。
+- `scripts/verify_danmaku.py` 已写（未提交）；报告 `danmaku-2026-12-04.md` 待出。
+- 定时任务 `schedule-a89aee87` 首轮；等 H45 提交后验收（ui_matrix 109/0、e2e 0/0/0、verify_danmaku）。
