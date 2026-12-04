@@ -1324,3 +1324,15 @@ o-letsencrypt）、一直自签。
   - `verify_stack.sh` → **STACK OK**；`v=20261204c`。
   - H48 自测：comments 69/0、danmaku 31/0、creator_stats 30/0、ui_matrix 109/0、e2e 0/0/0；变异（去掉去重）48/2 → 53/0。
 - **已知缺口（P2）**：无 `DELETE /api/collections/:id`（空合集无法删除）——下轮补。30198 实例已停止。
+
+## 提效：并行 A/B 线 + 间隔 8 分钟（2026-12-04 15:4x，用户指令「提效」）
+
+- **定时任务 `schedule-a89aee87`** 已改：间隔 12 → **8 分钟**；prompt 改为**每轮并行派 2 个 agent**：
+  - **A 线（能力加强）**：改 `handlers.cpp`/`app.js`/`styles.css`/`index.html`/`store/dao.*`/`store/schema.sql`；**一次做 2 个小项**；**自己完成编译 + 重启 30080 + 复验**；
+  - **B 线（bug 修复）**：只改 `scripts/fuzz_*.py`/`scripts/verify_*.py`/`docs/reports/*.md`；发现产品 bug **只上报不改**（避免与 A 线冲突）。
+- 父 agent 每轮只做：验收数字 → 台账 → commit → push（≤3 次工具调用）。
+- **本轮已派**：
+  - **H49（`dc725f39`，A 线）**：弹幕 @ 提及 + 通知、`DELETE /api/collections/:id`（含前端删除入口）；30197；bump `v=20261204d`；自己重启 30080。
+  - **H50（`36061aaa`，B 线）**：用户态 bug 修复轮（慢网/误操作/跨页/权限/一致性/直播观看），只写测试与报告；30196；产品 bug 只上报。
+- 文件隔离：A 只碰产品代码，B 只碰测试/报告——**两条线可安全并行**。
+- 能力加强剩余队列（A 线）：搜索增强 → 合集封面/收藏入口优化 → 评论/弹幕举报入口。
