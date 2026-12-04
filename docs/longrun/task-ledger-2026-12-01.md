@@ -1655,3 +1655,13 @@ o-letsencrypt）、一直自签。
   2. **`Ctrl+Equal` 在 headless 不触发浏览器缩放**（`clientWidth` 恒 1920）→ 改 **1280x720 录制 + lanczos 放大到 1080p**；
   3. `-r 30` 补帧卡顿 → 改 **`-r 25`**；CRF18 仅 1.49Mbps、1280 源两遍 ABR 2.27Mbps、放大后 **3.39Mbps**。
 - **未触碰**：30080/39115/生产 DB；未 kill/重启 30200/30201（pid 10851）。
+
+## 录制方式变更：改为「手册指挥用户操作」+ MCP 工具派单（2026-12-04 21:0x）
+
+- **用户变更**：「我改变主意了，你现在写好命令，根据 user 下的内容，都指挥我操作」——**不再由 agent 操作桌面**（桌面录制会抢焦点，我实测两次都失败：一次录到用户的 douyin 窗口、一次终端被切走；错误产物已删）。
+- **已交付**：`docs/demos/manual-demo-script.md`（**操作手册**）——
+  - 第一部分 **douyin**（`user/modules/app/douyin`）：`verify_stack.sh` / `restart_stack.sh` / 浏览器三段 / 后端自证 curl；
+  - 第二部分 **go2cpp 基座**：编译 `gmp_demo` → 运行（30200/30201）→ `/debug/scheduler` 指标 → **100 并发（必须 `n=5000000`，`n=200000` 会被 4 个 P 瞬间吸收看不出排队）** → `/debug/events`（park/wake 成对、steal）→ `/debug/sync` + `/hold`（`fiber_waiters`）→ GMP vs bento → 公网 30001 延迟/并发；
+  - 第三部分 **录制建议**（窗口/时长/停顿）；附「所有命令一览」可直接复制。
+- **H63（`42f49e08`）**：补上手册里标注「先别录」的 MCP 段——`scripts/mcp_gmp_server.py`（stdio JSON-RPC 2025-06-18 + **API-key 校验** + `gmp_status`/`run_command` 白名单）、`scripts/mcp_gmp_client.py`、`scripts/verify_mcp_gmp.py`；交付后把手册第 9 节改为可执行步骤。
+- **纪律**：agent 不再操作 Windows 桌面；演示由用户照手册执行。
