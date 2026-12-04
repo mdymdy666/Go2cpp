@@ -1307,3 +1307,9 @@ o-letsencrypt）、一直自签。
 - **任务**：`collections` + `collection_videos` 两表；`GET /api/collections?user_id=`、`POST /api/collections`、`GET /api/collections/:id`、`POST/DELETE /api/collections/:id/videos`（去重、owner 校验）；前端 `#/collections`（我的合集+新建）、`#/collection/:id`（合集页）、视频详情「加入合集」；`verify_collections.py`；bump `v=20261204c`。
 - 隔离：30198 + `/var/tmp/douyin-h48`；不动 30080/MediaMTX/隧道。
 - 验收：`verify_collections` 全绿 + `verify_comments_real 69/0`、`verify_danmaku 31/0`、`verify_creator_stats 30/0`、`ui_matrix 109/0`、`e2e 0/0/0` 不回归。
+
+## H48 视频合集进行中（2026-12-04 15:3x）
+
+- 工作区：`store/schema.sql`（collections/collection_videos 新表）、`store/dao.h`/`dao.cpp`、`server/handlers.cpp`（五个 API）、`static/app.js`（71 处 collection 引用）、`styles.css`、`index.html`。
+- `scripts/verify_collections.py` 已写；报告 `collections-2026-12-04.md` 待出。
+- 等 H48 提交后：编译 + 重启 30080 + 复验 + 五套回归。
