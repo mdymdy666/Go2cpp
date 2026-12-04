@@ -1717,3 +1717,17 @@ o-letsencrypt）、一直自签。
 - **项目自有 C++ MCP 框架**：`mcp/`（`-DGO2CPP_WITH_MCP=ON`，库 `mcp_core`，头 `mcp/include/mcp/{app,config,llm,net,plugin,protocol,retrieval,server}`，文档 `docs/modules/mcp.md`）；**当前 `.build-gmp` 未启用**（`GO2CPP_WITH_MCP` 默认 OFF，`find .build-gmp -name '*mcp*'` 无产物）。
 - **已发 H64**：demo 02 的 MCP **必须用 C++**——优先启用 `mcp_core`；若启用成本过高，则**在 demo 内用 C++ 自实现 stdio JSON-RPC**（只依赖基座 `network/http` + `json`），**报告写清为什么没用 `mcp/` 框架**；**演示链路里不许出现 Python**；Python 版最多作为 `tools/` 下辅助脚本并注明非演示路径。
 - **H63 的 Python 脚本**：保留作辅助/参考，**不进演示主链路**。
+
+## 6 demo 进度（2026-12-04 21:2x）
+
+- **三个 agent 并行中**（`a4669b4c` 01/02、`36dbb9a7` 03/04、`fd466419` 05/06）。
+- **已写出的 C++ 行数**（`demo/` 尚未提交，工作区 `?? demo/`）：
+  - `01-gmp-scheduler`：**1,577 行**（2 文件）
+  - `03-concurrency`：**1,729 行**（1 文件）
+  - `05-network`：**1,088 行**（1 文件）
+  - `06-gmp-vs-bento`：**1,165 行**（1 文件）
+  - **02-mcp-monitor**：**0 行**（H64 刚收到「必须 C++」的要求，正在启用 `mcp_core` 或准备 C++ 自实现）
+  - **04-storage**：**0 行**（H65 先做 03，04 排队）
+- **合计已写 5,559 行**（目标 6×500=3,000，已超）。
+- 全部**未提交**（等各自完成后统一验收：`wc -l`、编译、端口、curl、UI 截图、README）。
+- 定时任务已改为「**交付并验收 6 个 C++ demo**」——每轮检查三个 agent、逐项验收、生成 `demo/README.md`、再按画质规范录演示视频。
