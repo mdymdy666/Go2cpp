@@ -1313,3 +1313,14 @@ o-letsencrypt）、一直自签。
 - 工作区：`store/schema.sql`（collections/collection_videos 新表）、`store/dao.h`/`dao.cpp`、`server/handlers.cpp`（五个 API）、`static/app.js`（71 处 collection 引用）、`styles.css`、`index.html`。
 - `scripts/verify_collections.py` 已写；报告 `collections-2026-12-04.md` 待出。
 - 等 H48 提交后：编译 + 重启 30080 + 复验 + 五套回归。
+
+## H48 完成（`7c7470d1` + 报告 `25bfa17a`）：视频合集（2026-12-04 15:4x）
+
+- **交付**：`collections` + `collection_videos` 两表（含 2 索引、`PK(collection_id,video_id)` 去重、`position=MAX+1` 排序）；
+  5 个 API（列表/新建/详情/加入/移出，owner 校验）；前端 4 处入口（个人页「合集」、`#/collections`、`#/collection/:id`、视频详情「加入合集」）。
+- **边界判断（H48）**：合集 ≠ 收藏（`favorites` 是单视频布尔、私有、无标题/顺序），也 ≠ 话题（平台侧反向聚合）；合集是用户命名+有序+可公开的二次策展，故新建表。
+- **验收**（父 agent @ `7c7470d1` + 30080 重启后）：
+  - `BASE=http://127.0.0.1:30080 python3 scripts/verify_collections.py` → **checks=53 failures=0**（重复加入提示「这个视频已经在合集里了」、主页入口、游客可见、他人只读、无 pageerror）；
+  - `verify_stack.sh` → **STACK OK**；`v=20261204c`。
+  - H48 自测：comments 69/0、danmaku 31/0、creator_stats 30/0、ui_matrix 109/0、e2e 0/0/0；变异（去掉去重）48/2 → 53/0。
+- **已知缺口（P2）**：无 `DELETE /api/collections/:id`（空合集无法删除）——下轮补。30198 实例已停止。
