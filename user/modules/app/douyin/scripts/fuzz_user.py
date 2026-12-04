@@ -1024,7 +1024,10 @@ async def group_misclick(browser, data: Data) -> None:
             toast = await wait_toast(page, "200")
             await page.wait_for_timeout(1200)
             comments = api("GET", f"/api/videos/{data.video_id}/comments?limit=50")[1]
-            latest = (comments.get("items") or [{}])[0]
+            # 种子评论按 created_at 回填到过去 30 天，items 顺序不再等于「最新在前」；
+            # 按 id 最大取刚插入的那条，避免把种子评论误判成自己发的。
+            latest = max(comments.get("items") or [{}],
+                         key=lambda c: int(c.get("id") or 0))
             content = str(latest.get("content") or "")
             ok = ("截断" in toast and len(content) <= 200
                   and content.startswith("长"))
