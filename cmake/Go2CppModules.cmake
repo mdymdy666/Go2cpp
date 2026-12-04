@@ -857,3 +857,17 @@ list(APPEND GO2CPP_MODULE_TARGETS go2cpp_bufio)
 if (GO2CPP_MIGRATION_API)
     include(${PROJECT_SOURCE_DIR}/cmake/Go2CppMigration.cmake)
 endif()
+
+# ---------------------------------------------------------------------------
+# 基座能力演示服务（H59）：GMP + DebugServer + HTTP 的独立 demo。
+# 只在 examples 开关打开且源文件存在时进入构建；不改变任何既有目标的语义。
+# 构建：cmake --build <build-dir> --target gmp_demo
+# 运行：GO2CPP_DEBUG_HTTP_PORT=30201 ./gmp_demo（业务 HTTP 30200）
+# ---------------------------------------------------------------------------
+if (GO2CPP_BUILD_EXAMPLES AND EXISTS
+    "${CMAKE_CURRENT_SOURCE_DIR}/examples/gmp_demo/main.cpp")
+    add_executable(gmp_demo
+        ${CMAKE_CURRENT_SOURCE_DIR}/examples/gmp_demo/main.cpp)
+    target_link_libraries(gmp_demo PRIVATE go2cpp_runtime)
+    target_compile_options(gmp_demo PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+endif()
