@@ -1375,3 +1375,11 @@ o-letsencrypt）、一直自签。
 - **B 线交付**：`scripts/verify_h50_findings.py` → **checks=25 failures=12**（修前红，修后须 0）；`fuzz_user.py --only boundary` 9/0、全量 62/0；变异 9/1→9/0；回归 ui 109/0、e2e 0/0/0、collections 53/0、comments 69/0、whep 18/0、publish_recovery 23/0；报告 `docs/reports/bugfix-2026-12-04.md`。
 - **H52（`50d5cf43`）修复**：① 合集详情/列表复用 `VideoVisibleToViewer` 且 `video_count` 同口径；② 写接口鉴权查 `users.status` + ban 时吊销 token（并明确只读是否拦）；③ `\u` 代理对合并成单码点、孤立代理项替换 U+FFFD。
 - 硬门槛：`verify_h50_findings` **25/0** + 七套回归 + `verify_stack` STACK OK；bump `v=20261204e`。
+
+## 稳固轮 2（2026-12-04 15:5x）
+
+- **生产健康**：`healthz=200`。
+- **H52**（`50d5cf43`）在改 `handlers.cpp`/`dao.cpp`/`dao.h`（三个 P1 修复中）。
+- **H51**（`ee1f861f`）已写 `scripts/verify_stability.py`（未提交），稳定性报告待出。
+- 报告 `stability-2026-12-04.md`、`p1-fixes-2026-12-04.md` 均未出。
+- 本工作区改动均属 H51/H52，父 agent 只提交 `docs/`。
