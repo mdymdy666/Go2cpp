@@ -1695,3 +1695,16 @@ o-letsencrypt）、一直自签。
 - **复用**：H63 的 `scripts/mcp_gmp_server.py`（stdio JSON-RPC + API-key + 两工具）供 demo 02 直接复用/包一层，避免重复实现。
 - **UI 一律相对路径**（`./api/...`），公网走 `/demo/0N/` 前缀（`tls_proxy.py` 已加 `/demo/01`..`/demo/06` → 30301..30306 的路由，`py_compile` 通过）。
 - **端口纪律**：30301–30306（demo 06 内部子端口 30316/30326 归它）；不碰 30080/39115/30200/30201。
+
+## H63 完成（`a20f6435`）：MCP 监控 GMP 工具（2026-12-04 21:3x）
+
+- **交付（5 文件 +1542/−2）**：
+  - `scripts/mcp_gmp_server.py`：**stdio JSON-RPC 2.0 / protocol 2025-06-18**；`MCP_API_KEY` 或 `--api-key`（**无 key 退出 2**）；`initialize` 必须带 `apiKey` 否则 **-32001**；`gmp_status` 真 GET 30201 五个端点（**8KiB 截断 + `truncated`**）；`run_command` 白名单前缀 + `shell=True` + 15s 超时；日志全走 stderr 且**不打印 key**；
+  - `scripts/mcp_gmp_client.py`（agent 侧：initialize→tools/list→gmp_status×2→run_command→错 key 负例）；
+  - `scripts/verify_mcp_gmp.py`；
+  - `docs/demos/mcp-gmp.md`（**351 行手把手**：前置/验收/手工 JSON-RPC/三种负例/38 行预期输出/录屏分段）；
+  - `docs/demos/manual-demo-script.md` §9 由「先别录」改为**可执行三步**，录制表补第 8 段、附录补命令。
+- **验收（父 agent 复跑）**：`MCP_API_KEY=test-demo-key python3 scripts/verify_mcp_gmp.py` → **checks=38 failures=0**（含 `run_command_allowlist_reject`、`reject_no_side_effect`、`server_logs_stderr`、**`server_hides_key`**）；无 key 启动 → `[mcp] ERROR: refusing to start without an API key`（exit 2）。
+- **正确 key 的真实数据**（H63 记录）：`serverInfo=go2cpp-gmp-monitor/1.0`；`processor_count=4 / worker_count=4 / runnable_total=0 / runqueue{local:0,global:0}`；`park_total=9720 / wake_total=9719 / steal_ok_total=3`；`resources threads=8 / vm_rss_kb=15912`；`run_command` stdout 的 **pid=39432 与直连 30201 一致**。
+- **H63 踩坑（记录）**：① PowerShell→wsl 传递时 `$p`/`$?` 被吞空 → 用无变量命令；② 覆盖 WSL UNC 已有文件报 `GetFileSecurityW EIO` → 用 Windows 中转 + `wsl cp`；③ events 26KB 被 8KiB 截断、`structuredContent.json=null` → client/verify 改从截断文本正则取 totals。
+- **未做**：未录屏（按约定由用户按手册录）；未实现 SSE/HTTP 传输；`run_command` 前缀白名单**不是沙箱**（文档已声明）。
