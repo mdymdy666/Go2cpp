@@ -2008,3 +2008,14 @@ et_bench.cpp:356/449）：手写 ClientHello + 读 ServerHello，	ls_ok=true、T
 - **验证**：远端 `master` = `1109912`；浅克隆检查 `ClassExamProject/go2cpp` **4,361 文件**、顶层 29 项、**无残留日志**。
 - **凭据**：使用用户提供的账号完成推送（**凭据未写入仓库、未写入台账、未写入任何提交**）；临时克隆目录 `E:\CodexWorkspace\_wpsit_*` 因 Windows 文件锁未能自动删除（可手动清理，无内容风险）。
 
+## douyin 录屏 README + 打包 mingdongyang.zip（2026-12-04 23:2x）
+
+- **`D:\Users\m\Videos\屏幕录制\README.md`**（新增）：介绍 `douyin-today.mp4`——7 段内容逐条（视频详情页 / 手机端竖屏访问 / 推荐 feed / 作者视角详情 / 观看历史 / **竖屏模式（H86 新 UI）** / 搜索筛选）+ 技术底座 + 如何自己跑 + 这个 demo 说明什么。
+  - 7 段是通过 `ffmpeg` 抽 14 帧逐段目检确认的：seg1 `220205`（详情+评论 14 条+弹幕）、seg2 `SVID_220314`（手机竖屏，原片静音）、seg3 `220657`（feed 21 条）、seg4 `220817`（作者视角+二级回复+倍速）、seg5 `221118`（观看历史 6 条）、seg6 `223459`（**竖屏模式**：关注|推荐/右侧栏/底部信息）、seg7 `223556`（搜索"搞笑" 7 条 + 筛选）。
+- **`D:\Users\m\Downloads\mingdongyang.zip`**：**130.2 MB / 5,118 条目**——
+  - `mingdongyang/ClassExamProject/go2cpp/`（远端 `1109912` 的完整树，**4,361 文件**：src 268、include、user、demo、mcp、docs、tests…）；
+  - `mingdongyang/douyin-today.mp4`（65 MB，含音频）；
+  - `mingdongyang/README-douyin-today.md`（即上述 README）。
+- **说明**：Gitea 的 `/archive/master.zip` 在本站返回 `text/html`（不是 zip），故改用**浅克隆 + zipfile 重新打包**，效果等价于"仓库下载包 + 视频 + 说明"。
+- **验证**：zip 内 `douyin-today.mp4` / `README-douyin-today.md` / `ClassExamProject/go2cpp/README.md` / `demo/README.md` / `src`（268 条）均存在。
+
