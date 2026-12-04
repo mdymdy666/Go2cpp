@@ -1137,4 +1137,24 @@ o-letsencrypt）、一直自签。
 
 ## Windows 视频播不了的真因：open 缺 _O_BINARY（2026-12-04 13:4x）
 
-- **现象**：Windows 版视频详情页「视频暂时无法播放」；Range: bytes=0-1023 与 ytes=3775000- 返回 **500 
+- **现象**：Windows 版视频详情页「视频暂时无法播放」；Range: bytes=0-1023 与 ytes=3775000- 返回 **500
+
+## 任务变更：Windows 暂停，Linux 主线（bug 修复 + 能力加强）（2026-12-04 14:0x，用户指令）
+
+> 用户原话：「暂停暂停 Windows，暂时先开发 Linux 版本的，中途变更，任务更改为 douyin bug 修复和能力加强」。
+
+- **Windows 跨平台：暂停**（已交付部分保留：`douyin.exe` 可编可跑、`send_file`/`_O_BINARY` 两个 Windows bug 已修；
+  直播缺 MediaMTX Windows，未完成）。Windows 的 `douyin.exe` 进程已停止。
+- **Linux 生产栈**：`bash scripts/verify_stack.sh` → **STACK OK**（30080 GMP + MediaMTX + TLS 代理 + 双隧道，公网 30001 可用）。
+- **新主线（同一个任务的两条并行）**：
+  1. **bug 修复**：继续用户态勘察（fuzz/多标签/慢网/权限/一致性），沿用 `fuzz_user.py` 等资产；
+  2. **能力加强**：给 douyin 增加用户可感知的功能（方向待用户确认或按清单推进）。
+- **能力加强候选清单**（基于现状缺口）：
+  - 视频弹幕（滚动弹幕，当前只有直播弹幕）
+  - 视频合集/播放列表
+  - @提到 + 通知
+  - 创作者数据面板（播放/点赞/粉丝趋势）
+  - 好友/推荐关注
+  - 搜索增强（历史/热词/联想）
+  - 直播礼物/榜单
+
