@@ -1602,3 +1602,13 @@ o-letsencrypt）、一直自签。
 - **重启后复验**：`local=200`、`public=200`、`debug=200`、`demo=200`（H59 的 gmp_demo 30200 未受影响）。
 - **代价**：H60（画质重录 douyin-feed 1080p）在录屏中被重启打断 → 已重派。
 - 重启前已提交 `docs/demos/douyin-3-segments-script.md`（`2e41aab7`）。
+
+## H60 完成（`4f1a0be8`）：douyin-feed 高清重录 + GMP 快速视频（2026-12-04 20:4x）
+
+- **`douyin-feed.mp4` 高清版**：**1920x1080 / 4.02 Mbps / 36.63s / 17.59 MiB**（H.264 yuv420p 30fps faststart）；抽帧目检文字锐利；流程保持（游客→user01 点赞 247 0→1 + 关注→已关注→user02 隔离）；自检 **12/0**。
+  - **核心判断（H60）**：`device_scale_factor=2` 让页面按 3840x2160 渲染再缩到 1920x1080 = **2x SSAA 超采样**，文字有真实灰度过渡——单纯拉 viewport 只是放大 1x 像素仍虚。
+  - **踩坑**：CRF18 对静态 UI 只出 **1.95 Mbps** → 改**两遍 ABR 4 Mbps**（SSIM 0.99869 > CRF18 的 0.99753），码率 4.02Mbps、体积 17.6MiB。
+- **`go2cpp-gmp-quick.mp4`**（父 agent 录，给用户先看）：**1920x1080 / 15.2s / 3.25MB / 1.71Mbps**；内容=真实 `/debug/scheduler` JSON（**P=4/M=4/runqueue/processors[kIdle]/machines[kParked,processor]/tasks[kWaiting,last_processor_id]/sysmon_passes=101454**）→ `/debug/events` → `/debug/sync` → `/debug/resources` → **`scheduler.cpp` 源码**（`ReportParkWhileHoldingMutex` 持锁 park 检测、`LockStatGuard` 锁等待/持有统计、热路径 TLS initial-exec 注释）。
+  - 抽帧确认：scheduler JSON 1920x1080 可读、源码页文字清晰。
+  - 码率仅 1.71Mbps（静态 JSON 页 CRF18 特性）——**H62 正式版将用两遍 ABR 4Mbps**。
+- **H62（`75185339`）**：录正式版 `go2cpp-gmp-concurrency`（含 100 并发下 runnable/runqueue 变化 + events 增长 + 源码行号）。
