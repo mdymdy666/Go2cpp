@@ -1356,3 +1356,13 @@ o-letsencrypt）、一直自签。
   - **H51**（`ee1f861f`）：稳定性加固（30199 全量回归 + 30080 五分钟采样 + 数据一致性 + 日志扫描）。
 - **工作区**：H49 改产品代码（handlers/app.js/styles/index/dao），H50 改 `fuzz_user.py`——**文件所有权隔离生效**。
 - 本轮不新增功能；等三个 agent 回来后统一验收（回归数字 + 稳定性采样 + 一致性结果）。
+
+## H49 完成（`1f5707eb` + 报告 `3c1dcba6`）：弹幕 @ 提及 + 删除合集（2026-12-04 16:0x）
+
+- **弹幕 @**：复用 H47 的 mention 通道（`type=mention`），但**不复用 `AddNotification` 的 300s 合并**（弹幕是独立时序事件，合并会让同人两条只留一条且 `danmaku_id` 失真）→ 新增直插（`dao.cpp:874`）；`danmaku_id` 用**运行时幂等 `ALTER`** 加列（`schema.sql` 只读，H47 已重建过表）；前端高亮用「逐段 `esc()` 后只注入固定 `<span>`」防 XSS。
+- **删除合集**：`DELETE /api/collections/:id`（401/403/404 + **事务级联**删 `collection_videos`）；前端合集卡片与详情页均有删除入口（owner 可见，游客无）。
+- **验收**（父 agent @ `1f5707eb`，生产 30080 重启后）：
+  - `BASE=http://127.0.0.1:30080 python3 scripts/verify_danmaku_mention_collection_delete.py` → **checks=36 failures=0**（弹幕 mention+danmaku_id、游客无删除入口、owner 可见、删除后回列表、API 404、无 pageerror）；
+  - H49 自测：变异（删 13 行解析）36/4 → 36/0；回归 collections 53/0、comments 69/0、danmaku 31/0、creator_stats 30/0、ui 109/0、e2e 0/0/0；`restart_stack.sh` + `verify_stack.sh` 双 OK。
+- `v=20261204d`；30197 已停、临时副本已删。
+- **已知风险**（记录）：昵称源前 200/前端前 30（超范围 @ 不通知，与评论 @ 现状一致）；mention 列表 N+1 查 danmaku_id（实测无感）。
