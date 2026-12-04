@@ -1173,3 +1173,20 @@ o-letsencrypt）、一直自签。
 - **结论**：五套功能/并发回归全绿；唯一失败是 e2e 的**测试基础设施**（隔离 DB 有数据但 media 目录未复制 → feed 被过滤为空）。
 - **待办**：① e2e 隔离实例补 `data/media`（复制或只读挂载）；② 生产 30080 稳定性长跑观察。
 
+## 巩固完成：六套回归全绿（2026-12-04 14:2x）
+
+| 套件 | 结果 |
+|---|---|
+| `ui_matrix` | **109 / 0 / 0** |
+| `fuzz_user` | **53 / 0** |
+| `verify_tab_isolation` | **26 / 0** |
+| `verify_publish_recovery` | **23 / 0** |
+| `verify_whep` | **18 / 0** |
+| `e2e_flow` | **0 / 0 / 0**（rc=0，`LOGOUT ok`） |
+
+- **e2e 失败已修**：隔离实例缺 `data/media` → `/api/feed` 被过滤为空 → `.feed-grid` 不渲染。
+  修复方式：`cp -al data/media`（硬链接 4118 个视频，秒级，上传新建文件不污染生产）+ `VACUUM INTO` 复制 DB（243/60 条）。
+- **生产采样**：`VmRSS:	   15616 kB | Threads:	12 | healthz=200 feed=200`
+- 生产栈：`STACK OK`（18 项冒烟）。
+- 结论：**已完成的能力全部正常**（功能/并发/恢复/多标签/e2e 六套绿），无待修回归。
+
