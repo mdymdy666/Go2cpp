@@ -808,7 +808,13 @@ bool ParseDateStart(std::string_view date, std::int64_t* start) {
     tm.tm_year = year - 1900;
     tm.tm_mon = month - 1;
     tm.tm_mday = day;
-    const std::time_t value = timegm(&tm);
+#if defined(_WIN32)
+    // Windows CRT 没有 POSIX `timegm`；`_mkgmtime` 是 MSVC 与 MinGW(UCRT) 都
+    // 提供的等价物：把 tm 解释为 UTC 并返回 time_t，失败返回 -1，语义一致。
+    const std::time_t value = ::_mkgmtime(&tm);
+#else
+    const std::time_t value = ::timegm(&tm);
+#endif
     if (value == static_cast<std::time_t>(-1)) {
         return false;
     }

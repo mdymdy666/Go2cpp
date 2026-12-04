@@ -62,7 +62,16 @@
 #include "go2cpp/hook.hpp"
 #include "go2cpp/config/config.hpp"
 
-#ifndef __linux__
+#if defined(_WIN32)
+// Windows：没有 LD_PRELOAD / dlsym(RTLD_NEXT) 等价机制，本文件**不参与构建**。
+// CMake 在 WIN32 分支（cmake/Go2CppModules.cmake 的 `if (WIN32)`）改用
+// src/network/hook_win32_stub.cpp 提供空实现（enabled() 恒 false、系统调用直通）。
+//
+// 这里刻意保留编译错误而不是静默产出空壳：若有人把本文件手工加进 Windows
+// target，会立刻看到这条可诊断的消息，而不是等 3000 行 POSIX 实现逐个报
+// undeclared identifier。**不要**在 Windows 构建里编译本文件。
+#error "network/hook.cpp 是 Linux 专用 interposition 实现；Windows 请用 hook_win32_stub.cpp"
+#elif !defined(__linux__)
 #error "go2cpp hook interposition currently requires Linux"
 #endif
 

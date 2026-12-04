@@ -6,8 +6,21 @@
 #include "go2cpp/platform/net_types.hpp"
 // iovec / pollfd / nfds_t / fd_set / timespec 都已由 net_types.hpp 提供
 // （Windows 用 WSAPOLLFD/WSAPoll 等价物）。epoll 是 Linux 专有：这里只出现
-// `struct epoll_event*` 指针参数，Windows 下前置声明即可；真正的实现
-// hook.cpp 有 `#error` 守卫，不会在非 Linux 上编译。
+// `struct epoll_event*` 指针参数，Windows 下前置声明即可。
+//
+// ## Windows 语义（**能力降级，不是等价实现**）
+//
+// Windows 没有 LD_PRELOAD / dlsym(RTLD_NEXT) 等价机制，本层由
+// `src/network/hook_win32_stub.cpp` 提供空实现：
+//   - `enabled()` **恒 false**，`set_enabled()` 是空操作；
+//   - `OpEnabled()` **恒 false**（`hook.enable_*` 每函数开关不生效）；
+//   - `error_counters()` 全 0，`connect_timeout()` 恒 0；
+//   - `mark_system_nonblocking()` / `bind_io_manager()` 空操作。
+//
+// 含义：**`enabled() == false` 就是「本进程没有 hook，GMP 的 park/wake 不可用」**。
+// `Socket::recv/send` 会退化为真正的阻塞调用（阻塞整个线程），所以依赖
+// 「同步写法自动并发」的代码（douyin 的 GMP 连接层）必须在 Windows 回退
+// bento 线程池。调用方应把它当**能力探测**，而不是可开关的配置项。
 #if defined(_WIN32)
 struct epoll_event;  // 仅用于 epoll_wait_f 的指针形参；Windows 无 epoll。
 #else
