@@ -1665,3 +1665,18 @@ o-letsencrypt）、一直自签。
   - 第三部分 **录制建议**（窗口/时长/停顿）；附「所有命令一览」可直接复制。
 - **H63（`42f49e08`）**：补上手册里标注「先别录」的 MCP 段——`scripts/mcp_gmp_server.py`（stdio JSON-RPC 2025-06-18 + **API-key 校验** + `gmp_status`/`run_command` 白名单）、`scripts/mcp_gmp_client.py`、`scripts/verify_mcp_gmp.py`；交付后把手册第 9 节改为可执行步骤。
 - **纪律**：agent 不再操作 Windows 桌面；演示由用户照手册执行。
+
+## 6 个 demo 套件派单（2026-12-04 21:1x，用户要求）
+
+> 用户原话：「开子agent，要求这个 go2cpp 基座的 demo 程序至少 3000 行，而且功能齐全，对于展示能展示出来的质量极其苛刻，附带有 UI 展示；至少 6 个 demo，我能演示，并且给出保姆级别的命令，单独在 demo 文件夹下。之前的太垃圾了，你快点」。
+
+- **新目录 `demo/`**，6 个 demo（每个 **≥500 行 C++**、**Web UI**、**保姆级 README**、独立端口 3030X、独立 CMake 目标）：
+  1. `01-gmp-scheduler`（30301）：GMP 仪表盘（P/M/G/runqueue/steal + 实时曲线 + 控制按钮）——**H64（`a4669b4c`）**
+  2. `02-fiber-io`（30302）：同步写法异步执行（1000 fiber IO + 加速比 + 进度条阵列）——**H64**
+  3. `03-concurrency`（30303）：sync 原语全家桶 + 压测 + **`std::mutex` vs `sync::Mutex` 对比**——**H65（`36dbb9a7`）**
+  4. `04-storage`（30304）：SQLite/KV/有序表 + 批量写/查询/三方读取对比——**H65**
+  5. `05-network`（30305）：HTTP 压测（并发/超时/重试/keep-alive 对比 + 请求日志）——**H66（`fd466419`）**
+  6. `06-mcp-monitor`（30306）：MCP 工具（API-key + `gmp_status`/`run_command` + 错误 key -32001）——**H66**
+- **硬要求**：UI 必须暗色、数字卡/表格/曲线、500ms 自刷新、不白屏；README 写清每个按钮的预期结果；数据必须真实（不许 mock 数字）。
+- **端口纪律**：只用 30301–30306；**不碰 30080/39115/30200/30201**。
+- 三个 agent 文件所有权隔离（各自两个 demo 目录），可安全并行。
