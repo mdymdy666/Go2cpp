@@ -548,8 +548,9 @@ def comment_s17(ctx):
           status_g == 401 and payload_g.get("error") == "unauthorized",
           "status=%s error=%s" % (status_g, payload_g.get("error")))
     status_a, payload_a = post_comment("user01", V_PRIV, unique("H53作者私密"))
-    observe("作者评论自己私密视频实际 status=%s（GetVideo 硬过滤 private，与 is_author 语义冲突）"
-            % status_a, "error=%s" % payload_a.get("error"))
+    # H56 P1-3：GetVideoForViewer 放行 owner 的 private，作者可评论自己的私密视频。
+    check("作者评论自己私密视频 201", status_a == 201,
+          "status=%s error=%s" % (status_a, payload_a.get("error")))
 
 
 @scenario("评论", "S18", "他人", "评论已删除的视频", "404 video_not_found")
@@ -560,9 +561,12 @@ def comment_s18(ctx):
     before = as_int(db_scalar("SELECT comment_count FROM videos WHERE id=?", (V_DEL,)))
     status_a, payload_a = post_comment("user01", V_DEL, unique("H53作者已删"))
     after = as_int(db_scalar("SELECT comment_count FROM videos WHERE id=?", (V_DEL,)))
-    if status_a == 201:
-        observe("作者可对已删除视频发评论（P1）：status=201 comment_count %s->%s"
-                % (before, after), "video_id=%s" % V_DEL)
+    # H56 P1-2：写入口先判 status，已删视频对作者也 404，且不抬高计数。
+    check("作者评论已删视频 404 且计数不变",
+          status_a == 404 and payload_a.get("error") == "video_not_found"
+          and before == after,
+          "status=%s error=%s count=%s->%s"
+          % (status_a, payload_a.get("error"), before, after))
 
 
 @scenario("评论", "S19", "被封禁用户", "封禁用户发评论", "403 account_banned")
@@ -786,14 +790,15 @@ def coll_s15(ctx):
           "video_count=%s" % coll_video_count(cid, "user01"))
 
 
-@scenario("合集", "S16", "他人", "往我合集加私密视频", "拒绝或他人不可见（P2 记录）")
+@scenario("合集", "S16", "他人", "往我合集加私密视频", "404 video_not_found")
 def coll_s16(ctx):
     status, payload = create_collection("user02", unique("H53他人私密合集"))
     cid = as_int((payload.get("collection") or {}).get("id"))
     status_a, payload_a = add_video_to_coll("user02", cid, V_PRIV)
-    if status_a == 200:
-        observe("合集添加未做可见性校验（P2）：user02 加 user01 私密视频 -> 200 added=%s"
-                % payload_a.get("added"), "collection_id=%s" % cid)
+    # H56 P2-1：合集添加按 owner 视角校验可见性，他人私密视频 404。
+    check("他人把私密视频加入自己合集 404",
+          status_a == 404 and payload_a.get("error") == "video_not_found",
+          "status=%s error=%s" % (status_a, payload_a.get("error")))
     status_d, detail = coll_detail(cid, "user02")
     check("私密视频不出现在他人合集（count=0）",
           status_d == 200 and as_int(detail.get("count")) == 0 and

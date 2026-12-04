@@ -296,6 +296,7 @@ def reproduce_collection_visibility(t4: str, uid4: int, t2: str, uid2: int,
               body={"visibility": "private"})
     check("作者可把视频设为 private（前置）", vis[0] == 200,
           "PUT visibility=private 200", f"status={vis[0]}")
+    # H56 P1-3：owner 视角（t4）为 200；本脚本只断言他人/游客仍 404。
     detail_404 = api("GET", f"/api/videos/{vid}", token=t2)[0]
     check("私密视频详情对他人 404（前置，H39 已修）", detail_404 == 404,
           "GET /api/videos/:id 404", f"status={detail_404}")

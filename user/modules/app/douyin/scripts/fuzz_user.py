@@ -1240,6 +1240,14 @@ async def group_permission(browser, data: Data) -> None:
         api("PUT", f"/api/videos/{own}/visibility", token=data.token1,
             body={"visibility": "private"})
         try:
+            # H56 P1-3：owner 可见自己的 private，但他人/游客仍 404。
+            author_detail = api("GET", f"/api/videos/{own}",
+                                token=data.token1)[0]
+            REC.check("permission", "私密视频作者本人可见详情（H56 P1-3）",
+                      author_detail == 200,
+                      f"user01 把视频 #{own} 设为私密 → user01 读详情",
+                      "作者 200（owner 可见自己的 private）",
+                      f"detail={author_detail}")
             like = api("POST", f"/api/videos/{own}/like", token=data.token2)[0]
             unlike = api("DELETE", f"/api/videos/{own}/like", token=data.token2)[0]
             comment = api("POST", f"/api/videos/{own}/comments",
