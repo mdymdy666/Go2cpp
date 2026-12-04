@@ -1621,3 +1621,18 @@ o-letsencrypt）、一直自签。
 - **CRF18 vs ABR**：同一 webm 用 CRF18 仅 1,953,834 bps（8.96MB），加 `-tune grain` 也仅 2.74Mbps；H60 遂用**两遍 ABR 4M**（SSIM 0.998705 > CRF18 0.997552）——**码率门槛优先**。
 - **H61 未重录**（H60 已交付 1080p 版，避免对视频 247 二次点赞），只追加 `docs/demos/douyin-feed.md` +16 行复核记录。
 - 台账中「H62 `75185339`」是 **agent 会话 id**（不是 git 对象）；H61 用 `git cat-file` 查不到属正常，非台账错误。
+
+## 画质问题定位与修正（2026-12-04 20:4x，用户反馈「不清晰且非常卡」）
+
+### 两个根因（实测）
+1. **卡**：Playwright 的 `record_video` 源 webm **固定 25fps**；旧命令 `-r 30` **强行补帧**（25→30 重复/丢帧）→ 播放卡。
+2. **不清晰/留白**：
+   - 1920x1080 下 JSON/UI **12px 字太小**；
+   - `viewport 1280x720 + record_video_size 1920x1080` 时 Playwright **不缩放**，页面只占左上角（右侧/下方灰底留白）；
+   - `CDP Emulation.setPageScaleFactor` 是**视觉缩放**，同样留白。
+3. **正确做法**：`viewport` **必须等于** `record_video_size`（1920x1080）+ `device_scale_factor=2`，再用**真实浏览器 `Ctrl+=`**（文档重排、填满、字变大）。
+
+### v4 实测（`go2cpp-gmp-quick.mp4`）
+- **1920x1080 / 25fps / 2.29 Mbps / 18.72s / 5.37MB**；抽帧确认**填满、无灰边、字号可读**；
+- 内容：`/debug/scheduler` 完整 JSON（`processor_count:4` / `machines[kParked]` / **数十个 `kWaiting` G 列表**）→ `/debug/events` → `/debug/sync` → `scheduler.cpp` 源码；
+- 定时任务 prompt 已同步修正（禁止 `-r 30`、禁止 CDP 缩放、视口必须等于视频尺寸、验收含「抽帧无灰边」）。
