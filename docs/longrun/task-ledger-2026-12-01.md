@@ -1899,3 +1899,12 @@ o-letsencrypt）、一直自签。
 - 端口：**30080（douyin）/ 30081（TLS 代理）/ 8888（HLS）/ 8889（WebRTC）/ 30003（TCP ICE）/ 1935（RTMP）全部 up**；进程 douyin + tls_proxy + 双隧道全在。
 - 公网：https://8.148.80.173:30001/healthz **200**、/（index）**200**、/whep/live/demo/whep **405**（正确，只接受 POST）。
 - 说明：此前的 douyin 二进制丢失事件已恢复（重编 + 启动），当前 STACK OK。
+
+## demo01 GMP 验收（3cad1df）（2026-12-04 21:5x）
+
+- **6,018 行**（demo/01-gmp/src/ 共 18 文件）、UI **38,588 B**、**erify_demo01 → 69/0**、公网 https://8.148.80.173:30001/demo/01/ **200**。
+- **新增**：src/baseline_probe.*（536 行，真实 http::Client+json::Parser 拉 30201 的 /debug/scheduler、/debug/events，逐字段 provenance、结构化错误、stale 保留）、src/all_scenarios.*（535 行，一键 7 行并排表：ops/P50/吞吐/错误率 + params 回显）。
+- **UI**：每卡显示 file:line 来源、基座 30201 卡、暂停/清空曲线、全场景表。
+- **修复真 bug**：AllScenarios 重复 Start 的 joinable 线程移动赋值 → std::terminate（ll_scenarios.cpp:214-219）；Fiber 串行样本 <0.25ms 批量标定（iber_lab.cpp:112-140）。
+- **基座 file:line**：scheduler.hpp:1000/1160/420/201、iber.hpp:283、sync.hpp:294/449/509、wmutex.hpp:117、channel_data_plane.hpp:666、uture.hpp:1345、http.hpp:743/487、io.hpp:231、ento http_server.hpp:176、debug_server.hpp:107、hook.hpp:397；调用点 scheduler_probe.cpp:426、iber_lab.cpp:161、primitives_lab.cpp:77/189/250/323、lock_compare.cpp:165/186、untime_bench.cpp:199、aseline_probe.cpp:142。
+- **未做（如实）**：未停 30201 测真实断连（遵守只读，错误路径用 /api/baseline/selftest 坏端点证明）。
