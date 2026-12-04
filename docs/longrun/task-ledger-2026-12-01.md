@@ -1768,3 +1768,22 @@ o-letsencrypt）、一直自签。
 - **工作区状态**：`demo/` 未跟踪（agent 写入中，统一验收后再提交）；`data/*.bak` 与 `screenshots` 是测试残留，**不提交**；`douyin.db` 为运行时数据，**不提交**。
 - **根 CMakeLists**：6 个目录已注册（`EXISTS` 守卫，configure rc=0）；`02-mcp` 已改 `02-mcp-monitor`。
 - **端口**：30301–30306 空闲（旧 demo 进程已清）。
+
+## demo06 完成验收（`89344d05` / `8a6dbfb7`）+ UI 抽查（2026-12-04 21:3x）
+
+### demo06-network-storage（H75）
+- **3,529 行 C++**（≥3000 ✓）；编译 `demo06_netstorage` **0 error 0 warning**；UI `curl /` = **30,482 字节**。
+- **复用基座（file:line 已给）**：`http.hpp:743 Server`/`:487 Client`/`:309 Parser`/`:617 Router`、`http2/connection.hpp:243`、`http2/transport.hpp:121`、`io_backend.hpp:28`、`storage/db.hpp:676 DB`/`:556 Rows`、`storage/kv.hpp:195 KV`/`:77 WriteBatch`/`:157 Stats`。
+- **`scripts/verify_demo06.py` → checks=76 failures=0**（8 格并发矩阵 P50/P99、keepalive<close、HTTP/2 字节/压缩比、epoll waits=60、SQLite 1 万条事务 vs 逐条 **17.14x**、WAL=4.1MB、KV 5000 键、护栏、reset）。
+- **真实数据**：keepalive 0.106ms vs close 0.303ms；SQLite 事务 31.7ms vs 逐条 543.1ms；WAL 4,132,392 B。
+- **UI 截图确认**（Playwright 1600x1000）：暗色、6 张卡片（HTTP1 并发矩阵 / HTTP2 对照 / epoll / SQLite 事务 / 自研 KV / 公网只读探针）、每卡有输入与按钮、底部日志表、**每 500ms 自刷新、数据来自本机真实调用（页面自述「无 mock」）**。
+- **如实未做**：HTTP/3（picoquic 默认 OFF）；公网 https GET（基座 Client 仅明文，只做 TCP 连通性探针）；KV 无显式 Compact API（只展示 Stats）。
+- 服务：pid 83144，端口 30306。
+
+### UI 抽查（`docs/demos/ui-shots/`）
+- **30301（demo01 GMP）**：暗色，顶栏 `P4/M4/G8/CPU12/线程16/RSS43MB/端口/运行44s/时钟`；6 卡（调度器 GMP / FIBER 实验**加速比 31.5x** / SYNC::MUTEX / CondVar / Channel+Future / 双对照 std vs bento）+ 实时曲线；按钮群 11 个。
+- **30305（demo05 分布式）**：暗色，标题「05 分布式能力演示」。
+- **30303（demo03 media）**：标题「WebRTC 媒体栈」，body 背景透明（内容区可能自绘，待 H72 自检）。
+- **30302/30304**：H71/H73 尚未起服务（连接拒绝），待交付。
+
+- **进度**：06 已完成验收；01 已达标（3,996 行，UI 已确认）；03/05 已可访问（UI 已确认）；02/04 待起服务。
