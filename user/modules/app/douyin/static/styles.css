@@ -388,6 +388,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
   from { transform: translateX(0); }
   to { transform: translateX(calc(-1 * var(--danmaku-distance, 900px))); }
 }
+/* H49：弹幕 @昵称 高亮（只做视觉，不跳转；昵称匹配在 app.js）。 */
+.danmaku-item .mention { color: var(--cyan); font-weight: 800; }
 .danmaku-bar {
   display: flex;
   align-items: center;
@@ -1284,6 +1286,12 @@ html[data-theme="light"] .edit-form {
 .collection-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; padding: 0 16px 24px; }
 .collection-card { display: flex; gap: 10px; padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--text); text-decoration: none; }
 .collection-card:hover { border-color: rgba(254, 44, 85, 0.45); }
+/* H49：合集删除入口（卡片右上角小按钮；详情页复用 .danger-btn） */
+.collection-card-wrap { position: relative; }
+.collection-card-wrap .collection-card { height: 100%; }
+.collection-delete { position: absolute; top: 6px; right: 6px; z-index: 1; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--card-2); color: var(--muted); font-size: 11px; line-height: 1.4; cursor: pointer; }
+.collection-delete:hover { color: #fff; background: var(--accent); border-color: var(--accent); }
+.collection-delete-detail { margin-top: 4px; }
 .collection-cover { flex: none; width: 96px; aspect-ratio: 16 / 10; border-radius: 8px; overflow: hidden; background: #000; display: flex; align-items: center; justify-content: center; }
 .collection-cover img { width: 100%; height: 100%; object-fit: cover; }
 .collection-cover-empty { color: var(--faint); font-size: 20px; }

@@ -578,6 +578,10 @@ public:
                                std::string* error);
     /// @brief 合集内视频（按 position 升序，只含已发布视频）。
     std::vector<Video> ListCollectionVideos(std::int64_t collection_id);
+    /// @brief H49：删除合集（仅 owner）；同一事务内先清成员再删本体。
+    /// @param error collection_not_found / forbidden / SQL 错误。
+    bool DeleteCollection(std::int64_t collection_id, std::int64_t user_id,
+                          bool* deleted, std::string* error);
 
     // ---- 通知已读 ----
     bool MarkNotificationRead(std::int64_t notification_id, std::int64_t user_id);
@@ -593,6 +597,19 @@ public:
     bool AddNotification(std::int64_t user_id, std::string_view type,
                          std::int64_t actor_id, std::int64_t video_id,
                          std::string_view content);
+
+    // ---- H49：弹幕 @ 提及（复用 H47 的 mention 通道）----
+    /// @brief 幂等补 notifications.danmaku_id 列（schema.sql 只读，运行时 ALTER）。
+    bool EnsureDanmakuMentionSchema(std::string* error);
+    /// @brief 写一条弹幕 @ 通知；每条弹幕独立留痕（不走 300s 互动合并）。
+    /// @param danmaku_id 被 @ 的那条弹幕 id（payload 字段），必须 > 0。
+    bool AddDanmakuMentionNotification(std::int64_t user_id,
+                                       std::int64_t actor_id,
+                                       std::int64_t video_id,
+                                       std::int64_t danmaku_id,
+                                       std::string_view content);
+    /// @brief 取通知关联的弹幕 id；评论 @ / 其它通知返回 0。
+    std::int64_t NotificationDanmakuId(std::int64_t notification_id);
 
     // ---- 社交扩展（本轮：2.6 编辑/删除、6.3–6.5 消息、9.2–9.5 安全） ----
     /// @brief 幂等创建社交扩展表（messages/blocks/reports/review/...）。

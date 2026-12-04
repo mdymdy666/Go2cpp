@@ -1770,6 +1770,14 @@ void Api::Register(Router& router) {
         }
     }
     {
+        // H49：弹幕 @ 通知的 danmaku_id 列（schema.sql 只读，幂等 ALTER 补列）。
+        std::string danmaku_mention_schema_error;
+        if (!dao().EnsureDanmakuMentionSchema(&danmaku_mention_schema_error)) {
+            std::fprintf(stderr, "[douyin] 弹幕提及 schema 补齐失败: %s\n",
+                         danmaku_mention_schema_error.c_str());
+        }
+    }
+    {
         std::string live_schema_error;
         if (!dao().EnsureLiveSchema(&live_schema_error)) {
             std::fprintf(stderr, "[douyin] 直播 schema 补齐失败: %s\n",
@@ -2358,6 +2366,19 @@ void Api::Register(Router& router) {
                        return ErrorJson(status,
                                         error.empty() ? "send_failed" : error,
                                         "发送失败");
+                   }
+                   // H49：弹幕里的 @昵称复用评论的解析通道（users.nickname 最长
+                   // 前缀匹配）；找不到昵称忽略，自己 @ 自己不通知。
+                   // 每条弹幕独立留痕（danmaku_id 不同），不与评论的 300s 合并。
+                   const std::vector<User> mention_users = dao().ListUsers(200, 0);
+                   for (const std::int64_t mentioned :
+                        ParseMentionUserIds(content, mention_users)) {
+                       if (mentioned == auth->user_id) {
+                           continue;
+                       }
+                       dao().AddDanmakuMentionNotification(
+                           mentioned, auth->user_id, video_id, item->id,
+                           "在弹幕里提到了你：" + Utf8Prefix(content, 30));
                    }
                    return Json(http::Status::Created,
                                "{\"ok\":true,\"item\":" + DanmakuJson(*item) + "}");
@@ -3532,6 +3553,37 @@ void Api::Register(Router& router) {
                            "}");
                });
 
+    // H49：删除合集（H48 的 P2 缺口——空合集无法删除）。仅 owner；
+    // 同事务先删 collection_videos 再删 collections，返回 {deleted:true}。
+    router.Add(http::Method::Delete, "/api/collections/:id",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t collection_id = ParamInt(params, "id");
+                   bool deleted = false;
+                   std::string error;
+                   if (!dao().DeleteCollection(collection_id, auth->user_id,
+                                               &deleted, &error)) {
+                       if (error == "collection_not_found") {
+                           return ErrorJson(http::Status::NotFound, error,
+                                            "合集不存在");
+                       }
+                       if (error == "forbidden") {
+                           return ErrorJson(http::Status::Forbidden, error,
+                                            "只能删除自己的合集");
+                       }
+                       return ErrorJson(http::Status::InternalError,
+                                        "delete_failed",
+                                        error.empty() ? "删除失败" : error);
+                   }
+                   return Json(http::Status::Ok,
+                               "{\"deleted\":" +
+                                   std::string(deleted ? "true" : "false") + "}");
+               });
+
     // ---------------- 通知已读 ----------------
 
     router.Add(http::Method::Get, "/api/notifications",
@@ -3552,7 +3604,19 @@ void Api::Register(Router& router) {
                        ",\"unread\":" + std::to_string(page.unread) + ",\"items\":[";
                    for (std::size_t i = 0; i < page.items.size(); ++i) {
                        if (i != 0) body += ',';
-                       body += ToJson(page.items[i]);
+                       std::string item_body = ToJson(page.items[i]);
+                       // H49：只有弹幕 @ 通知带 danmaku_id；评论 @ 与其它通知保持
+                       // 原 JSON（不新增字段，旧前端/旧断言无感）。
+                       if (page.items[i].type == "mention") {
+                           const std::int64_t danmaku_id =
+                               dao().NotificationDanmakuId(page.items[i].id);
+                           if (danmaku_id > 0) {
+                               item_body.pop_back();  // 去掉结尾 '}'
+                               item_body += ",\"danmaku_id\":" +
+                                            std::to_string(danmaku_id) + "}";
+                           }
+                       }
+                       body += item_body;
                    }
                    body += "]}";
                    return Json(http::Status::Ok, body);

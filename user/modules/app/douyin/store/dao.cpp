@@ -854,6 +854,61 @@ bool Dao::EnsureAccountSchema(std::string* error) {
 }
 
 
+// ============================================================================
+// H49：弹幕 @ 提及通知
+//
+// 复用 H47 的 mention 通道（notifications.type='mention' + 同一 users.nickname
+// 解析函数）：评论 @ 与弹幕 @ 对前端是同一条通知类型，弹幕多带 danmaku_id。
+// 与评论的差别：每条弹幕是独立事件（danmaku_id 不同），不能走 AddNotification
+// 的 300s 互动合并窗口，否则同一人两条弹幕只剩最后一条、danmaku_id 会失真。
+// ============================================================================
+
+bool Dao::EnsureDanmakuMentionSchema(std::string* error) {
+    static std::mutex mutex;
+    std::lock_guard<std::mutex> lock(mutex);
+    // store/schema.sql 只读（多 agent 共用），用幂等 ALTER 补列；旧库/新库同路径。
+    return EnsureColumn(m_db.raw(), "notifications", "danmaku_id",
+                        "danmaku_id INTEGER", error);
+}
+
+bool Dao::AddDanmakuMentionNotification(std::int64_t user_id,
+                                        std::int64_t actor_id,
+                                        std::int64_t video_id,
+                                        std::int64_t danmaku_id,
+                                        std::string_view content) {
+    if (user_id <= 0 || danmaku_id <= 0) {
+        m_last_error = "invalid_danmaku_mention";
+        return false;
+    }
+    if (!EnsureDanmakuMentionSchema(nullptr)) {
+        return false;
+    }
+    auto result = m_db.raw()->Exec(
+        "INSERT INTO notifications(user_id, type, actor_id, video_id,"
+        " danmaku_id, content, is_read, created_at)"
+        " VALUES(?, 'mention', NULLIF(?, 0), NULLIF(?, 0), ?, ?, 0,"
+        " strftime('%s','now'))",
+        user_id, actor_id, video_id, danmaku_id, std::string(content));
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return false;
+    }
+    return true;
+}
+
+std::int64_t Dao::NotificationDanmakuId(std::int64_t notification_id) {
+    auto result = m_db.raw()->Query(
+        "SELECT danmaku_id FROM notifications"
+        " WHERE id = ? AND danmaku_id IS NOT NULL",
+        notification_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return 0;
+    }
+    auto rows = std::move(result).Value();
+    return rows.Next() ? rows.Int64(0) : 0;
+}
+
 bool Dao::EnsureMentionSchema(std::string* error) {
     // H47：评论 @提及通知需要 type='mention'，但 store/schema.sql 的 CHECK 未含该值，
     // 且该文件只读（多 agent 共用）。SQLite 不能 ALTER CHECK，只能重建表：
@@ -2147,6 +2202,85 @@ std::vector<Video> Dao::ListCollectionVideos(std::int64_t collection_id) {
         videos.push_back(std::move(video));
     }
     return videos;
+}
+
+bool Dao::DeleteCollection(std::int64_t collection_id, std::int64_t user_id,
+                           bool* deleted, std::string* error) {
+    if (deleted != nullptr) {
+        *deleted = false;
+    }
+    if (!EnsureCollectionsSchema(nullptr)) {
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    {
+        auto found = m_db.raw()->Query(
+            "SELECT user_id FROM collections WHERE id = ?", collection_id);
+        if (!found) {
+            m_last_error = found.Err().ToString();
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return false;
+        }
+        auto rows = std::move(found).Value();
+        if (!rows.Next()) {
+            m_last_error = "collection_not_found";
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return false;
+        }
+        if (rows.Int64(0) != user_id) {
+            m_last_error = "forbidden";
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return false;
+        }
+    }
+    // 成员行显式先删：不依赖连接池每个连接是否都开了 foreign_keys；
+    // 结果与 ON DELETE CASCADE 一致，对未开外键的旧库也成立。
+    storage::Transaction transaction(*m_db.raw());
+    if (auto begin = transaction.Begin()) {
+        if (error != nullptr) {
+            *error = begin.ToString();
+        }
+        return false;
+    }
+    auto cleared = m_db.raw()->Exec(
+        "DELETE FROM collection_videos WHERE collection_id = ?", collection_id);
+    if (!cleared) {
+        transaction.Rollback();
+        m_last_error = cleared.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    auto removed = m_db.raw()->Exec(
+        "DELETE FROM collections WHERE id = ?", collection_id);
+    if (!removed) {
+        transaction.Rollback();
+        m_last_error = removed.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    if (auto commit = transaction.Commit()) {
+        m_last_error = commit.ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    if (deleted != nullptr) {
+        *deleted = true;
+    }
+    return true;
 }
 
 }  // namespace douyin

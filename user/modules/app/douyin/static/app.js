@@ -1503,12 +1503,14 @@ async function profilePage(route) {
 /* ---------------- 视频合集（H48） ---------------- */
 
 /// H48：合集卡片（我的合集 / 他人主页共用）。cover 已由后端回退首个视频封面。
-function collectionCard(item) {
+/// H49：options.deletable=true 时右上角加「删除」（仅我的合集页）。
+/// 卡片本身是 <a>，按钮必须放在外层容器里，避免 <a> 内嵌 <button> 的非法结构。
+function collectionCard(item, options = {}) {
   const count = Number(item.video_count) || 0;
   const cover = item.cover
     ? `<img src="${esc(asset(item.cover))}" alt="${esc(item.title)}" loading="lazy" onerror="this.style.opacity=0">`
     : '<span class="collection-cover-empty">集</span>';
-  return `<a class="collection-card" href="#/collection/${Number(item.id) || 0}">
+  const card = `<a class="collection-card" href="#/collection/${Number(item.id) || 0}">
       <span class="collection-cover">${cover}</span>
       <span class="collection-body">
         <b class="collection-title">${esc(item.title)}</b>
@@ -1516,6 +1518,12 @@ function collectionCard(item) {
         <span class="collection-desc">${esc(item.description || '暂无描述')}</span>
       </span>
     </a>`;
+  if (!options.deletable) return card;
+  return `<div class="collection-card-wrap">${card}
+      <button class="collection-delete" type="button" data-action="collection-delete"
+        data-id="${Number(item.id) || 0}" data-title="${esc(item.title)}"
+        aria-label="删除合集 ${esc(item.title)}">删除</button>
+    </div>`;
 }
 
 /// H48：我的合集页（仅本人；他人看其主页的只读合集区）。
@@ -1535,7 +1543,7 @@ async function collectionsPage() {
     </div>
     ${form}
     ${items.length
-      ? `<div class="collection-grid">${items.map(collectionCard).join('')}</div>`
+      ? `<div class="collection-grid">${items.map((item) => collectionCard(item, { deletable: true })).join('')}</div>`
       : emptyView('集', '还没有合集', '点「新建合集」，或在任意视频详情页点「加入合集」。', '')}`;
 }
 
@@ -1549,6 +1557,12 @@ async function collectionPage(route) {
   const isOwner = Boolean(data.is_owner);
   const owner = data.owner || {};
   const ownerName = owner.nickname || `用户${Number(collection.user_id) || 0}`;
+  // H49：owner 可见删除入口；deleteCollection 带二次确认。
+  const deleteButton = isOwner
+    ? `<button class="ghost-btn danger-btn collection-delete-detail" type="button"
+        data-action="collection-delete" data-id="${Number(collection.id) || 0}"
+        data-title="${esc(collection.title || '')}" data-redirect="1">删除合集</button>`
+    : '';
   const grid = videos.map((video) => `<article class="work-card">
       <a class="work" href="#/video/${video.id}" aria-label="${esc(video.title)}">
         <img src="${esc(asset(video.cover))}" alt="${esc(video.title)}" loading="lazy" onerror="this.style.opacity=0">
@@ -1568,6 +1582,7 @@ async function collectionPage(route) {
       <p class="collection-owner"><a href="#/profile/${Number(collection.user_id) || 0}">@${esc(ownerName)}</a>
         · ${Number(collection.video_count) || videos.length} 个视频</p>
       <p class="collection-detaildesc">${esc(collection.description || '这个合集还没有描述。')}</p>
+      ${deleteButton}
     </div>
     ${videos.length
       ? `<div class="works-grid">${grid}</div>`
@@ -1658,6 +1673,25 @@ async function removeFromCollection(collectionId, videoId) {
     await render();
   } catch (error) {
     toast('移出失败：' + error.message, 'err');
+  }
+}
+
+/// H49：删除合集（仅 owner）。二次确认后 DELETE，成功回列表页。
+/// 合集内视频只解除收录，视频本身不删除（与服务端语义一致）。
+async function deleteCollection(collectionId, title, redirect) {
+  if (!collectionId) return;
+  const name = String(title || '') || `#${collectionId}`;
+  if (!window.confirm(`确认删除合集「${name}」？合集里的视频不会被删除。`)) return;
+  try {
+    await api(`/api/collections/${collectionId}`, { method: 'DELETE' });
+    toast('合集已删除', 'ok');
+    if (redirect) {
+      location.hash = '#/collections';
+    } else {
+      await render();
+    }
+  } catch (error) {
+    toast('删除失败：' + error.message, 'err');
   }
 }
 
@@ -2288,6 +2322,36 @@ function fetchDanmaku(afterId) {
     .catch(() => []);
 }
 
+/* H49：弹幕里的 @昵称 高亮（只做视觉，不跳转——弹幕在飞，点击体验差）。
+   昵称来源与评论 @ 一致：state.users（真实用户）；匹配不到用户时保持纯文本
+   （与后端「找不到昵称忽略」一致）。最长昵称优先，避免 @小食 抢先命中
+   @山野小食光。输出全部经过 esc()，弹幕内容不会被当成 HTML 执行。 */
+function danmakuContentHtml(content) {
+  const text = String(content || '');
+  const users = state.users ? Array.from(state.users.values()) : [];
+  const names = users
+    .map((user) => ({ id: Number(user.id) || 0, name: String(user.nickname || '') }))
+    .filter((user) => user.id > 0 && user.name)
+    .sort((left, right) => right.name.length - left.name.length);
+  let out = '';
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] === '@') {
+      const hit = names.find((user) => text.startsWith(user.name, index + 1));
+      if (hit) {
+        out += `<span class="mention">@${esc(hit.name)}</span>`;
+        index += 1 + hit.name.length;
+        continue;
+      }
+    }
+    const next = text.indexOf('@', index + 1);
+    const end = next < 0 ? text.length : next;
+    out += esc(text.slice(index, end));
+    index = end;
+  }
+  return out;
+}
+
 /* 选轨道：优先用最久没被占用的那条；首次全部为空时从 0 开始。 */
 function danmakuLane(now) {
   const lanes = state.danmaku.lanes;
@@ -2303,7 +2367,8 @@ function danmakuLane(now) {
   return lane;
 }
 
-/* 上屏一条：textContent 赋值防 XSS；6-9s 线性右→左，animationend 自删。 */
+/* 上屏一条：内容经 danmakuContentHtml() 逐段 esc() 后再拼 HTML（@昵称高亮
+   只加 <span>，不引入用户 HTML）；6-9s 线性右→左，animationend 自删。 */
 function spawnDanmaku(item) {
   const id = Number(item && item.id) || 0;
   if (!id || state.danmaku.launched.has(id)) return false;
@@ -2314,7 +2379,7 @@ function spawnDanmaku(item) {
   const node = document.createElement('div');
   node.className = 'danmaku-item';
   node.dataset.id = String(id);
-  node.textContent = String(item.content || '');
+  node.innerHTML = danmakuContentHtml(item.content);
   const color = String(item.color || '');
   if (/^#[0-9a-fA-F]{6}$/.test(color)) node.style.color = color;
   node.style.top = `${6 + lane * DANMAKU_LANE_STEP}%`;
@@ -6218,6 +6283,10 @@ document.addEventListener('click', (event) => {
     case 'collection-remove':
       removeFromCollection(Number(trigger.dataset.id) || 0,
         Number(trigger.dataset.video) || 0);
+      break;
+    case 'collection-delete':
+      deleteCollection(Number(trigger.dataset.id) || 0,
+        trigger.dataset.title || '', trigger.dataset.redirect === '1');
       break;
     case 'history-tab':
       location.hash = trigger.dataset.tab === 'later' ? '#/history?tab=later' : '#/history';
