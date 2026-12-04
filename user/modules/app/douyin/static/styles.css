@@ -1277,3 +1277,39 @@ html[data-theme="light"] .edit-form {
   .creator-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .trend-chart { gap: 5px; }
 }
+
+/* ---------------- 视频合集（H48） ---------------- */
+.collection-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.collection-page-head .primary-btn { flex: none; }
+.collection-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; padding: 0 16px 24px; }
+.collection-card { display: flex; gap: 10px; padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--text); text-decoration: none; }
+.collection-card:hover { border-color: rgba(254, 44, 85, 0.45); }
+.collection-cover { flex: none; width: 96px; aspect-ratio: 16 / 10; border-radius: 8px; overflow: hidden; background: #000; display: flex; align-items: center; justify-content: center; }
+.collection-cover img { width: 100%; height: 100%; object-fit: cover; }
+.collection-cover-empty { color: var(--faint); font-size: 20px; }
+.collection-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.collection-title { font-size: 14px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collection-meta { color: var(--faint); font-size: 11px; }
+.collection-desc { color: var(--muted); font-size: 12px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.collection-form { margin: 0 16px 16px; }
+.collection-head { padding: 18px 16px 6px; }
+.collection-head h1 { margin: 6px 0 6px; font-size: 24px; }
+.collection-owner { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.collection-owner a { color: var(--cyan); text-decoration: none; }
+.collection-detaildesc { margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.55; white-space: pre-wrap; }
+.collection-block { margin-top: 8px; }
+.collection-block .section-title { padding: 0 16px; }
+.collection-empty { padding: 0 16px 16px; }
+.collection-pick-list { display: grid; gap: 8px; max-height: 52vh; overflow-y: auto; margin: 12px 0; }
+.collection-pick-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 12px; background: var(--card-2); border: 1px solid var(--line); border-radius: 10px; color: var(--text); cursor: pointer; text-align: left; }
+.collection-pick-row:hover { border-color: rgba(37, 244, 238, 0.45); }
+.collection-pick-row b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collection-pick-row span { color: var(--faint); font-size: 11px; flex: none; }
+.collection-back { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 99; background: rgba(0, 0, 0, 0.65); display: flex; align-items: center; justify-content: center; padding: 18px; }
+.modal-card { width: min(420px, 100%); background: var(--card); border: 1px solid var(--line-strong); border-radius: 14px; padding: 18px; color: var(--text); }
+.modal-card h2 { margin: 0 0 6px; font-size: 17px; }
+@media (min-width: 720px) {
+  .collection-head { max-width: 1200px; margin: 0 auto; }
+  .collection-grid { max-width: 1200px; margin: 0 auto; }
+}

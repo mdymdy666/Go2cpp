@@ -141,6 +141,20 @@ struct Danmaku {
     std::int64_t created_at = 0;
 };
 
+/// @brief 视频合集（H48）：一个用户的有序视频列表。
+/// @note cover 为空时由 List/Get 的 SQL 回退「第一个视频封面」；video_count 只数
+///       已发布视频，保证列表计数与详情网格条数一致。
+struct Collection {
+    std::int64_t id = 0;
+    std::int64_t user_id = 0;
+    std::string title;
+    std::string description;
+    std::string cover;
+    std::int64_t video_count = 0;
+    std::int64_t created_at = 0;
+    std::int64_t updated_at = 0;
+};
+
 /// @brief 直播观众（live_viewers JOIN users；只含 60s 活跃窗口内的行）。
 struct LiveViewer {
     std::int64_t user_id = 0;
@@ -542,6 +556,28 @@ public:
     bool IsFavorited(std::int64_t user_id, std::int64_t video_id);
     std::vector<Video> ListFavorites(std::int64_t user_id, int limit,
                                      std::int64_t before_id);
+
+    // ---- 视频合集（H48）----
+    /// @brief 幂等补齐 collections / collection_videos（schema.sql 已含，旧库兜底）。
+    bool EnsureCollectionsSchema(std::string* error);
+    /// @brief 某人的合集列表（created_at 倒序），含 video_count 与回退后的封面。
+    std::vector<Collection> ListCollections(std::int64_t user_id);
+    std::optional<Collection> GetCollection(std::int64_t collection_id);
+    /// @brief 新建合集（标题/描述由 handler 校验长度与敏感词）。
+    std::optional<Collection> CreateCollection(std::int64_t user_id,
+                                               std::string_view title,
+                                               std::string_view description,
+                                               std::string* error);
+    /// @brief 追加视频到合集末尾；已存在时 added=false（幂等，不重复）。
+    /// @param error collection_not_found / video_not_found / SQL 错误。
+    bool AddCollectionVideo(std::int64_t collection_id, std::int64_t video_id,
+                            bool* added, std::string* error);
+    /// @brief 从合集移除视频（幂等）；同步刷新 collections.updated_at。
+    bool RemoveCollectionVideo(std::int64_t collection_id,
+                               std::int64_t video_id, bool* removed,
+                               std::string* error);
+    /// @brief 合集内视频（按 position 升序，只含已发布视频）。
+    std::vector<Video> ListCollectionVideos(std::int64_t collection_id);
 
     // ---- 通知已读 ----
     bool MarkNotificationRead(std::int64_t notification_id, std::int64_t user_id);

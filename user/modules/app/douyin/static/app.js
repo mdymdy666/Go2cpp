@@ -113,6 +113,7 @@ const state = {
   replyUser: '',
   replyVideoId: 0,
   profileTab: 'works',
+  collectionFormOpen: false,
   editingProfile: false,
   msgTab: 'notif',
   notifUnread: 0,
@@ -978,6 +979,7 @@ async function videoPage(route) {
           data-id="${video.id}" data-favorited="${favorited ? 'true' : 'false'}">
           ${favorited ? '★ 已收藏' : '☆ 收藏'}
         </button>
+        <button class="action-btn" type="button" data-action="collection-pick" data-id="${video.id}">＋ 加入合集</button>
         <button class="action-btn" type="button" data-action="share" data-id="${video.id}">↗ 分享</button>
         <button class="action-btn${watchLater ? ' liked' : ''}" type="button" data-action="watch-later"
           data-id="${video.id}" data-saved="${watchLater ? 'true' : 'false'}">${watchLater ? '✓ 已加稍后再看' : '＋ 稍后再看'}</button>
@@ -1394,6 +1396,16 @@ async function profilePage(route) {
       works = [];
     }
   }
+  // H48：他人主页只读展示其合集列表（本人走 #/collections 管理页）。
+  let theirCollections = [];
+  if (!isMe) {
+    try {
+      const data = await api(`/api/collections?user_id=${id}`);
+      theirCollections = data.items || [];
+    } catch {
+      theirCollections = [];
+    }
+  }
   const canPin = isMe && state.profileTab === 'works';
   // BUG-4：主页卡片必须有标题/作者/时长/播放量，封面固定 16:9，不再只画一个小图。
   const grid = works.map((video) => `<article class="work-card">
@@ -1459,6 +1471,7 @@ async function profilePage(route) {
     <div class="profile-actions">
       ${isMe
         ? `<a class="ghost-btn" href="#/creator-stats">数据中心</a>
+           <a class="ghost-btn" href="#/collections">合集</a>
            <a class="ghost-btn" href="#/history">观看历史</a>
            <a class="ghost-btn" href="#/live">直播</a>
            <a class="ghost-btn" href="#/history?tab=later">稍后再看</a>
@@ -1478,7 +1491,174 @@ async function profilePage(route) {
     </div>
     ${tabs}
     ${bodyBlock}
+    ${isMe ? '' : `<section class="collection-block">
+      <h2 class="section-title">TA 的合集</h2>
+      ${theirCollections.length
+        ? `<div class="collection-grid">${theirCollections.map(collectionCard).join('')}</div>`
+        : '<p class="hint collection-empty">还没有公开合集。</p>'}
+    </section>`}
     <p style="text-align:center;color:#999;font-size:12px;margin:16px 0">${listNote}</p>`;
+}
+
+/* ---------------- 视频合集（H48） ---------------- */
+
+/// H48：合集卡片（我的合集 / 他人主页共用）。cover 已由后端回退首个视频封面。
+function collectionCard(item) {
+  const count = Number(item.video_count) || 0;
+  const cover = item.cover
+    ? `<img src="${esc(asset(item.cover))}" alt="${esc(item.title)}" loading="lazy" onerror="this.style.opacity=0">`
+    : '<span class="collection-cover-empty">集</span>';
+  return `<a class="collection-card" href="#/collection/${Number(item.id) || 0}">
+      <span class="collection-cover">${cover}</span>
+      <span class="collection-body">
+        <b class="collection-title">${esc(item.title)}</b>
+        <span class="collection-meta">${count} 个视频</span>
+        <span class="collection-desc">${esc(item.description || '暂无描述')}</span>
+      </span>
+    </a>`;
+}
+
+/// H48：我的合集页（仅本人；他人看其主页的只读合集区）。
+async function collectionsPage() {
+  if (!AUTH.token || !AUTH.user) return loginPrompt('登录后管理我的合集');
+  const data = await api(`/api/collections?user_id=${meId()}`);
+  const items = data.items || [];
+  const form = state.collectionFormOpen ? `<form class="edit-form collection-form" id="collectionCreateForm">
+      <label>合集标题（1-30 字）<input id="collectionTitle" maxlength="30" placeholder="例如：通勤必看"></label>
+      <label>描述（可选，≤200 字）<textarea id="collectionDesc" maxlength="200" rows="2" placeholder="这个合集收录什么？"></textarea></label>
+      <div class="form-actions"><button class="primary-btn" type="submit">创建合集</button>
+        <button class="ghost-btn" type="button" data-action="collection-new-cancel">取消</button></div>
+    </form>` : '';
+  return `<div class="page-head collection-page-head">
+      <div><h1>我的合集</h1><p>把多个视频整理成有序列表；他人可以只读浏览。</p></div>
+      <button class="primary-btn" type="button" data-action="collection-new">新建合集</button>
+    </div>
+    ${form}
+    ${items.length
+      ? `<div class="collection-grid">${items.map(collectionCard).join('')}</div>`
+      : emptyView('集', '还没有合集', '点「新建合集」，或在任意视频详情页点「加入合集」。', '')}`;
+}
+
+/// H48：合集详情页。视频网格点封面进详情页播放；owner 可「移出合集」。
+async function collectionPage(route) {
+  const id = Number(route.id);
+  if (!id) return errorView(new ApiError(400, '合集 id 非法'));
+  const data = await api(`/api/collections/${id}`);
+  const collection = data.collection || {};
+  const videos = data.videos || [];
+  const isOwner = Boolean(data.is_owner);
+  const owner = data.owner || {};
+  const ownerName = owner.nickname || `用户${Number(collection.user_id) || 0}`;
+  const grid = videos.map((video) => `<article class="work-card">
+      <a class="work" href="#/video/${video.id}" aria-label="${esc(video.title)}">
+        <img src="${esc(asset(video.cover))}" alt="${esc(video.title)}" loading="lazy" onerror="this.style.opacity=0">
+        ${video.kind === 'long' ? '<span class="kind-badge cover-kind">长视频</span>' : ''}
+        <span class="duration">${fmtDuration(video.duration_ms)}</span>
+      </a>
+      <div class="work-body">
+        <h3 class="work-title"><a href="#/video/${video.id}">${esc(video.title)}</a></h3>
+        <div class="work-meta"><span>${esc(video.author || '')}</span><span>▶ ${fmtCount(video.play_count)}</span></div>
+        ${isOwner ? `<button class="work-pin" type="button" data-action="collection-remove"
+          data-id="${Number(collection.id) || 0}" data-video="${video.id}">移出合集</button>` : ''}
+      </div>
+    </article>`).join('');
+  return `<div class="collection-head">
+      <button class="creator-back collection-back" type="button" data-action="back">‹ 返回</button>
+      <h1>${esc(collection.title || '合集')}</h1>
+      <p class="collection-owner"><a href="#/profile/${Number(collection.user_id) || 0}">@${esc(ownerName)}</a>
+        · ${Number(collection.video_count) || videos.length} 个视频</p>
+      <p class="collection-detaildesc">${esc(collection.description || '这个合集还没有描述。')}</p>
+    </div>
+    ${videos.length
+      ? `<div class="works-grid">${grid}</div>`
+      : emptyView('集', '合集还是空的', isOwner ? '去任意视频详情页点「加入合集」。' : '作者还没有往合集里添加视频。', '')}`;
+}
+
+/// H48：视频详情页「加入合集」弹窗；无合集时引导去新建。
+async function openCollectionPicker(videoId) {
+  if (!AUTH.token || !AUTH.user) {
+    state.loginNotice = '请先登录后再加入合集。';
+    location.hash = '#/login';
+    return;
+  }
+  closeModal();
+  let items = [];
+  try {
+    const data = await api(`/api/collections?user_id=${meId()}`);
+    items = data.items || [];
+  } catch (error) {
+    toast('合集加载失败：' + error.message, 'err');
+    return;
+  }
+  const list = items.length
+    ? items.map((item) => `<button class="collection-pick-row" type="button"
+        data-action="collection-add" data-id="${Number(item.id) || 0}" data-video="${Number(videoId) || 0}">
+        <b>${esc(item.title)}</b><span>${Number(item.video_count) || 0} 个视频</span>
+      </button>`).join('')
+    : '<p class="hint">还没有合集，先新建一个再来收录。<a class="link-btn" href="#/collections">去新建</a></p>';
+  const backdrop = document.createElement('div');
+  backdrop.id = 'collectionPickerModal';
+  backdrop.className = 'modal-backdrop';
+  backdrop.innerHTML = `<div class="modal-card">
+      <h2>加入合集</h2>
+      <p class="hint">选择要收录这个视频的合集；重复加入不会产生重复项。</p>
+      <div class="collection-pick-list">${list}</div>
+      <div class="form-actions"><button class="ghost-btn" type="button" data-action="collection-pick-close">关闭</button></div>
+    </div>`;
+  document.body.appendChild(backdrop);
+}
+
+async function addToCollection(collectionId, videoId, button) {
+  if (!collectionId || !videoId) return;
+  if (button) button.disabled = true;
+  try {
+    const data = await api(`/api/collections/${collectionId}/videos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video_id: Number(videoId) }),
+    });
+    closeModal();
+    toast(data.added ? '已加入合集' : '这个视频已经在合集里了', 'ok');
+  } catch (error) {
+    if (button) button.disabled = false;
+    toast('加入失败：' + error.message, 'err');
+  }
+}
+
+async function createCollection(form) {
+  const title = (form.querySelector('#collectionTitle')?.value || '').trim();
+  const description = (form.querySelector('#collectionDesc')?.value || '').trim();
+  const length = Array.from(title).length;
+  if (length < 1 || length > 30) {
+    toast('合集标题需 1-30 个字符', 'err');
+    return;
+  }
+  const button = form.querySelector('button[type="submit"]');
+  if (button) button.disabled = true;
+  try {
+    const data = await api('/api/collections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, description }),
+    });
+    state.collectionFormOpen = false;
+    toast('合集已创建', 'ok');
+    location.hash = `#/collection/${data.collection.id}`;
+  } catch (error) {
+    if (button) button.disabled = false;
+    toast('创建失败：' + error.message, 'err');
+  }
+}
+
+async function removeFromCollection(collectionId, videoId) {
+  if (!collectionId || !videoId) return;
+  try {
+    await api(`/api/collections/${collectionId}/videos/${videoId}`, { method: 'DELETE' });
+    toast('已移出合集', 'ok');
+    await render();
+  } catch (error) {
+    toast('移出失败：' + error.message, 'err');
+  }
 }
 
 /* ---------------- 创作者数据中心（H46） ---------------- */
@@ -4778,6 +4958,7 @@ function closeModal() {
   document.getElementById('reportModal')?.remove();
   document.getElementById('reviewRejectModal')?.remove();
   document.getElementById('liveViewersModal')?.remove();
+  document.getElementById('collectionPickerModal')?.remove();
 }
 
 /* L5/F10：举报目标类型的中文名；live_message/live_session 避免后台/弹窗直出英文枚举。 */
@@ -5653,6 +5834,8 @@ function parseRoute() {
   const name = segments[0] || 'feed';
   if (name === 'video' && segments[1]) return { name: 'video', id: Number(segments[1]), query };
   if (name === 'profile') return { name: 'profile', id: Number(segments[1] || meId()), query };
+  if (name === 'collections') return { name: 'collections', query };
+  if (name === 'collection' && segments[1]) return { name: 'collection', id: Number(segments[1]), query };
   if (name === 'settings') return { name: 'settings', query };
   if (name === 'admin' && segments[1] === 'review') return { name: 'admin-review', query };
   if (name === 'admin') return { name: 'admin', query };
@@ -5683,7 +5866,7 @@ function goBack() {
 }
 
 function setActiveTab(name) {
-  const map = { feed: 'feed', video: 'feed', search: 'search', topic: 'feed', publish: 'publish', messages: 'messages', profile: 'profile', 'creator-stats': 'profile', drafts: 'profile', user: 'profile', recycle: 'profile', history: 'profile', settings: 'profile', 'notify-settings': 'profile', 'admin-review': 'profile' };
+  const map = { feed: 'feed', video: 'feed', search: 'search', topic: 'feed', publish: 'publish', messages: 'messages', profile: 'profile', 'creator-stats': 'profile', drafts: 'profile', user: 'profile', recycle: 'profile', history: 'profile', settings: 'profile', 'notify-settings': 'profile', 'admin-review': 'profile', collections: 'profile', collection: 'profile' };
   document.querySelectorAll('.tab').forEach((tab) => {
     tab.classList.toggle('active', tab.dataset.tab === map[name]);
   });
@@ -5763,6 +5946,8 @@ async function render() {
     else if (route.name === 'admin') html = await adminPage(route);
     else if (route.name === 'relations') html = await relationsPage(route);
     else if (route.name === 'creator-stats') html = await creatorStatsPage();
+    else if (route.name === 'collections') html = await collectionsPage();
+    else if (route.name === 'collection') html = await collectionPage(route);
     else if (route.name === 'login') html = authPage();
     else html = await feedPage();
     if (token !== state.renderToken) return;
@@ -5904,6 +6089,12 @@ function afterRender(route) {
       saveProfile(event.target);
     });
   }
+  if (route.name === 'collections') {
+    $('#collectionCreateForm')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      createCollection(event.target);
+    });
+  }
   if (route.name === 'search') {
     const input = $('#searchInput');
     if (!input) return;
@@ -6005,6 +6196,28 @@ document.addEventListener('click', (event) => {
       break;
     case 'watch-later':
       toggleWatchLater(trigger);
+      break;
+    case 'collection-pick':
+      openCollectionPicker(Number(trigger.dataset.id) || 0);
+      break;
+    case 'collection-add':
+      addToCollection(Number(trigger.dataset.id) || 0,
+        Number(trigger.dataset.video) || 0, trigger);
+      break;
+    case 'collection-pick-close':
+      closeModal();
+      break;
+    case 'collection-new':
+      state.collectionFormOpen = true;
+      render();
+      break;
+    case 'collection-new-cancel':
+      state.collectionFormOpen = false;
+      render();
+      break;
+    case 'collection-remove':
+      removeFromCollection(Number(trigger.dataset.id) || 0,
+        Number(trigger.dataset.video) || 0);
       break;
     case 'history-tab':
       location.hash = trigger.dataset.tab === 'later' ? '#/history?tab=later' : '#/history';

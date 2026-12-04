@@ -441,6 +441,18 @@ bool VideoVisibleToViewer(Dao& dao, const Video& video, const TokenView* auth) {
     return true;
 }
 
+/// @brief H48 合集 JSON：video_count 由 SQL 统计；cover 已回退首个视频封面。
+std::string CollectionJson(const Collection& collection) {
+    return "{\"id\":" + std::to_string(collection.id) +
+           ",\"user_id\":" + std::to_string(collection.user_id) +
+           ",\"title\":\"" + JsonEscape(collection.title) +
+           "\",\"description\":\"" + JsonEscape(collection.description) +
+           "\",\"cover\":\"" + JsonEscape(collection.cover) +
+           "\",\"video_count\":" + std::to_string(collection.video_count) +
+           ",\"created_at\":" + std::to_string(collection.created_at) +
+           ",\"updated_at\":" + std::to_string(collection.updated_at) + "}";
+}
+
 std::string VideoListJson(const std::vector<Video>& items) {
     std::string body =
         "{\"count\":" + std::to_string(items.size()) + ",\"items\":[";
@@ -3328,6 +3340,196 @@ void Api::Register(Router& router) {
                    return Json(http::Status::Ok,
                                VideoListJson(dao().ListFavorites(auth->user_id, limit,
                                                                  before)));
+               });
+
+    // ---------------- 视频合集（H48） ----------------
+    // 语义：合集 = 多视频 + 顺序 + 标题/描述的公开陈列；收藏 = 单视频布尔。
+    // 读接口匿名可访问（他人主页只读）；写接口要求登录且必须是合集 owner。
+
+    router.Add(http::Method::Get, "/api/collections",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   std::int64_t user_id = QueryInt(request, "user_id", 0);
+                   if (user_id <= 0 && auth) {
+                       user_id = auth->user_id;
+                   }
+                   if (user_id <= 0) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_user",
+                                        "缺少 user_id");
+                   }
+                   const auto items = dao().ListCollections(user_id);
+                   std::string body = "{\"count\":" +
+                                      std::to_string(items.size()) +
+                                      ",\"user_id\":" + std::to_string(user_id) +
+                                      ",\"items\":[";
+                   for (std::size_t i = 0; i < items.size(); ++i) {
+                       if (i != 0) {
+                           body += ',';
+                       }
+                       body += CollectionJson(items[i]);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, std::move(body));
+               });
+
+    router.Add(http::Method::Post, "/api/collections",
+               [this](const http::Request& request, const PathParams&) {
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::string title =
+                       Trim(JsonField(request.body, "title"));
+                   const std::string description =
+                       Trim(JsonField(request.body, "description"));
+                   const int title_length = Utf8Length(title);
+                   if (title_length < 1 || title_length > 30) {
+                       return ErrorJson(http::Status::BadRequest, "invalid_title",
+                                        "合集标题需 1-30 个字符");
+                   }
+                   if (Utf8Length(description) > 200) {
+                       return ErrorJson(http::Status::BadRequest,
+                                        "invalid_description",
+                                        "合集描述最多 200 个字符");
+                   }
+                   const std::string word =
+                       SensitiveWord(title + " " + description);
+                   if (!word.empty()) {
+                       return ErrorJson(http::Status::UnprocessableEntity,
+                                        "sensitive_word",
+                                        "合集内容包含敏感词：" + word);
+                   }
+                   std::string error;
+                   const auto collection = dao().CreateCollection(
+                       auth->user_id, title, description, &error);
+                   if (!collection) {
+                       return ErrorJson(http::Status::InternalError,
+                                        "create_failed",
+                                        error.empty() ? "创建合集失败" : error);
+                   }
+                   return Json(http::Status::Created,
+                               "{\"collection\":" + CollectionJson(*collection) +
+                                   "}");
+               });
+
+    router.Add(http::Method::Get, "/api/collections/:id",
+               [this](const http::Request& request, const PathParams& params) {
+                   const std::int64_t collection_id = ParamInt(params, "id");
+                   const auto collection = dao().GetCollection(collection_id);
+                   if (!collection) {
+                       return ErrorJson(http::Status::NotFound,
+                                        "collection_not_found", "合集不存在");
+                   }
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   const bool is_owner =
+                       auth && auth->user_id == collection->user_id;
+                   const auto videos =
+                       dao().ListCollectionVideos(collection_id);
+                   const auto owner = dao().GetUser(collection->user_id);
+                   std::string body = "{\"collection\":" +
+                                      CollectionJson(*collection) +
+                                      ",\"is_owner\":" +
+                                      (is_owner ? "true" : "false") +
+                                      ",\"owner\":" +
+                                      (owner ? ToJson(*owner) : "null") +
+                                      ",\"count\":" +
+                                      std::to_string(videos.size()) +
+                                      ",\"videos\":[";
+                   for (std::size_t i = 0; i < videos.size(); ++i) {
+                       if (i != 0) {
+                           body += ',';
+                       }
+                       body += VideoJson(videos[i], false);
+                   }
+                   body += "]}";
+                   return Json(http::Status::Ok, std::move(body));
+               });
+
+    router.Add(http::Method::Post, "/api/collections/:id/videos",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t collection_id = ParamInt(params, "id");
+                   const auto collection = dao().GetCollection(collection_id);
+                   if (!collection) {
+                       return ErrorJson(http::Status::NotFound,
+                                        "collection_not_found", "合集不存在");
+                   }
+                   if (collection->user_id != auth->user_id) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden",
+                                        "只能管理自己的合集");
+                   }
+                   const std::int64_t video_id =
+                       JsonInt(request.body, "video_id", 0);
+                   if (video_id <= 0) {
+                       return ErrorJson(http::Status::BadRequest,
+                                        "invalid_video_id", "缺少 video_id");
+                   }
+                   bool added = false;
+                   std::string error;
+                   if (!dao().AddCollectionVideo(collection_id, video_id,
+                                                 &added, &error)) {
+                       const http::Status status =
+                           (error == "collection_not_found" ||
+                            error == "video_not_found")
+                               ? http::Status::NotFound
+                               : http::Status::BadRequest;
+                       return ErrorJson(status,
+                                        error.empty() ? "add_failed" : error,
+                                        "");
+                   }
+                   const auto fresh = dao().GetCollection(collection_id);
+                   return Json(
+                       http::Status::Ok,
+                       "{\"ok\":true,\"added\":" +
+                           std::string(added ? "true" : "false") +
+                           ",\"video_count\":" +
+                           (fresh ? std::to_string(fresh->video_count)
+                                  : std::string("null")) +
+                           "}");
+               });
+
+    router.Add(http::Method::Delete,
+               "/api/collections/:id/videos/:video_id",
+               [this](const http::Request& request, const PathParams& params) {
+                   const auto auth =
+                       m_auth.Authenticate(Header(request, "authorization"));
+                   if (!auth) {
+                       return Unauthorized();
+                   }
+                   const std::int64_t collection_id = ParamInt(params, "id");
+                   const auto collection = dao().GetCollection(collection_id);
+                   if (!collection) {
+                       return ErrorJson(http::Status::NotFound,
+                                        "collection_not_found", "合集不存在");
+                   }
+                   if (collection->user_id != auth->user_id) {
+                       return ErrorJson(http::Status::Forbidden, "forbidden",
+                                        "只能管理自己的合集");
+                   }
+                   const std::int64_t video_id = ParamInt(params, "video_id");
+                   bool removed = false;
+                   std::string error;
+                   if (!dao().RemoveCollectionVideo(collection_id, video_id,
+                                                     &removed, &error)) {
+                       return ErrorJson(http::Status::InternalError,
+                                        "remove_failed", error);
+                   }
+                   const auto fresh = dao().GetCollection(collection_id);
+                   return Json(
+                       http::Status::Ok,
+                       "{\"ok\":true,\"removed\":" +
+                           std::string(removed ? "true" : "false") +
+                           ",\"video_count\":" +
+                           (fresh ? std::to_string(fresh->video_count)
+                                  : std::string("null")) +
+                           "}");
                });
 
     // ---------------- 通知已读 ----------------

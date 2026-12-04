@@ -210,6 +210,34 @@ CREATE TABLE IF NOT EXISTS danmaku (
 
 CREATE INDEX IF NOT EXISTS idx_danmaku_video ON danmaku(video_id, id);
 
+-- H48 视频合集：把一个用户的多个视频组织成**有序**列表（收藏是「单视频布尔」，
+-- 合集是「多视频 + 顺序 + 标题/描述」，两者不是同一层能力，见
+-- docs/reports/collections-2026-12-04.md「合集与话题/收藏的边界」）。
+-- cover 允许为空：为空时接口回退第一个视频的封面，避免「新建合集没封面」的空态。
+-- 成员表主键 (collection_id, video_id) 保证同一合集内不重复；position 从 1 递增。
+CREATE TABLE IF NOT EXISTS collections (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    title       TEXT    NOT NULL,
+    description TEXT    NOT NULL DEFAULT '',
+    cover       TEXT,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_collections_user ON collections(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS collection_videos (
+    collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+    video_id      INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    position      INTEGER NOT NULL,
+    added_at      INTEGER NOT NULL,
+    PRIMARY KEY (collection_id, video_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_collection_videos_pos
+    ON collection_videos(collection_id, position);
+
 -- ---- 本轮新增（v2：上传幂等键 + 转码状态） ----
 -- 幂等键：同一用户 + 同一 scope + 同一 Idempotency-Key 只对应一个视频（S4.2）。
 CREATE TABLE IF NOT EXISTS idempotency_keys (

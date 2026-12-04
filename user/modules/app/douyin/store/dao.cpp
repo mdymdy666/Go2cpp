@@ -1857,4 +1857,296 @@ std::optional<Danmaku> Dao::AddDanmaku(std::int64_t video_id,
     return item;
 }
 
+/* ---------------- 视频合集（H48） ---------------- */
+
+namespace {
+
+// collections / collection_videos 懒建标记：schema.sql 已含两张表；这里兜住
+// 「旧 schema 文件 + 旧库」的首次读写路径（与 EnsureDanmakuSchema 同一模式）。
+std::mutex g_collections_schema_mutex;
+bool g_collections_schema_ready = false;
+
+const char* kCollectionsSchema[] = {
+    "CREATE TABLE IF NOT EXISTS collections("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " user_id INTEGER NOT NULL REFERENCES users(id),"
+    " title TEXT NOT NULL,"
+    " description TEXT NOT NULL DEFAULT '',"
+    " cover TEXT,"
+    " created_at INTEGER NOT NULL,"
+    " updated_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_collections_user"
+    " ON collections(user_id, created_at)",
+    "CREATE TABLE IF NOT EXISTS collection_videos("
+    " collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,"
+    " video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,"
+    " position INTEGER NOT NULL,"
+    " added_at INTEGER NOT NULL,"
+    " PRIMARY KEY (collection_id, video_id))",
+    "CREATE INDEX IF NOT EXISTS idx_collection_videos_pos"
+    " ON collection_videos(collection_id, position)",
+};
+
+Collection ReadCollection(const storage::Rows& row) {
+    Collection item;
+    item.id = row.Int64(0);
+    item.user_id = row.Int64(1);
+    item.title = row.Text(2);
+    item.description = row.Text(3);
+    item.cover = row.Text(4);
+    item.video_count = row.Int64(5);
+    item.created_at = row.Int64(6);
+    item.updated_at = row.Int64(7);
+    return item;
+}
+
+/// @brief 合集查询的公共 SELECT：cover 为空回退第一个已发布视频封面，
+///        video_count 只数已发布视频（与 ListCollectionVideos 的过滤一致）。
+const char* kCollectionSelect =
+    "SELECT c.id, c.user_id, c.title, c.description,"
+    " COALESCE(NULLIF(c.cover, ''), ("
+    "   SELECT v.cover_path FROM collection_videos cv"
+    "   JOIN videos v ON v.id = cv.video_id"
+    "   WHERE cv.collection_id = c.id AND v.status = 'published'"
+    "   ORDER BY cv.position ASC, cv.added_at ASC LIMIT 1), ''),"
+    " (SELECT COUNT(*) FROM collection_videos cv"
+    "  JOIN videos v ON v.id = cv.video_id"
+    "  WHERE cv.collection_id = c.id AND v.status = 'published'),"
+    " c.created_at, c.updated_at"
+    " FROM collections c";
+
+}  // namespace
+
+bool Dao::EnsureCollectionsSchema(std::string* error) {
+    std::lock_guard<std::mutex> lock(g_collections_schema_mutex);
+    if (g_collections_schema_ready) {
+        return true;
+    }
+    for (const char* sql : kCollectionsSchema) {
+        auto result = m_db.raw()->Exec(sql);
+        if (!result) {
+            m_last_error = result.Err().ToString();
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return false;
+        }
+    }
+    g_collections_schema_ready = true;
+    return true;
+}
+
+std::vector<Collection> Dao::ListCollections(std::int64_t user_id) {
+    std::vector<Collection> items;
+    if (!EnsureCollectionsSchema(nullptr)) {
+        return items;
+    }
+    const std::string sql = std::string(kCollectionSelect) +
+                            " WHERE c.user_id = ?"
+                            " ORDER BY c.created_at DESC, c.id DESC";
+    auto result = m_db.raw()->Query(sql, user_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return items;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        items.push_back(ReadCollection(rows));
+    }
+    return items;
+}
+
+std::optional<Collection> Dao::GetCollection(std::int64_t collection_id) {
+    if (!EnsureCollectionsSchema(nullptr)) {
+        return std::nullopt;
+    }
+    const std::string sql = std::string(kCollectionSelect) + " WHERE c.id = ?";
+    auto result = m_db.raw()->Query(sql, collection_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return std::nullopt;
+    }
+    auto rows = std::move(result).Value();
+    if (!rows.Next()) {
+        return std::nullopt;
+    }
+    return ReadCollection(rows);
+}
+
+std::optional<Collection> Dao::CreateCollection(std::int64_t user_id,
+                                                std::string_view title,
+                                                std::string_view description,
+                                                std::string* error) {
+    if (!EnsureCollectionsSchema(nullptr)) {
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return std::nullopt;
+    }
+    auto inserted = m_db.raw()->Exec(
+        "INSERT INTO collections(user_id, title, description, cover,"
+        " created_at, updated_at) VALUES(?, ?, ?, NULL,"
+        " strftime('%s','now'), strftime('%s','now'))",
+        user_id, std::string(title), std::string(description));
+    if (!inserted) {
+        m_last_error = inserted.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return std::nullopt;
+    }
+    return GetCollection(m_db.raw()->LastInsertRowId());
+}
+
+bool Dao::AddCollectionVideo(std::int64_t collection_id, std::int64_t video_id,
+                             bool* added, std::string* error) {
+    if (added != nullptr) {
+        *added = false;
+    }
+    if (!EnsureCollectionsSchema(nullptr)) {
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    {
+        auto found = m_db.raw()->Query("SELECT 1 FROM collections WHERE id = ?",
+                                       collection_id);
+        if (!found) {
+            m_last_error = found.Err().ToString();
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return false;
+        }
+        auto rows = std::move(found).Value();
+        if (!rows.Next()) {
+            m_last_error = "collection_not_found";
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return false;
+        }
+    }
+    {
+        // 只允许已发布视频：合集是公开陈列，草稿/已下架不应出现在别人的合集里。
+        auto found = m_db.raw()->Query(
+            "SELECT 1 FROM videos WHERE id = ? AND status = 'published'", video_id);
+        if (!found) {
+            m_last_error = found.Err().ToString();
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return false;
+        }
+        auto rows = std::move(found).Value();
+        if (!rows.Next()) {
+            m_last_error = "video_not_found";
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return false;
+        }
+    }
+    // PK(collection_id, video_id) + INSERT OR IGNORE = 去重；position 取 MAX+1 追加。
+    auto inserted = m_db.raw()->Exec(
+        "INSERT OR IGNORE INTO collection_videos(collection_id, video_id,"
+        " position, added_at) VALUES(?, ?,"
+        " (SELECT COALESCE(MAX(position), 0) + 1 FROM collection_videos"
+        "  WHERE collection_id = ?), strftime('%s','now'))",
+        collection_id, video_id, collection_id);
+    if (!inserted) {
+        m_last_error = inserted.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    const bool did_add = inserted.Value().changes > 0;
+    if (did_add) {
+        auto touched = m_db.raw()->Exec(
+            "UPDATE collections SET updated_at = strftime('%s','now')"
+            " WHERE id = ?",
+            collection_id);
+        if (!touched) {
+            m_last_error = touched.Err().ToString();
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return false;
+        }
+    }
+    if (added != nullptr) {
+        *added = did_add;
+    }
+    return true;
+}
+
+bool Dao::RemoveCollectionVideo(std::int64_t collection_id,
+                                std::int64_t video_id, bool* removed,
+                                std::string* error) {
+    if (removed != nullptr) {
+        *removed = false;
+    }
+    if (!EnsureCollectionsSchema(nullptr)) {
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    auto deleted = m_db.raw()->Exec(
+        "DELETE FROM collection_videos WHERE collection_id = ? AND video_id = ?",
+        collection_id, video_id);
+    if (!deleted) {
+        m_last_error = deleted.Err().ToString();
+        if (error != nullptr) {
+            *error = m_last_error;
+        }
+        return false;
+    }
+    const bool did_remove = deleted.Value().changes > 0;
+    if (did_remove) {
+        auto touched = m_db.raw()->Exec(
+            "UPDATE collections SET updated_at = strftime('%s','now')"
+            " WHERE id = ?",
+            collection_id);
+        if (!touched) {
+            m_last_error = touched.Err().ToString();
+            if (error != nullptr) {
+                *error = m_last_error;
+            }
+            return false;
+        }
+    }
+    if (removed != nullptr) {
+        *removed = did_remove;
+    }
+    return true;
+}
+
+std::vector<Video> Dao::ListCollectionVideos(std::int64_t collection_id) {
+    std::vector<Video> videos;
+    if (!EnsureCollectionsSchema(nullptr)) {
+        return videos;
+    }
+    const std::string sql =
+        std::string("SELECT ") + kVideoColumns +
+        " FROM collection_videos cv JOIN videos v ON v.id = cv.video_id"
+        " JOIN users u ON u.id = v.author_id"
+        " WHERE cv.collection_id = ? AND v.status = 'published'"
+        " ORDER BY cv.position ASC, cv.added_at ASC";
+    auto result = m_db.raw()->Query(sql, collection_id);
+    if (!result) {
+        m_last_error = result.Err().ToString();
+        return videos;
+    }
+    auto rows = std::move(result).Value();
+    while (rows.Next()) {
+        Video video = ReadVideo(rows);
+        video.tags = LoadTags(video.id);
+        videos.push_back(std::move(video));
+    }
+    return videos;
+}
+
 }  // namespace douyin
