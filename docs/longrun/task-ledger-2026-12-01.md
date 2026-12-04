@@ -1537,3 +1537,18 @@ o-letsencrypt）、一直自签。
 - **生产状态核实**：`local=200`、`public=200`；DB `integrity=ok`、`comments=1722`、`videos=243`；DB 文件 655360 字节、mtime **17:30:06**（父 agent 恢复+种子重放所致，**不是 H56 写的**）。
 - **`git diff` 里的 `data/douyin.db`**：是运行时产物（git 跟踪了生产 DB，属既存设计问题）——**父 agent 不提交它**，避免把生产数据当源码入库。
 - 下一步：H56 交报告后，**父 agent 编译 + 重启 30080 + 生产验收**（分工：agent 只改代码与隔离验证）。
+
+## H56 验收通过（`5115a776`）：三条 P1/P2 上线（2026-12-04 18:0x）
+
+- **代码**：`82ecdee8`（P1-3 `GetVideoForViewer`：owner 可见自己 private，详情/评论/弹幕/点赞/收藏入口切换）、
+  `fcd87733`（P1-2 评论/弹幕写入口先判 status：已删/未发布 → 404 + detail，作者也不例外）、
+  `696eb3df`（P2-1 `AddCollectionVideo` 加 viewer_id 校验）、`a28063d0`（断言同步）、`5115a776`（报告）。
+- **父 agent 生产验收**（编译 + `restart_stack.sh` → **STACK OK**、local/public 200 后）：
+  - **生产 30080**：`verify_h50_findings` → **25/0**（封禁/可见性/代理对）；
+  - **隔离 30196（新二进制 + `VACUUM INTO` 副本 + media 硬链接 + `DOUYIN_ADMIN_USERS=user01`）**：
+    `verify_multi_user_20_scenarios` → **113/0**（3 个 observe，弹幕 20/20）、
+    `verify_multi_user_20_scenarios_batch2` → **195/0**（权限边界 20/20）。
+  - 说明：multi/batch2 需要直接改副本 DB 的 `users.status`（`DOUYIN_DB`），**不能对生产 30080 跑**——父 agent 用隔离实例验收。
+- **H56 生产安全自证**：未碰生产 DB（mtime 17:30:06、md5 一致）、未重启 30080、未 kill/pkill；所有测试只用 `/var/tmp` 副本。
+- **断言变更**（H56 报告 §4 逐条）：multi S17 作者评论私密 observe(404)→check 201；S18 作者评论已删 observe(201,count+1)→check 404 且计数不变；S16 他人加私密到合集 observe(200)→check 404；fuzz_user 新增作者私密详情 200；h50 无受影响断言。
+- **仍未修**：H55 的「封禁只拦 token、不隐藏内容」（被封用户视频仍在 feed/详情 200、评论可读）——**下一轮修复线**。
